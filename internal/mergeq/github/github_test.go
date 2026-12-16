@@ -241,3 +241,31 @@ func TestHeadGreenNamedChecks(t *testing.T) {
 		t.Fatal("an absent named check must block")
 	}
 }
+
+func TestRateLimitWaitsForReset(t *testing.T) {
+	var calls int
+	reset := time.Now().Add(1 * time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix()+1, 10))
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	ctx := context.Background()
+	if _, err := g.BaseTip(ctx, "main"); err == nil {
+		t.Fatal("first call is rate limited")
+	}
+	start := time.Now()
+	if tip, err := g.BaseTip(ctx, "main"); err != nil || tip != "abc" {
+		t.Fatalf("%q %v", tip, err)
+	}
+	if time.Since(start) < 500*time.Millisecond {
+		t.Fatal("second call must wait for the reset instead of hitting the API")
+	}
+}
