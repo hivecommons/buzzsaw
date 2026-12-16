@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	perPage        = 100
-	defaultPages   = 50
-	maxJobPages    = 10
+	perPage      = 100
+	defaultPages = 50
+	maxJobPages  = 10
+	// apiPageCap is GitHub's 1000-result ceiling on the run list.
+	apiPageCap     = 10
 	fetchWorkers   = 12
 	runsListEvent  = "pull_request"
 	timeLayoutDate = time.RFC3339
@@ -74,31 +76,11 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 	if pages <= 0 {
 		pages = defaultPages
 	}
-	rng := ""
-	if !q.Since.IsZero() || !q.Until.IsZero() {
-		since, until := "*", "*"
-		if !q.Since.IsZero() {
-			since = q.Since.UTC().Format(timeLayoutDate)
-		}
-		if !q.Until.IsZero() {
-			until = q.Until.UTC().Format(timeLayoutDate)
-		}
-		rng = "&created=" + url.QueryEscape(since+".."+until)
+	runs, err := a.listWindow(ctx, q.Since, q.Until, pages)
+	if err != nil {
+		return nil, err
 	}
-	var runs []apiRun
-	for page := 1; page <= pages; page++ {
-		var d struct {
-			WorkflowRuns []apiRun `json:"workflow_runs"`
-		}
-		path := fmt.Sprintf("repos/%s/actions/runs?event=%s&status=completed&per_page=%d&page=%d%s", a.repo, runsListEvent, perPage, page, rng)
-		if err := a.api.Get(ctx, path, &d); err != nil {
-			return nil, err
-		}
-		runs = append(runs, d.WorkflowRuns...)
-		if len(d.WorkflowRuns) < perPage {
-			break
-		}
-	}
+	runs = dedupeRuns(runs)
 
 	out := make([]ci.Run, len(runs))
 	errs := make([]error, len(runs))
@@ -141,6 +123,69 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 		}
 	}
 	return filtered, nil
+}
+
+// listWindow pages the run list for [since, until]. GitHub serves at most
+// apiPageCap pages (1000 runs) per query, newest first, so a busy window is
+// silently truncated to its newest runs. When the reported total exceeds what
+// was fetched, the window is bisected and each half listed on its own.
+func (a *Adapter) listWindow(ctx context.Context, since, until time.Time, pages int) ([]apiRun, error) {
+	rng := ""
+	if !since.IsZero() || !until.IsZero() {
+		lo, hi := "*", "*"
+		if !since.IsZero() {
+			lo = since.UTC().Format(timeLayoutDate)
+		}
+		if !until.IsZero() {
+			hi = until.UTC().Format(timeLayoutDate)
+		}
+		rng = "&created=" + url.QueryEscape(lo+".."+hi)
+	}
+	var runs []apiRun
+	total, fetched := 0, 0
+	for page := 1; page <= min(pages, apiPageCap); page++ {
+		var d struct {
+			TotalCount   int      `json:"total_count"`
+			WorkflowRuns []apiRun `json:"workflow_runs"`
+		}
+		path := fmt.Sprintf("repos/%s/actions/runs?event=%s&status=completed&per_page=%d&page=%d%s", a.repo, runsListEvent, perPage, page, rng)
+		if err := a.api.Get(ctx, path, &d); err != nil {
+			return nil, err
+		}
+		total = d.TotalCount
+		fetched += len(d.WorkflowRuns)
+		runs = append(runs, d.WorkflowRuns...)
+		if len(d.WorkflowRuns) < perPage {
+			break
+		}
+	}
+	if pages >= apiPageCap && total > fetched && !since.IsZero() && !until.IsZero() && until.Sub(since) >= 2*time.Second {
+		mid := since.Add(until.Sub(since) / 2).Truncate(time.Second)
+		first, err := a.listWindow(ctx, since, mid, pages)
+		if err != nil {
+			return nil, err
+		}
+		second, err := a.listWindow(ctx, mid.Add(time.Second), until, pages)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, first...)
+		runs = append(runs, second...)
+	}
+	return runs, nil
+}
+
+// dedupeRuns drops runs listed by two bisected windows (created is inclusive).
+func dedupeRuns(runs []apiRun) []apiRun {
+	seen := make(map[int64]bool, len(runs))
+	var out []apiRun
+	for _, r := range runs {
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func toRun(r apiRun, jobs []apiJob) ci.Run {
@@ -307,4 +352,41 @@ func (a *Adapter) attributePRs(ctx context.Context, out []ci.Run, raw []apiRun, 
 		}
 	}
 	return nil
+}
+
+// MergedPRCount implements ci.MergeCounter by listing recently updated PRs and
+// counting those merged inside the window onto the query branch.
+func (a *Adapter) MergedPRCount(ctx context.Context, q ci.Query) (int, error) {
+	n := 0
+	for page := 1; page <= maxPRPages; page++ {
+		var d []struct {
+			UpdatedAt time.Time  `json:"updated_at"`
+			MergedAt  *time.Time `json:"merged_at"`
+			Base      struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		}
+		path := fmt.Sprintf("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d&page=%d", a.repo, perPage, page)
+		if err := a.api.Get(ctx, path, &d); err != nil {
+			return 0, err
+		}
+		stop := false
+		for _, p := range d {
+			if !q.Since.IsZero() && p.UpdatedAt.Before(q.Since) {
+				stop = true
+				continue
+			}
+			if p.MergedAt == nil || (q.Branch != "" && p.Base.Ref != q.Branch) {
+				continue
+			}
+			if p.MergedAt.Before(q.Since) || (!q.Until.IsZero() && p.MergedAt.After(q.Until)) {
+				continue
+			}
+			n++
+		}
+		if stop || len(d) < perPage {
+			break
+		}
+	}
+	return n, nil
 }
