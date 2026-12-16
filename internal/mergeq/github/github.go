@@ -314,16 +314,34 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			pending = true
 		}
 	}
+	// Several workflow runs can report the same check name on one commit: a
+	// stacked batch ref is created at its parent's commit, which starts (and
+	// then cancels) a second run there. A cancelled run is not a verdict.
+	type verdict struct{ ok, cancelled, running bool }
+	byName := map[string]*verdict{}
 	for _, c := range cr.CheckRuns {
 		seen[c.Name] = true
+		v := byName[c.Name]
+		if v == nil {
+			v = &verdict{}
+			byName[c.Name] = v
+		}
 		if c.Status != "completed" {
-			pending = true
+			v.running = true
 			continue
 		}
 		switch c.Conclusion {
 		case "success", "neutral", "skipped":
+			v.ok = true
+		case "cancelled":
+			v.cancelled = true
 		default:
 			return forge.Status{State: forge.Failure, Detail: c.Name + " " + c.Conclusion}, nil
+		}
+	}
+	for _, v := range byName {
+		if v.running || (!v.ok && v.cancelled) {
+			pending = true
 		}
 	}
 	for _, r := range g.c.RequiredChecks {

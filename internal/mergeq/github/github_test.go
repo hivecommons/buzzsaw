@@ -269,3 +269,24 @@ func TestRateLimitWaitsForReset(t *testing.T) {
 		t.Fatal("second call must wait for the reset instead of hitting the API")
 	}
 }
+
+func TestRefStatusIgnoresCancelledDuplicate(t *testing.T) {
+	runs := `[{"name":"ci-gate","status":"completed","conclusion":"success"},{"name":"ci-gate","status":"completed","conclusion":"cancelled"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if regexp.MustCompile(`/status$`).MatchString(r.URL.Path) {
+			_, _ = w.Write([]byte(`{"statuses":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"check_runs":` + runs + `}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", RequiredChecks: []string{"ci-gate"}})
+	ctx := context.Background()
+	if st, err := g.RefStatus(ctx, "r", "sha"); err != nil || st.State != forge.Success {
+		t.Fatalf("a superseded cancelled run must not fail the commit: %+v %v", st, err)
+	}
+	runs = `[{"name":"ci-gate","status":"completed","conclusion":"cancelled"}]`
+	if st, _ := g.RefStatus(ctx, "r", "sha"); st.State != forge.Pending {
+		t.Fatalf("only a cancelled run is no verdict: %+v", st)
+	}
+}
