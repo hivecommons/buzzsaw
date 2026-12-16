@@ -5,7 +5,10 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
@@ -20,13 +23,28 @@ const (
 	fetchWorkers   = 12
 	runsListEvent  = "pull_request"
 	timeLayoutDate = time.RFC3339
+	// JobBudgetEnv overrides how many uncached per-run job fetches one ListRuns may make.
+	JobBudgetEnv     = "BUZZSAW_JOB_BUDGET"
+	defaultJobBudget = 300
 )
+
+// jobBudget reads the per-refresh job-fetch budget; invalid values fall back to the default.
+func jobBudget() int {
+	if n, err := strconv.Atoi(os.Getenv(JobBudgetEnv)); err == nil && n >= 0 {
+		return n
+	}
+	return defaultJobBudget
+}
 
 // Adapter reads Actions history for one repository.
 type Adapter struct {
 	repo  string
 	api   API
 	cache Cache
+	// mem keeps completed-run jobs (immutable) across refreshes in a long-lived server.
+	mem sync.Map
+	// Estimated counts runs in the last ListRuns whose jobs came from run-level timing.
+	Estimated atomic.Int64
 }
 
 // New binds an adapter to repo ("owner/name"). A nil cache disables caching.
@@ -50,6 +68,8 @@ type apiRun struct {
 	HeadSHA    string    `json:"head_sha"`
 	RunAttempt int       `json:"run_attempt"`
 	CreatedAt  time.Time `json:"created_at"`
+	StartedAt  time.Time `json:"run_started_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 	HeadBranch string    `json:"head_branch"`
 	HeadRepo   struct {
 		FullName string `json:"full_name"`
@@ -86,16 +106,28 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 	errs := make([]error, len(runs))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, fetchWorkers)
+	budget := int64(jobBudget())
+	var spent atomic.Int64
+	a.Estimated.Store(0)
 	for i := range runs {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			jobs, err := a.jobs(ctx, runs[i].ID)
-			if err != nil {
-				errs[i] = err
-				return
+			jobs, ok := a.cachedJobs(runs[i].ID)
+			if !ok {
+				if spent.Add(1) > budget {
+					// Over budget: approximate with run-level timing instead of a jobs call.
+					a.Estimated.Add(1)
+					jobs = runLevelJobs(runs[i])
+				} else {
+					var err error
+					if jobs, err = a.jobs(ctx, runs[i].ID); err != nil {
+						errs[i] = err
+						return
+					}
+				}
 			}
 			out[i] = toRun(runs[i], jobs)
 		}()
@@ -199,6 +231,32 @@ func toRun(r apiRun, jobs []apiJob) ci.Run {
 	return run
 }
 
+// runLevelJobs approximates a run as one job spanning its own start and last update.
+func runLevelJobs(r apiRun) []apiJob {
+	start := r.StartedAt
+	if start.IsZero() {
+		start = r.CreatedAt
+	}
+	if r.UpdatedAt.IsZero() || r.UpdatedAt.Before(start) {
+		return nil
+	}
+	return []apiJob{{Name: "(run)", Conclusion: r.Conclusion, CreatedAt: start, StartedAt: start, CompletedAt: r.UpdatedAt}}
+}
+
+// cachedJobs returns jobs for a completed run from memory or the disk cache.
+func (a *Adapter) cachedJobs(runID int64) ([]apiJob, bool) {
+	if v, ok := a.mem.Load(runID); ok {
+		jobs, _ := v.([]apiJob)
+		return jobs, true
+	}
+	var jobs []apiJob
+	if a.cache.Load(fmt.Sprintf("jobs/%s/%d", a.repo, runID), &jobs) {
+		a.mem.Store(runID, jobs)
+		return jobs, true
+	}
+	return nil, false
+}
+
 // jobs fetches the jobs of a completed run, which are immutable and cached.
 func (a *Adapter) jobs(ctx context.Context, runID int64) ([]apiJob, error) {
 	key := fmt.Sprintf("jobs/%s/%d", a.repo, runID)
@@ -219,6 +277,7 @@ func (a *Adapter) jobs(ctx context.Context, runID int64) ([]apiJob, error) {
 		}
 	}
 	a.cache.Save(key, jobs)
+	a.mem.Store(runID, jobs)
 	return jobs, nil
 }
 
