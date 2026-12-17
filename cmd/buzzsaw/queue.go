@@ -91,7 +91,7 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.triggerWorkflow, "trigger-workflow", "", "github-actions: workflow file name or ID that declares workflow_dispatch")
 	fs.BoolVar(&q.allowForks, "allow-forks", false, "GitHub: also admit PRs from forks (default: same-repo PRs only)")
 	fs.StringVar(&q.tier, "tier", "", "preset sized for a yearly volume ("+strings.Join(mergeq.TierNames(), ", ")+"); -batch, -depth and -lanes override it; see docs/design-merge-queue.md for what is simulated")
-	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE/lane-i; PRs must target the lane branch; nothing merges lane branches into the trunk")
+	fs.IntVar(&q.lanes, "lanes", 1, "run this many lanes routed by PR number, each landing on its own branch BASE-lane-i; PRs must target the lane branch; nothing merges lane branches into the trunk")
 	fs.BoolVar(&q.adaptive, "adaptive-batch", false, "halve the batch target after a red batch, grow it by one after each landing")
 	fs.IntVar(&q.minBatch, "min-batch", 1, "floor for -adaptive-batch")
 	fs.BoolVar(&q.parallel, "parallel-bisect", false, "build both halves of a red batch at once on the base tip")
@@ -312,11 +312,13 @@ func withDuration(ctx context.Context, d time.Duration) (context.Context, contex
 	return context.WithCancel(ctx)
 }
 
-// laneDefs names lane i's landing branch BASE/lane-i.
+// laneDefs names lane i's landing branch BASE-lane-i. The dash keeps the ref
+// outside BASE's namespace: git cannot store refs/heads/BASE-lane-0 under a
+// branch refs/heads/BASE, so a slash would collide with the trunk branch.
 func laneDefs(base string, n int) []mergeq.Lane {
 	defs := make([]mergeq.Lane, n)
 	for i := range defs {
-		defs[i] = mergeq.Lane{Name: mergeq.LaneName(i), Base: base + "/" + mergeq.LaneName(i)}
+		defs[i] = mergeq.Lane{Name: mergeq.LaneName(i), Base: base + "-" + mergeq.LaneName(i)}
 	}
 	return defs
 }
@@ -327,7 +329,7 @@ func laneDefs(base string, n int) []mergeq.Lane {
 func checkLaneBases(ctx context.Context, f forge.Forge, trunk string, defs []mergeq.Lane) error {
 	for _, d := range defs {
 		if _, err := f.BaseTip(ctx, d.Base); err != nil {
-			return fmt.Errorf("lane branch %s is missing (%v); create it at the trunk tip first, for example: git push origin %s:refs/heads/%s; PRs merged by a lane land on its lane branch, and nothing merges lane branches into %s",
+			return fmt.Errorf("cannot read lane branch %s (%v); if it does not exist, create it at the trunk tip first, for example: git push origin %s:refs/heads/%s; PRs merged by a lane land on its lane branch, and nothing merges lane branches into %s",
 				d.Base, err, trunk, d.Base, trunk)
 		}
 	}

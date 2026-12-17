@@ -3,7 +3,6 @@ package mergeq
 import (
 	"fmt"
 	"io"
-	"sort"
 	"time"
 )
 
@@ -84,12 +83,12 @@ func (s Snapshot) WritePrometheus(w io.Writer, lane string) {
 }
 
 // WritePrometheus writes every lane's snapshot in the Prometheus text format,
-// each metric family documented once and one sample per lane.
+// each metric family documented once and one sample per lane, in lane order
+// (a lexicographic sort would put lane-10 before lane-2).
 func (p *Partitioned) WritePrometheus(w io.Writer) {
 	snaps := make([]labelled, len(p.lanes))
 	for i, l := range p.lanes {
 		snaps[i] = labelled{lane: l.Name, snap: p.queues[i].Snapshot()}
 	}
-	sort.Slice(snaps, func(i, j int) bool { return snaps[i].lane < snaps[j].lane })
 	writeFamilies(w, snaps)
 }

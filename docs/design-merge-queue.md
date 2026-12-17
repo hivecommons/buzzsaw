@@ -150,10 +150,11 @@ Every number below is **simulated** on the fake forge. Nothing at 1M or 5M has b
 Lane limits: routing is by PR number only (path or CODEOWNERS routing needs file lists the forge contract lacks).
 There is no integration lane that merges lane branches into the trunk, so lanes model throughput, not a complete 5M design.
 Each lane gets its own base and temp-ref prefix (`<prefix>/<lane>`).
-`buzzsaw queue run` names lane i's landing branch `<base>/lane-<i>` and refuses to start until the operator has created
-those branches at the trunk tip (for example `git push origin main:refs/heads/main/lane-0`); PRs must target the lane
-branch they route to. Lane runs share one event log (the lane is the variant, so `queue report` summarises each lane)
-and one metrics endpoint (every sample carries a `lane` label).
+`buzzsaw queue run` names lane i's landing branch `<base>-lane-<i>` (the dash keeps the ref outside the trunk branch's
+namespace: git cannot store `refs/heads/main/lane-0` next to an existing `refs/heads/main`) and refuses to start until
+the operator has created those branches at the trunk tip (for example `git push origin main:refs/heads/main-lane-0`).
+PRs must target the lane branch they route to. Lane runs share one event log (the lane is the variant, so
+`queue report` summarises each lane) and one metrics endpoint (every sample carries a `lane` label).
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-metrics-addr` (Prometheus text at `/metrics`).
@@ -201,7 +202,7 @@ buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -bas
 ```
 
 * `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
-* with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>/lane-<i>` branch, which the operator creates first, and nothing merges lane branches into the trunk.
+* with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and nothing merges lane branches into the trunk.
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 

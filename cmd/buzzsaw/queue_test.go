@@ -137,9 +137,9 @@ func TestQueueConfigLanesRejectsBadInput(t *testing.T) {
 
 func TestLaneDefs(t *testing.T) {
 	want := []mergeq.Lane{
-		{Name: "lane-0", Base: "main/lane-0"},
-		{Name: "lane-1", Base: "main/lane-1"},
-		{Name: "lane-2", Base: "main/lane-2"},
+		{Name: "lane-0", Base: "main-lane-0"},
+		{Name: "lane-1", Base: "main-lane-1"},
+		{Name: "lane-2", Base: "main-lane-2"},
 	}
 	if got := laneDefs("main", 3); !reflect.DeepEqual(got, want) {
 		t.Errorf("laneDefs = %+v, want %+v", got, want)
@@ -152,12 +152,12 @@ func TestCheckLaneBases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.CreateRef("main/lane-0", root)
+	f.CreateRef("main-lane-0", root)
 	err = checkLaneBases(context.Background(), f, "main", laneDefs("main", 2))
-	if err == nil || !strings.Contains(err.Error(), "main/lane-1") || !strings.Contains(err.Error(), "git push origin main:refs/heads/main/lane-1") {
+	if err == nil || !strings.Contains(err.Error(), "main-lane-1") || !strings.Contains(err.Error(), "git push origin main:refs/heads/main-lane-1") {
 		t.Fatalf("want guidance to create the missing lane branch, got %v", err)
 	}
-	f.CreateRef("main/lane-1", root)
+	f.CreateRef("main-lane-1", root)
 	if err := checkLaneBases(context.Background(), f, "main", laneDefs("main", 2)); err != nil {
 		t.Fatalf("existing lane branches must pass: %v", err)
 	}
