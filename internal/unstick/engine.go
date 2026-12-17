@@ -223,32 +223,13 @@ func (m *metered) gate() error {
 	return nil
 }
 
-func (m *metered) BaseTip(ctx context.Context, b string) (string, error) {
+// spend uses one unit of budget, then runs fn against the forge.
+func spend[T any](m *metered, fn func(Forge) (T, error)) (T, error) {
 	if err := m.gate(); err != nil {
-		return "", err
+		var zero T
+		return zero, err
 	}
-	return m.Forge.BaseTip(ctx, b)
-}
-
-func (m *metered) ListOpenPRs(ctx context.Context, b string) ([]PR, error) {
-	if err := m.gate(); err != nil {
-		return nil, err
-	}
-	return m.Forge.ListOpenPRs(ctx, b)
-}
-
-func (m *metered) PRDetail(ctx context.Context, n int) (PR, error) {
-	if err := m.gate(); err != nil {
-		return PR{}, err
-	}
-	return m.Forge.PRDetail(ctx, n)
-}
-
-func (m *metered) Files(ctx context.Context, n int) ([]string, error) {
-	if err := m.gate(); err != nil {
-		return nil, err
-	}
-	return m.Forge.Files(ctx, n)
+	return fn(m.Forge)
 }
 
 // Checks reuses the result for a commit whose CI is complete: it cannot change.
@@ -259,10 +240,7 @@ func (m *metered) Checks(ctx context.Context, sha string) ([]Check, error) {
 		m.bud.CacheHits++
 		return cached, nil
 	}
-	if err := m.gate(); err != nil {
-		return nil, err
-	}
-	cs, err := m.Forge.Checks(ctx, sha)
+	cs, err := spend(m, func(f Forge) ([]Check, error) { return f.Checks(ctx, sha) })
 	if err != nil {
 		return nil, err
 	}
@@ -287,12 +265,12 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 	rep := Report{SchemaVersion: SchemaVersion, Repo: cfg.Repo, Profile: cfg.Rules.Name, Forge: f.Kind(),
 		Mode: ModeDryRun, GeneratedAt: cfg.Now(), Budget: Budget{Max: cfg.Budget}}
 	m := &metered{Forge: f, cfg: &cfg, bud: &rep.Budget, cache: cfg.Cache}
-	sha, err := m.BaseTip(ctx, cfg.Base)
+	sha, err := spend(m, func(f Forge) (string, error) { return f.BaseTip(ctx, cfg.Base) })
 	if err != nil {
 		return rep, err
 	}
 	rep.Base = BaseRef{Branch: cfg.Base, SHA: sha}
-	prs, err := m.ListOpenPRs(ctx, cfg.Base)
+	prs, err := spend(m, func(f Forge) ([]PR, error) { return f.ListOpenPRs(ctx, cfg.Base) })
 	if err != nil {
 		return rep, err
 	}
@@ -327,7 +305,9 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 		if it.rec == nil {
 			it.in.FailingPRs = failing
 			number := it.in.PR.Number
-			it.in.Files = func() ([]string, error) { return m.Files(ctx, number) }
+			it.in.Files = func() ([]string, error) {
+				return spend(m, func(f Forge) ([]string, error) { return f.Files(ctx, number) })
+			}
 			r := cfg.Rules.Classify(it.in)
 			it.rec = &r
 		}
@@ -346,7 +326,7 @@ func fetchPR(ctx context.Context, m *metered, r *Rules, pr PR, in *Input, rec **
 		*rec = &hit
 		return nil
 	}
-	d, err := m.PRDetail(ctx, pr.Number)
+	d, err := spend(m, func(f Forge) (PR, error) { return f.PRDetail(ctx, pr.Number) })
 	if err != nil {
 		return err
 	}

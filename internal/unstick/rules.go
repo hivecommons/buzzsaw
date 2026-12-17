@@ -300,8 +300,8 @@ func (r *Rules) ignored(name string) bool {
 	return false
 }
 
-func (r *Rules) mergeStateOK(s string) bool {
-	for _, x := range r.Merge.States {
+func contains(list []string, s string) bool {
+	for _, x := range list {
 		if x == s {
 			return true
 		}
@@ -309,12 +309,7 @@ func (r *Rules) mergeStateOK(s string) bool {
 	return false
 }
 
+func (r *Rules) mergeStateOK(s string) bool { return contains(r.Merge.States, s) }
+
 // Allowed reports whether the executor may perform action.
-func (r *Rules) Allowed(action string) bool {
-	for _, a := range r.Apply.AllowedActions {
-		if a == action {
-			return true
-		}
-	}
-	return false
-}
+func (r *Rules) Allowed(action string) bool { return contains(r.Apply.AllowedActions, action) }

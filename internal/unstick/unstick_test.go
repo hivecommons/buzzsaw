@@ -20,13 +20,12 @@ type fakeForge struct {
 	remain  int
 }
 
-func (f *fakeForge) Kind() string { return "fake" }
-func (f *fakeForge) BaseTip(context.Context, string) (string, error) {
-	f.calls++
-	return f.base, nil
-}
+func (f *fakeForge) Kind() string                                    { return "fake" }
+func (f *fakeForge) BaseTip(context.Context, string) (string, error) { return f.base, f.hit() }
+func (f *fakeForge) hit() error                                      { f.calls++; return nil }
+
 func (f *fakeForge) ListOpenPRs(context.Context, string) ([]PR, error) {
-	f.calls++
+	f.hit()
 	var out []PR
 	for _, p := range f.prs {
 		p.MergeableState = "" // the list call does not know it
@@ -49,18 +48,21 @@ func (f *fakeForge) Files(_ context.Context, n int) ([]string, error) {
 	f.calls++
 	return f.files[n], nil
 }
-func (f *fakeForge) write(s string) error { f.writes = append(f.writes, s); return nil }
 func (f *fakeForge) UpdateBranch(_ context.Context, n int, _ string) error {
-	return f.write(fmt.Sprint("update-branch ", n))
+	f.writes = append(f.writes, fmt.Sprint("update-branch ", n))
+	return nil
 }
 func (f *fakeForge) RerunFailed(_ context.Context, id int64) error {
-	return f.write(fmt.Sprint("rerun ", id))
+	f.writes = append(f.writes, fmt.Sprintf("rerun %d", id))
+	return nil
 }
 func (f *fakeForge) Merge(_ context.Context, n int, _, m string) error {
-	return f.write(fmt.Sprint("merge ", n, " ", m))
+	f.writes = append(f.writes, "merge "+fmt.Sprint(n)+" "+m)
+	return nil
 }
 func (f *fakeForge) Comment(_ context.Context, n int, _ string) error {
-	return f.write(fmt.Sprint("comment ", n))
+	f.writes = append(f.writes, "comment "+fmt.Sprint(n))
+	return nil
 }
 func (f *fakeForge) RateRemaining() (int, bool) { return f.remain, f.remain > 0 }
 

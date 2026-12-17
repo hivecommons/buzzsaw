@@ -93,12 +93,17 @@ func (p prJSON) pr() unstick.PR {
 	return out
 }
 
+func (f *Forge) get(ctx context.Context, path string, out any) error {
+	_, err := f.g.Request(ctx, http.MethodGet, path, nil, out)
+	return err
+}
+
 func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, error) {
 	var out []unstick.PR
 	for page := 1; page <= maxPRPages; page++ {
 		var prs []prJSON
-		q := url.Values{"state": {"open"}, "base": {base}, "per_page": {strconv.Itoa(perPage)}, "page": {strconv.Itoa(page)}}
-		if _, err := f.g.Request(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+		path := fmt.Sprintf("/pulls?state=open&base=%s&per_page=%d&page=%d", url.QueryEscape(base), perPage, page)
+		if err := f.get(ctx, path, &prs); err != nil {
 			return nil, err
 		}
 		for _, p := range prs {
@@ -116,7 +121,7 @@ func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, err
 func (f *Forge) PRDetail(ctx context.Context, number int) (unstick.PR, error) {
 	var p prJSON
 	for try := 0; try < 2; try++ {
-		if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
+		if err := f.get(ctx, fmt.Sprintf("/pulls/%d", number), &p); err != nil {
 			return unstick.PR{}, err
 		}
 		if p.MergeableState != "unknown" && p.MergeableState != "" {
@@ -145,7 +150,7 @@ type checkRunsJSON struct {
 // calls: one page of check runs and the combined status.
 func (f *Forge) Checks(ctx context.Context, sha string) ([]unstick.Check, error) {
 	var cr checkRunsJSON
-	if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-runs?per_page=%d", sha, perPage), nil, &cr); err != nil {
+	if err := f.get(ctx, fmt.Sprintf("/commits/%s/check-runs?per_page=%d", sha, perPage), &cr); err != nil {
 		return nil, err
 	}
 	var out []unstick.Check
@@ -168,7 +173,7 @@ func (f *Forge) Checks(ctx context.Context, sha string) ([]unstick.Check, error)
 			Description string `json:"description"`
 		} `json:"statuses"`
 	}
-	if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/status?per_page=%d", sha, perPage), nil, &cs); err != nil {
+	if err := f.get(ctx, fmt.Sprintf("/commits/%s/status?per_page=%d", sha, perPage), &cs); err != nil {
 		return nil, err
 	}
 	for _, s := range cs.Statuses {
@@ -202,7 +207,7 @@ func (f *Forge) Files(ctx context.Context, number int) ([]string, error) {
 		var fs []struct {
 			Filename string `json:"filename"`
 		}
-		if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/files?per_page=%d&page=%d", number, perPage, page), nil, &fs); err != nil {
+		if err := f.get(ctx, fmt.Sprintf("/pulls/%d/files?per_page=%d&page=%d", number, perPage, page), &fs); err != nil {
 			return nil, err
 		}
 		for _, x := range fs {
