@@ -34,6 +34,12 @@ type mock struct {
 	paths  []string
 }
 
+// mrSHA is the head of a scratch merge request, as GitLab reports it.
+func (m *mock) mrSHA(iid int) string {
+	sha, _ := m.f.RefSHA(m.mrs[iid].source)
+	return sha
+}
+
 func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -116,7 +122,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = m.f.Comment(context.Background(), num(notes), s("body"))
 		out(201, nil)
 	case r.Method == "GET" && mrOne.MatchString(p):
-		out(200, map[string]string{"detailed_merge_status": "mergeable"})
+		out(200, map[string]string{"detailed_merge_status": "mergeable", "sha": m.mrSHA(num(mrOne))})
 	case r.Method == "PUT" && mrOne.MatchString(p):
 		if strings.Contains(s("add_labels"), "failed") {
 			m.f.MarkFailed(num(mrOne))
