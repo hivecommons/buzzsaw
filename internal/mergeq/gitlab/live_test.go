@@ -1,11 +1,8 @@
 package gitlab_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,7 +25,6 @@ const (
 	liveURLEnv     = "BUZZSAW_LIVE_GITLAB_URL"
 	liveTokenEnv   = "BUZZSAW_LIVE_GITLAB_TOKEN"
 	liveBase       = "main"
-	liveTimeout    = 60 * time.Second
 	liveBranchCap  = 100
 	liveTempPrefix = "buzzsaw/queue/"
 	pipelineWait   = 2 * time.Minute
@@ -49,34 +45,7 @@ type liveGL struct {
 
 func liveCall(t *testing.T, method, full, token string, in, out any) int {
 	t.Helper()
-	var rd io.Reader
-	if in != nil {
-		b, _ := json.Marshal(in)
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, full, rd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("PRIVATE-TOKEN", token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: liveTimeout}).Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, full, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if out != nil && resp.StatusCode < 300 {
-		if raw, ok := out.(*[]byte); ok {
-			*raw = body
-		} else {
-			_ = json.Unmarshal(body, out)
-		}
-	}
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("%s %s: HTTP %d: %s", method, full, resp.StatusCode, body)
-	}
-	return resp.StatusCode
+	return forgetest.LiveCall(t, method, full, "PRIVATE-TOKEN", token, in, out)
 }
 
 func (g *liveGL) call(method, path string, in, out any) int {

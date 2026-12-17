@@ -17,6 +17,7 @@ package forgejo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -146,9 +147,16 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 			for i, l := range p.Labels {
 				names[i] = l.Name
 			}
-			if v := f.c.Labels.Evaluate(names, p.Draft || isWIP(p.Title)); v.Admitted {
-				out = append(out, v.PR(p.Number, p.Head.SHA))
+			v := f.c.Labels.Evaluate(names, p.Draft || isWIP(p.Title))
+			if !v.Admitted {
+				continue
 			}
+			if landed, err := f.merged(ctx, base, p.Head.SHA); err != nil {
+				return nil, err
+			} else if landed {
+				continue
+			}
+			out = append(out, v.PR(p.Number, p.Head.SHA))
 		}
 		if len(prs) < pageSize {
 			break
@@ -253,18 +261,45 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 
 func (f *Forge) FastForward(ctx context.Context, base, sha string) error {
 	st, err := f.mergeScratch(ctx, base, sha, "fast-forward-only", "Land queue batch")
-	if st == http.StatusMethodNotAllowed || st == http.StatusConflict {
+	if st == http.StatusMethodNotAllowed || st == http.StatusConflict || divergedFastForward(err) {
 		return forge.ErrBaseMoved
 	}
 	return err
 }
 
+// divergedFastForward reports the refusal a live host sends as HTTP 500 when
+// the base moved: "Merge DivergingFastForwardOnly Error".
+func divergedFastForward(err error) bool {
+	var ae *restclient.APIError
+	return errors.As(err, &ae) && strings.Contains(ae.Body, "DivergingFastForwardOnly")
+}
+
 func (f *Forge) DeleteRef(ctx context.Context, name string) error {
 	_, err := f.do(ctx, http.MethodDelete, "/branches/"+branchPath(name), nil, nil)
-	if st := restclient.Status(err); st == http.StatusNotFound || st == http.StatusUnprocessableEntity {
+	switch restclient.Status(err) {
+	case http.StatusNotFound, http.StatusUnprocessableEntity:
 		return nil
+	case http.StatusInternalServerError:
+		// A live host answers 500 "object does not exist" for a branch that is
+		// already gone; confirm before treating it as success.
+		if _, gerr := f.do(ctx, http.MethodGet, "/branches/"+branchPath(name), nil, nil); restclient.Status(gerr) == http.StatusNotFound {
+			return nil
+		}
 	}
 	return err
+}
+
+// merged reports whether sha is already contained in base. The host does not
+// mark a member pull request merged when the queue lands a batch containing
+// its head, so ListQueued asks.
+func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
+	var cmp struct {
+		TotalCommits int `json:"total_commits"`
+	}
+	if err := f.get(ctx, "/compare/"+branchPath(base)+"..."+sha, &cmp); err != nil {
+		return false, err
+	}
+	return cmp.TotalCommits == 0, nil
 }
 
 // ListRefs returns branch names that start with prefix. The v1 API has no

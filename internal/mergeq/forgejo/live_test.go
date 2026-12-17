@@ -1,11 +1,8 @@
 package forgejo_test
 
 import (
-	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,7 +26,6 @@ const (
 	liveTokenEnv  = "BUZZSAW_LIVE_FORGE_TOKEN"
 	liveKindEnv   = "BUZZSAW_LIVE_FORGE_KIND"
 	liveBase      = "main"
-	liveTimeout   = 60 * time.Second
 	liveLabelHue  = "#0e8a16"
 	liveBranchCap = 100
 	liveTempPfx   = "buzzsaw/queue/"
@@ -52,30 +48,7 @@ func (h *liveHost) call(method, path string, in, out any) int {
 
 func liveCall(t *testing.T, method, full, token string, in, out any) int {
 	t.Helper()
-	var rd io.Reader
-	if in != nil {
-		b, _ := json.Marshal(in)
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, full, rd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "token "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: liveTimeout}).Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, full, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if out != nil && resp.StatusCode < 300 {
-		_ = json.Unmarshal(body, out)
-	}
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("%s %s: HTTP %d: %s", method, full, resp.StatusCode, body)
-	}
-	return resp.StatusCode
+	return forgetest.LiveCall(t, method, full, "Authorization", "token "+token, in, out)
 }
 
 func (h *liveHost) ensureLabel(name string) int64 {
