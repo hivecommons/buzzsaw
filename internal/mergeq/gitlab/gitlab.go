@@ -39,6 +39,14 @@ const (
 	scratchTitle  = "buzzsaw: "
 	shaDisplayLen = 12
 	defaultAPI    = "https://gitlab.com/api/v4"
+	// mergeabilityPolls bounds the wait for GitLab's asynchronous check.
+	mergeabilityPolls = 60
+	statusMergeable   = "mergeable"
+	statusConflict    = "conflict"
+	statusNeedRebase  = "need_rebase"
+	statusChecking    = "checking"
+	statusUnchecked   = "unchecked"
+	statusPreparing   = "preparing"
 )
 
 // Config selects the project. BaseURL is the API root, for example
@@ -179,6 +187,13 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string) (co
 		map[string]any{"source_branch": scratch, "target_branch": target, "title": scratchTitle + title}, &mr); err != nil {
 		return false, err
 	}
+	if status, err := f.awaitMergeability(ctx, mr.IID); err != nil {
+		return false, err
+	} else if status == statusConflict || status == statusNeedRebase {
+		return true, nil
+	} else if status != statusMergeable {
+		return false, fmt.Errorf("gitlab: merge request !%d cannot be merged: %s", mr.IID, status)
+	}
 	path := fmt.Sprintf("/merge_requests/%d/merge", mr.IID)
 	for attempt := 0; ; attempt++ {
 		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": sha}, nil)
@@ -190,6 +205,32 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string) (co
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
+		case <-time.After(f.c.RetryPause):
+		}
+	}
+}
+
+// awaitMergeability polls the merge request until GitLab has finished its
+// asynchronous mergeability check and returns the detailed merge status.
+func (f *Forge) awaitMergeability(ctx context.Context, iid int) (string, error) {
+	for attempt := 0; ; attempt++ {
+		var mr struct {
+			Status string `json:"detailed_merge_status"`
+		}
+		if err := f.get(ctx, fmt.Sprintf("/merge_requests/%d", iid), &mr); err != nil {
+			return "", err
+		}
+		switch mr.Status {
+		case statusChecking, statusUnchecked, statusPreparing:
+		default:
+			return mr.Status, nil
+		}
+		if attempt >= mergeabilityPolls {
+			return mr.Status, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
 		case <-time.After(f.c.RetryPause):
 		}
 	}

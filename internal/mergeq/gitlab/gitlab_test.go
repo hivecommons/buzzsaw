@@ -115,6 +115,8 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && notes.MatchString(p):
 		_ = m.f.Comment(context.Background(), num(notes), s("body"))
 		out(201, nil)
+	case r.Method == "GET" && mrOne.MatchString(p):
+		out(200, map[string]string{"detailed_merge_status": "mergeable"})
 	case r.Method == "PUT" && mrOne.MatchString(p):
 		if strings.Contains(s("add_labels"), "failed") {
 			m.f.MarkFailed(num(mrOne))
