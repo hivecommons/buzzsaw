@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeAPI struct{ paths []string }
@@ -28,6 +29,24 @@ func TestIssueLinks(t *testing.T) {
 		t.Errorf("%v", links)
 	}
 	if len(api.paths) != 1 || !strings.Contains(api.paths[0], "labels=buzzsaw") {
+		t.Errorf("%v", api.paths)
+	}
+}
+
+type searchAPI struct{ paths []string }
+
+func (s *searchAPI) Get(_ context.Context, path string, v any) error {
+	s.paths = append(s.paths, path)
+	return json.Unmarshal([]byte(`{"items":[{"number":7},{"number":9}]}`), v)
+}
+
+func TestQueueMerged(t *testing.T) {
+	api := &searchAPI{}
+	got, err := QueueMerged(context.Background(), api, "a/b", "v6", time.Date(2026, 12, 16, 1, 2, 3, 0, time.UTC))
+	if err != nil || !got[7] || !got[9] || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if len(api.paths) != 1 || !strings.Contains(api.paths[0], "search/issues") || !strings.Contains(api.paths[0], "base%3Av6") || !strings.Contains(api.paths[0], "2026-12-16T01%3A02%3A03Z") {
 		t.Errorf("%v", api.paths)
 	}
 }
