@@ -58,7 +58,7 @@ The offered rate is real. The build is not: a real Hive build is 12 minutes (the
 
 ### 1 minute emulated build (stresses the forge and the queue's API use, not the pipeline depth)
 
-With a 1 minute build, 342 PRs per hour is about 28.5 per 12 minute build, the same pipeline pressure as the 250k average, so these runs show API cost, not whether 342 needs more lanes.
+With a 1 minute build, 342 PRs per hour is about 5.7 arrivals per build wall (about 17 for a 12 minute build at 86 per hour), so these runs mostly show API cost; batches stay near 1 and failure sensitivity is not representative.
 
 | Run | Offered | Landed | Landed per hour during load | Builds per merge | p50 / p90 admit to land |
 |---|---|---|---|---|---|
@@ -91,13 +91,24 @@ Reading:
 - Bisect cost, measured: 5% failures with 1-PR batches, 1.0 red builds per ejected PR (6 of 6). In the 12 minute runs ejection was too slow to compute a clean red-builds-per-ejection ratio (1 ejection at 3%, 5 at 6%).
 - The `5m` run on PostgreSQL with a 12 minute build logged 267 queue tick errors (`HTTP 404 GetPullRequestByIndex` from the scratch pull request the Forgejo adapter creates for each merge) and 68 PR creations that exceeded the driver's 60 s timeout. The queue retried and no bad PR landed, but this is a real failure mode under load that the conformance suite does not cover.
 
+### Batch pressure at the 250k shape (86 per hour, 3x the 250k average), 12 minute build, 90 minutes of load, 30 minutes of drain
+
+Testbed, measured, SQLite Forgejo, one lane, `250k` preset (B6 D5), two runs side by side on one forge, seed 70. At 86 per hour about 17 PRs arrive per build wall, so batches really fill (average batch 3.7 to 4.1). API errors: 0 in both runs; 0 bad files landed in both.
+
+| Run | Offered | Bad drawn | Landed | Landed per hour (during load / whole run) | Builds per merge | Red builds | Bad PRs ejected | p50 / p90 admit to land | Good PRs unlanded at end |
+|---|---|---|---|---|---|---|---|---|---|
+| 3% bad | 131 PRs (87/hr) | 2 | 99 | 64 / 49 | 0.54 | 4 | 1 | 17 min / 21 min | 30 |
+| 5% bad | 131 PRs (87/hr) | 7 | 14 | 8 / 6 | 3.71 | 8 | 2 | 68 min / 79 min | 110 |
+
+Reading: the queue did not keep up with 86 per hour at either rate, and the gap is a failure-rate effect. With 2 bad PRs in 131 the lane landed 99 of 129 good PRs; with 7 bad it landed 14. In both runs each ejection cost about 4 red builds (red builds per ejected: 4), and with a 12 minute build each red build blocks the lane behind it, so bad-PR isolation, not build capacity, set the rate. Builds per merge went up to 3.7 because almost all builds were wasted on batches holding a bad PR. The simulation's "80 merges per hour at 1% bad, 0.24 builds per merge" for this shape was not reproduced at 3% or 5%. Two bad PRs and seven bad PRs are small samples from one seed, so the size of the gap between the two runs is not a stable estimate; the direction (steep loss as failures rise) matches the 342 per hour runs above. One lane was used; 4 lanes at 342 per hour (3% and 6% rows above) show the same pattern.
+
 ### What 342 and 1,712 per hour need (from these runs)
 
 - Offered load of 342 and 1,712 per hour was generated for real. A drained 342 per hour was not demonstrated with a 12 minute build in any tested shape, and 1,712 per hour was not landed at the offered rate in any run. These tiers are not verified.
 - Forge: one Forgejo at 12 CPU topped out near 1,200 to 1,400 landed per hour with a 1 minute build. 1,712 needs a bigger or sharded forge host, or the work spread over several forge instances; this is derived from throttling and latency, not from a run on larger hardware.
 - CI capacity (derived, estimate): at the measured 0.54 to 0.69 builds per merge, 342 per hour is about 188 builds per hour, about 37 concurrent 12 minute builds, and 1,712 per hour is about 1,180 builds per hour, about 235 concurrent builds. That is on top of the PR-level CI.
 - Queue shape: B and D need to be raised or the failure rate lowered until measured landing reaches the offered rate; the runs above show the present presets losing 45% of throughput to discarded builds and bisect rounds. Not tried: parallel bisect, adaptive batch, the integration lane, more depth, and holding a failing PR out of speculation.
-- Failure rate: near 1% post-CI failures is the most any tested shape tolerates; at 3% and above the queue falls well behind.
+- Failure rate: near 1% post-CI failures is the most any tested shape tolerates; at 3% and above the queue falls well behind, including the 250k shape at 86 per hour.
 - Not measured here: real CI (builds were emulated), a GitHub backend, the integration lane, runs longer than about 65 minutes, more than one seed, and API calls per merge.
 
 Reproduce: `kubectl apply -f test/load/queueload.yaml`, create a user and token in the Forgejo pod, copy `buzzsaw` and `queueload` (linux amd64, `go build ./cmd/buzzsaw ./tools/queueload`) to the runner pod, then for example `FORGEJO_TOKEN=... queueload -api http://forgejo:3000/api/v1 -buzzsaw ./buzzsaw -rate 342 -gen 40m -drain 25m -ci-wall 12m -bad 0.01 -tier 1m-lanes`. Per-run JSON is in `test/load/results/`. Delete with `kubectl delete namespace buzzsaw-load70`.
