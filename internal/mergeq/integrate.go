@@ -79,8 +79,9 @@ func NewIntegrator(f forge.Forge, lanes []Lane, cfg IntegratorConfig) (*Integrat
 // Stats returns the counters.
 func (g *Integrator) Stats() IntegratorStats {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.stats
+	snapshot := g.stats
+	g.mu.Unlock()
+	return snapshot
 }
 
 // Tick advances the integration lane one step: it checks the build in flight,
