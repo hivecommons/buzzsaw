@@ -32,7 +32,7 @@ import (
 const (
 	pageSize      = 50
 	maxPages      = 100
-	mergeRetries  = 3
+	mergeRetries  = 10
 	retryPause    = 500 * time.Millisecond
 	scratchPrefix = "buzzsaw/scratch/"
 	failedColor   = "#e11d21"
