@@ -46,6 +46,12 @@ jobs:
         env:
           BUZZSAW_LIVE_GITLAB_URL: http://localhost:8929/api/v4
         run: go test -count=1 -v -run 'TestLiveGitLab' ./internal/mergeq/gitlab/
+      - name: Merge request states on failure
+        if: failure()
+        run: |
+          curl -s -H "PRIVATE-TOKEN: $BUZZSAW_LIVE_GITLAB_TOKEN" \
+            "http://localhost:8929/api/v4/merge_requests?scope=all&state=all&per_page=40&include_rebase_in_progress=true" \
+            | jq -r '.[] | [.project_id, .iid, .title, .state, .detailed_merge_status, (.merge_error // "")] | @tsv'
       - name: Host logs on failure
         if: failure()
         run: docker logs gitlab 2>&1 | tail -100

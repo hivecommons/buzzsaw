@@ -252,14 +252,14 @@ func (f *Forge) prepareMerge(ctx context.Context, iid int, rebase bool) (head st
 		if err := f.send(ctx, http.MethodPut, fmt.Sprintf("/merge_requests/%d/rebase", iid), nil, nil); err != nil {
 			return "", false, err
 		}
-		if mr, err = f.pollMR(ctx, iid, func(m mrState) bool { return !m.RebaseRunning }); err != nil {
+		settled := func(m mrState) bool {
+			return !m.RebaseRunning && mergeabilityKnown(m) && (m.Status != statusNeedRebase || m.MergeError != "")
+		}
+		if mr, err = f.pollMR(ctx, iid, settled); err != nil {
 			return "", false, err
 		}
 		if mr.MergeError != "" {
 			return "", true, nil
-		}
-		if mr, err = f.pollMR(ctx, iid, mergeabilityKnown); err != nil {
-			return "", false, err
 		}
 	}
 	switch mr.Status {
