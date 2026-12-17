@@ -43,12 +43,8 @@ type liveHost struct {
 
 func (h *liveHost) call(method, path string, in, out any) int {
 	h.t.Helper()
-	return liveCall(h.t, method, h.api+"/repos/"+h.repo+path, h.token, in, out)
-}
-
-func liveCall(t *testing.T, method, full, token string, in, out any) int {
-	t.Helper()
-	return forgetest.LiveCall(t, method, full, "Authorization", "token "+token, in, out)
+	full := h.api + "/repos/" + h.repo + path
+	return forgetest.LiveCall(h.t, method, full, "Authorization", "token "+h.token, in, out)
 }
 
 func (h *liveHost) ensureLabel(name string) int64 {
@@ -65,7 +61,7 @@ func (h *liveHost) ensureLabel(name string) int64 {
 
 func newLiveRepo(t *testing.T, api, user, token string) *liveHost {
 	name := fmt.Sprintf("conf-%d", time.Now().UnixNano())
-	liveCall(t, "POST", api+"/user/repos", token,
+	forgetest.LiveCall(t, "POST", api+"/user/repos", "Authorization", "token "+token,
 		map[string]any{"name": name, "auto_init": true, "default_branch": liveBase}, nil)
 	h := &liveHost{t: t, api: api, repo: user + "/" + name, token: token,
 		failing: map[string]bool{}, files: map[int]map[string]string{}, labels: map[string]int64{}}
