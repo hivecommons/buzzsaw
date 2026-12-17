@@ -265,6 +265,31 @@ func (f *Forge) DeleteRef(ctx context.Context, name string) error {
 	return err
 }
 
+// ListRefs returns branch names that start with prefix. The search is anchored
+// with ^ server side and filtered again here, so a host that ignores the anchor
+// still returns only matching names.
+func (f *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
+	var out []string
+	for page := 1; page <= maxPages; page++ {
+		var bs []struct {
+			Name string `json:"name"`
+		}
+		q := url.Values{"search": {"^" + prefix}, "per_page": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
+		if err := f.get(ctx, "/repository/branches?"+q.Encode(), &bs); err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			if strings.HasPrefix(b.Name, prefix) {
+				out = append(out, b.Name)
+			}
+		}
+		if len(bs) < pageSize {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (f *Forge) Comment(ctx context.Context, iid int, body string) error {
 	return f.send(ctx, http.MethodPost, fmt.Sprintf("/merge_requests/%d/notes", iid), map[string]string{"body": body}, nil)
 }
@@ -277,4 +302,7 @@ func (f *Forge) Dequeue(ctx context.Context, iid int, reason string) error {
 	return f.Comment(ctx, iid, "Removed from the merge queue: "+reason)
 }
 
-var _ forge.Forge = (*Forge)(nil)
+var (
+	_ forge.Forge     = (*Forge)(nil)
+	_ forge.RefLister = (*Forge)(nil)
+)

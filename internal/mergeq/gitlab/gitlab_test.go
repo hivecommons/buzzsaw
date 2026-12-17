@@ -56,6 +56,8 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && branch.MatchString(p):
 		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
+	case r.Method == "GET" && p == apiRoot+"/repository/branches":
+		forgetest.ServeBranchList(w, m.f, "name")
 	case r.Method == "POST" && p == apiRoot+"/repository/branches":
 		if !m.f.CreateRef(s("branch"), s("ref")) {
 			out(400, map[string]string{"message": "Branch already exists"})

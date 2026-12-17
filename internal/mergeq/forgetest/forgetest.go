@@ -207,6 +207,16 @@ func ServeBranch(w http.ResponseWriter, f *fake.Forge, name string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]string{"id": sha}})
 }
 
+// ServeBranchList answers a "list branches" call with every ref as {key: name}.
+// It ignores pagination and any server side filter; the adapter filters again.
+func ServeBranchList(w http.ResponseWriter, f *fake.Forge, key string) {
+	list := []map[string]string{}
+	for _, r := range f.Refs() {
+		list = append(list, map[string]string{key: r})
+	}
+	WriteJSON(w, http.StatusOK, list)
+}
+
 // ServeDeleteBranch answers a "delete branch" call: 204, or 404 when absent.
 func ServeDeleteBranch(w http.ResponseWriter, f *fake.Forge, name string) {
 	if _, ok := f.RefSHA(name); !ok {
