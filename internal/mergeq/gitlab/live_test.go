@@ -127,7 +127,23 @@ func (g *liveGL) finishCI() {
 			}
 		}
 		g.call("POST", fmt.Sprintf("/statuses/%s?state=%s&name=ci", b.Commit.ID, state), nil, nil)
+		g.awaitPipeline(b.Commit.ID)
 	}
+}
+
+// awaitPipeline waits for GitLab to fold the posted commit status into the
+// pipeline status asynchronously, so FinishCI returns only once CI is final.
+func (g *liveGL) awaitPipeline(sha string) {
+	deadline := time.Now().Add(pipelineWait)
+	for time.Now().Before(deadline) {
+		var ps []struct{ Status string }
+		g.call("GET", "/pipelines?sha="+sha, nil, &ps)
+		if len(ps) > 0 && (ps[0].Status == "success" || ps[0].Status == "failed") {
+			return
+		}
+		time.Sleep(pipelinePoll)
+	}
+	g.t.Fatalf("pipeline for %s never became final", sha)
 }
 
 func (g *liveGL) merged(n int) bool {
