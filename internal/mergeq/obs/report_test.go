@@ -26,9 +26,10 @@ func TestSummarizeCountsFailuresAndIgnoresOtherVariants(t *testing.T) {
 		{T: at(90), Variant: "b", Ev: EvAdmit, PR: 9},
 	}
 	s := Summarize(evs, "a", 10)
-	if s.Admitted != 2 || s.Builds != 2 || s.Bisects != 1 || s.RedSingles != 1 ||
-		s.Conflicts != 1 || s.Ejected != 1 || s.Cancelled != 1 || s.BaseMoved != 1 || s.Merged != 1 {
-		t.Fatalf("unexpected counters %+v", s)
+	type counts struct{ admitted, builds, bisects, red, conflicts, ejected, cancelled, moved, merged int }
+	got := counts{s.Admitted, s.Builds, s.Bisects, s.RedSingles, s.Conflicts, s.Ejected, s.Cancelled, s.BaseMoved, s.Merged}
+	if want := (counts{2, 2, 1, 1, 1, 1, 1, 1, 1}); got != want {
+		t.Fatalf("counters = %+v, want %+v", got, want)
 	}
 	if s.AvgBatch != 1.5 || s.BatchHist[2] != 1 || s.BatchHist[1] != 1 {
 		t.Fatalf("batch stats wrong: avg %v hist %v", s.AvgBatch, s.BatchHist)
