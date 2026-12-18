@@ -122,11 +122,9 @@ func TestSameSHA(t *testing.T) {
 		{"empty", "", full, false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := sameSHA(tt.a, tt.b); got != tt.want {
-				t.Errorf("sameSHA(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
-			}
-		})
+		if got := sameSHA(tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: sameSHA(%q, %q) = %v, want %v", tt.name, tt.a, tt.b, got, tt.want)
+		}
 	}
 }
 
