@@ -293,11 +293,20 @@ func (f *Forge) findScratchPR(ctx context.Context, base, head, sha string) (int,
 		if attempt >= lookupRetries {
 			return 0, fmt.Errorf("no open pull request from %s into %s", head, base)
 		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		if err := f.backoff(ctx, attempt); err != nil {
+			return 0, err
 		}
+	}
+}
+
+// backoff waits RetryPause doubled per attempt up to maxBackoffShift times,
+// returning early with the context error when ctx is cancelled.
+func (f *Forge) backoff(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		return nil
 	}
 }
 
@@ -382,10 +391,8 @@ func (f *Forge) mergeMember(ctx context.Context, name string, m forge.PR) (int, 
 			return st, err
 		}
 		f.logf("forgejo: merging #%d into %s failed (%v), retrying in place", m.Number, name, err)
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(f.c.RetryPause << min(attempt, maxBackoffShift)):
+		if err := f.backoff(ctx, attempt); err != nil {
+			return 0, err
 		}
 	}
 }
