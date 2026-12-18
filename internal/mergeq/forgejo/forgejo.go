@@ -142,8 +142,11 @@ type pullJSON struct {
 	Title  string `json:"title"`
 	Draft  bool   `json:"draft"`
 	Head   struct {
-		SHA string `json:"sha"`
-		Ref string `json:"ref"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -209,8 +212,11 @@ func (f *Forge) createBranch(ctx context.Context, name, from string) error {
 // (the API serialises a failed lookup as null) is recovered by looking the
 // pull request up by its head and base. A 409 means the same pull request is
 // already open (an earlier attempt that timed out client side), and is merged
-// rather than mistaken for "already contained".
-func (f *Forge) openScratchPR(ctx context.Context, target, scratch, title string) (int, error) {
+// rather than mistaken for "already contained". When the pull request that
+// answered 409 is not open any more, only the host's compare can tell a
+// merged one (nothing left to merge) from a closed one (the member has not
+// landed), so the failed lookup alone never counts as "already contained".
+func (f *Forge) openScratchPR(ctx context.Context, target, scratch, sha, title string) (int, error) {
 	var raw json.RawMessage
 	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": scratchTitle + title}, &raw)
 	switch restclient.Status(err) {
@@ -227,18 +233,29 @@ func (f *Forge) openScratchPR(ctx context.Context, target, scratch, title string
 		}
 		f.stats.unnumbered.Add(1)
 		f.logf("forgejo: create scratch pull request %s -> %s answered without a number (body %q), looking it up", scratch, target, string(raw[:min(len(raw), maxLogBody)]))
-		n, err := f.findScratchPR(ctx, target, scratch)
+		n, err := f.findScratchPR(ctx, target, scratch, sha)
 		if err != nil {
 			return 0, fmt.Errorf("scratch pull request %s -> %s created without a number: %w", scratch, target, err)
 		}
 		return n, nil
 	case http.StatusConflict:
-		if n, err := f.findScratchPR(ctx, target, scratch); err == nil {
+		n, lerr := f.findScratchPR(ctx, target, scratch, sha)
+		if lerr == nil {
 			f.stats.reused.Add(1)
 			f.logf("forgejo: scratch pull request %s -> %s already open as #%d, merging it", scratch, target, n)
 			return n, nil
 		}
-		return 0, nil // merged or closed already: nothing to merge
+		// Merged or closed, or the lookup failed: ask the host whether the
+		// commit landed instead of guessing "already contained".
+		contained, cerr := f.merged(ctx, target, sha)
+		switch {
+		case cerr != nil:
+			return 0, fmt.Errorf("scratch pull request %s -> %s answered 409 and is not open (lookup: %v); whether %s is in %s is unknown: %w", scratch, target, lerr, shortSHA(sha), target, cerr)
+		case !contained:
+			return 0, fmt.Errorf("scratch pull request %s -> %s answered 409 but is not open (lookup: %v) and %s is not contained in %s", scratch, target, lerr, shortSHA(sha), target)
+		}
+		f.logf("forgejo: scratch pull request %s -> %s answered 409 and %s is already in %s: nothing to merge", scratch, target, shortSHA(sha), target)
+		return 0, nil // merged already: nothing to merge
 	case http.StatusUnprocessableEntity:
 		return 0, nil // nothing to merge: already contained
 	}
@@ -246,8 +263,10 @@ func (f *Forge) openScratchPR(ctx context.Context, target, scratch, title string
 }
 
 // findScratchPR returns the open pull request from head into base, waiting a
-// bounded time for a just-created one to show up in the list.
-func (f *Forge) findScratchPR(ctx context.Context, base, head string) (int, error) {
+// bounded time for a just-created one to show up in the list. The head must
+// point at sha in this repository: a fork can carry a branch with the scratch
+// name, and a pull request opened from it must not be merged as ours.
+func (f *Forge) findScratchPR(ctx context.Context, base, head, sha string) (int, error) {
 	for attempt := 0; ; attempt++ {
 		for page := 1; page <= scratchLookupPages; page++ {
 			var prs []pullJSON
@@ -256,9 +275,13 @@ func (f *Forge) findScratchPR(ctx context.Context, base, head string) (int, erro
 				return 0, err
 			}
 			for _, p := range prs {
-				if p.Head.Ref == head && p.Base.Ref == base {
-					return p.Number, nil
+				if p.Head.Ref != head || p.Base.Ref != base || p.Head.SHA != sha {
+					continue
 				}
+				if p.Head.Repo != nil && p.Head.Repo.FullName != f.c.Repo {
+					continue // a fork's branch with the scratch name
+				}
+				return p.Number, nil
 			}
 			if len(prs) < pageSize {
 				break
@@ -275,19 +298,33 @@ func (f *Forge) findScratchPR(ctx context.Context, base, head string) (int, erro
 	}
 }
 
+// shortSHA shortens a commit id for logs, branch names and errors.
+func shortSHA(sha string) string { return sha[:min(len(sha), shaDisplayLen)] }
+
 // mergeScratch lands commit sha into target through a scratch branch and PR.
 // It returns the host status of the merge call: 0 on success.
+//
+// The scratch branch is deleted only when no open pull request can be left
+// behind on it: the host closes a pull request whose head branch is gone, and
+// an error must not close the pull request a lost create left open: the next
+// attempt reuses it through the 409 path of openScratchPR.
 func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title string) (int, error) {
-	scratch := scratchPrefix + sha[:min(len(sha), shaDisplayLen)] + "-" + style
+	scratch := scratchPrefix + shortSHA(sha) + "-" + style
 	if err := f.createBranch(ctx, scratch, sha); err != nil && restclient.Status(err) != http.StatusConflict {
 		return 0, err
 	}
-	defer func() { _ = f.DeleteRef(ctx, scratch) }()
-	number, err := f.openScratchPR(ctx, target, scratch, title)
+	keepScratch := true
+	defer func() {
+		if !keepScratch {
+			_ = f.DeleteRef(ctx, scratch)
+		}
+	}()
+	number, err := f.openScratchPR(ctx, target, scratch, sha, title)
 	if err != nil {
-		return 0, err
+		return 0, err // keep the branch: the create may have opened a pull request after all
 	}
 	if number == 0 {
+		keepScratch = false // no pull request exists: already contained
 		return http.StatusNoContent, nil
 	}
 	for attempt := 0; ; attempt++ {
@@ -301,8 +338,16 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 				f.stats.retries.Add(1)
 			}
 		}
-		if err == nil || (st != http.StatusMethodNotAllowed && st != http.StatusNotFound) || attempt >= mergeRetries {
+		if err == nil {
+			keepScratch = false // merged: the branch is only clutter now
+			return st, nil
+		}
+		if st == http.StatusMethodNotAllowed {
+			keepScratch = false // unmergeable: closing the pull request is the cleanup
 			return st, err
+		}
+		if st != http.StatusNotFound || attempt >= mergeRetries {
+			return st, err // keep the branch: the pull request stays open for the next attempt
 		}
 		select {
 		case <-ctx.Done():

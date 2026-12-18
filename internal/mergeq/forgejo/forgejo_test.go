@@ -30,6 +30,7 @@ const (
 type scratchPR struct {
 	head, base, title string
 	done              bool // merged
+	fork              bool // head repository is a fork, not o/r
 }
 
 // mock serves the Forgejo/Gitea API subset the adapter uses, backed by the fake git model.
@@ -53,9 +54,14 @@ type mock struct {
 	// request exists, as a client timeout looks to the adapter.
 	dropCreates int
 	// conflictNoPR makes the next create answer 409 although no pull request
-	// is open (the earlier one was merged).
+	// is open, and merges the member into the base in the fake model first:
+	// the earlier pull request was merged, so the commit really is contained.
 	conflictNoPR bool
-	merges       int // merge calls received
+	// conflictClosed makes the next create answer 409 with no open pull
+	// request and the member NOT contained: the earlier one was closed
+	// unmerged.
+	conflictClosed bool
+	merges         int // merge calls received
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -118,7 +124,18 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if m.conflictNoPR {
 			m.conflictNoPR = false
+			// The earlier pull request was merged on the host, so the member
+			// really is in the base: the fake model must agree, or compare
+			// would not report containment.
+			if sha, ok := m.f.RefSHA(s("head")); ok {
+				_, _ = m.f.MergeInto(s("base"), sha)
+			}
 			out(409, map[string]string{"message": "pull request has merged"})
+			return
+		}
+		if m.conflictClosed {
+			m.conflictClosed = false
+			out(409, map[string]string{"message": "pull request was closed"})
 			return
 		}
 		for _, o := range m.pulls {
@@ -190,10 +207,17 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"base": map[string]string{"ref": "main"}, "labels": ls})
 		}
 		for n, sp := range m.pulls {
-			if !sp.done {
-				list = append(list, map[string]any{"number": n, "title": sp.title, "head": map[string]string{"sha": "0", "ref": sp.head},
-					"base": map[string]string{"ref": sp.base}})
+			if sp.done {
+				continue
 			}
+			sha, _ := m.f.RefSHA(sp.head)
+			repo := "o/r"
+			if sp.fork {
+				repo = "somebody/fork"
+			}
+			list = append(list, map[string]any{"number": n, "title": sp.title,
+				"head": map[string]any{"sha": sha, "ref": sp.head, "repo": map[string]string{"full_name": repo}},
+				"base": map[string]string{"ref": sp.base}})
 		}
 		out(200, list)
 	case status.MatchString(p):
@@ -301,6 +325,7 @@ func TestCreateThatNeverAnswersIsNotMergedAsPullRequestZero(t *testing.T) {
 	h.AddQueuedPR(1, map[string]string{"a": "1"})
 	prs, _ := e.fj.ListQueued(context.Background(), "main")
 	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	scratch := "buzzsaw/scratch/" + prs[0].HeadSHA[:12] + "-merge"
 	e.m.dropCreates = 1
 	_, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/drop", tip, prs)
 	if err == nil || restclient.Status(err) != 0 {
@@ -308,6 +333,9 @@ func TestCreateThatNeverAnswersIsNotMergedAsPullRequestZero(t *testing.T) {
 	}
 	if e.m.merges != 0 {
 		t.Fatalf("merge was attempted %d times on a pull request whose number is unknown (404 GetPullRequestByIndex in #90)", e.m.merges)
+	}
+	if _, ok := e.f.RefSHA(scratch); !ok {
+		t.Fatal("the scratch branch was deleted under the pull request the lost create left open: the host would close it")
 	}
 	// The next tick finds the pull request the lost create left open and merges it.
 	sha, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/drop", tip, prs)
@@ -368,11 +396,53 @@ func TestConflictWithNoOpenPullRequestMeansNothingToMerge(t *testing.T) {
 	e.m.pulls[1] = scratchPR{head: scratch, base: "buzzsaw/queue/m", title: "buzzsaw: merged", done: true}
 	e.m.conflictNoPR = true
 	start := time.Now()
-	if _, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/m", tip, prs); err != nil {
+	sha, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/m", tip, prs)
+	if err != nil {
 		t.Fatalf("a merged pull request is not an error: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("lookup of a pull request that is not open must be bounded")
+	}
+	if !e.f.Contains(sha, prs[0].HeadSHA) {
+		t.Fatal("the merged member must be in the temporary branch")
+	}
+	if e.m.merges != 0 {
+		t.Fatalf("merge calls = %d, want 0: a contained member needs no pull request", e.m.merges)
+	}
+}
+
+func TestConflictClosedScratchPullRequestIsNotTreatedAsContained(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	scratch := "buzzsaw/scratch/" + prs[0].HeadSHA[:12] + "-merge"
+	e.m.pulls[1] = scratchPR{head: scratch, base: "buzzsaw/queue/c", title: "buzzsaw: closed unmerged", done: true}
+	e.m.conflictClosed = true
+	_, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/c", tip, prs)
+	if err == nil {
+		t.Fatal("409 with no open pull request and the member not contained must not be treated as already contained")
+	}
+	if e.m.merges != 0 {
+		t.Fatalf("merge calls = %d, want 0: nothing may be merged on the word of a failed lookup", e.m.merges)
+	}
+}
+
+func TestForkScratchPullRequestIsNotMatched(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	scratch := "buzzsaw/scratch/" + prs[0].HeadSHA[:12] + "-merge"
+	e.m.pulls[1] = scratchPR{head: scratch, base: "buzzsaw/queue/f", title: "buzzsaw: same ref name from a fork", fork: true}
+	_, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/f", tip, prs)
+	if err == nil {
+		t.Fatal("a fork pull request with the scratch ref name must not be merged as ours")
+	}
+	if e.m.merges != 0 {
+		t.Fatalf("merge calls = %d, want 0: the fork pull request must not be merged", e.m.merges)
 	}
 }
 
