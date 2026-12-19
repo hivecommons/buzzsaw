@@ -35,6 +35,9 @@ func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	selfHosted := fs.String("self-hosted-labels", diagnose.DefaultSelfHostedLabel, "comma-separated runs-on labels that mark a job as self-hosted; its minutes are reported apart from hosted minutes")
 	fs.IntVar(&opts.RetentionDays, "retention-days", diagnose.DefaultRetentionDays, "artifact retention in days above which the artifact-retention rule fires")
 	allow := fs.String("artifact-allow", envOr(artifactAllowEnv, diagnose.DefaultArtifactAllow), "comma separated glob patterns of workflow or artifact names kept on purpose (release artifacts); empty disables the allowlist (env "+artifactAllowEnv+")")
+	fs.Float64Var(&opts.CacheCapGB, "cache-cap-gb", diagnose.DefaultCacheCapGB, "included Actions cache per repository in GB")
+	fs.Float64Var(&opts.CacheOverageUSD, "cache-overage-usd", diagnose.DefaultCacheOverageUSD, "paid cache price in USD per GB-month above the included cap")
+	fs.IntVar(&opts.CacheEntries, "cache-entries", diagnose.DefaultCacheEntries, "largest N caches read for key and duplication analysis")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

@@ -47,6 +47,13 @@ const (
 	RuleArtifactRetention = "artifact-retention"
 )
 
+// Actions cache economics rules.
+const (
+	RuleCacheCapThrash     = "cache-cap-thrash"
+	RuleCacheDuplicateKeys = "cache-duplicate-keys"
+	RuleCacheORASCandidate = "cache-oras-candidate"
+)
+
 // Waste class rules, one per class of the waste table that is not already
 // covered by RuleCancelledWaste.
 const (

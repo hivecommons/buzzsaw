@@ -31,6 +31,7 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	if d.Artifacts != nil {
 		d.Artifacts.writeTable(w)
 	}
+	d.writeCache(w)
 	if d.MinutesBasis != nil {
 		fmt.Fprintf(w, "\n%s\n", d.MinutesBasis.Note)
 	}
@@ -83,6 +84,41 @@ func (r *ArtifactReport) writeTable(w io.Writer) {
 			note = "  (allowlisted)"
 		}
 		fmt.Fprintf(w, "  %7.2f GB  %6d artifacts  retention p50 %3.0fd max %3.0fd  [%s] %s%s\n", s.GB, s.Count, s.RetentionDaysP50, s.RetentionDaysMax, s.Kind, s.Name, note)
+	}
+}
+
+func (d Diagnosis) writeCache(w io.Writer) {
+	c := d.Cache
+	if c == nil {
+		return
+	}
+	fmt.Fprintf(w, "\nActions cache (%s): %.1f GB in %d caches, %.0f%% of the included %.0f GB cap, eviction risk %s", c.Label, c.ActiveGB, c.ActiveCount, c.CapPct*100, c.IncludedCapGB, c.EvictionRisk)
+	if c.OverageGB > 0 {
+		fmt.Fprintf(w, ", %.1f GB over cap (%s %.2f USD/month if paid)", c.OverageGB, c.EstOverageUSDMonth.Label, c.EstOverageUSDMonth.Value)
+	}
+	fmt.Fprintln(w)
+	if c.Note != "" {
+		fmt.Fprintf(w, "  note: %s\n", c.Note)
+	}
+	if len(c.TopKeys) > 0 {
+		fmt.Fprintln(w, "  largest keys:")
+		for _, k := range c.TopKeys {
+			reuse := "never restored after save"
+			if k.Reused {
+				reuse = "restored after save"
+			}
+			fmt.Fprintf(w, "    %6.2f GB  %-20s %s (%s, last access %.0f d ago)\n", k.SizeGB, k.Ref, k.Key, reuse, k.AgeDays)
+		}
+	}
+	if len(c.DuplicateFamilies) > 0 {
+		fmt.Fprintln(w, "  key families with copies or ORAS candidates:")
+		for _, f := range c.DuplicateFamilies {
+			flag := ""
+			if f.ORASCandidate {
+				flag = "  [ORAS candidate]"
+			}
+			fmt.Fprintf(w, "    %6.2f GB dup  %d copies on %d refs  %s%s\n", f.DuplicateGB, f.Count, f.Refs, f.Family, flag)
+		}
 	}
 }
 
