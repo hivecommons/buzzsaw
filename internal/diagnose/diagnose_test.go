@@ -175,9 +175,12 @@ func TestDuplicateLanesNestedReusableWorkflows(t *testing.T) {
 	job := func(name string) ci.Job {
 		return ci.Job{Name: name, Conclusion: "success", StartedAt: start, CompletedAt: start.Add(4 * time.Minute)}
 	}
+	run := func(id int64, wf string, jobs ...ci.Job) ci.Run {
+		return ci.Run{ID: id, Workflow: wf, Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: jobs}
+	}
 	runs := []ci.Run{
-		{ID: 1, Workflow: "ci", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{job("build / test"), job("a / lint")}},
-		{ID: 2, Workflow: "release", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{job("build / test"), job("b / lint")}},
+		run(1, "ci", job("build / test"), job("a / lint")),
+		run(2, "release", job("build / test"), job("b / lint")),
 	}
 	fx := fakeOneDoc(runs)
 	rep, err := measure.Compute(ctx, runs, fx)
@@ -401,7 +404,7 @@ func diagnoseRuns(t *testing.T, runs []ci.Run) Diagnosis {
 // diagnoseWith is diagnoseRuns with explicit options.
 func diagnoseWith(t *testing.T, runs []ci.Run, opts Options) Diagnosis {
 	t.Helper()
-	fx := &testutil.FakeAdapter{RepoName: "o/r", Runs: runs, Merged: map[int]bool{1: true}, Files: map[int][]string{1: {"a.go"}}}
+	fx := fakeOneDoc(runs)
 	rep, err := measure.Compute(context.Background(), runs, fx)
 	if err != nil {
 		t.Fatal(err)
