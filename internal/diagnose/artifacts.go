@@ -219,7 +219,7 @@ func artifactReport(list ci.ArtifactList, prRuns map[int64]bool, rep measure.Rep
 		b.GB = round(b.GB)
 		r.RetentionDays = append(r.RetentionDays, *b)
 	}
-	slices.SortFunc(r.RetentionDays, func(a, b RetentionBucket) int { return cmp.Compare(a.Days, b.Days) })
+	slices.SortFunc(r.RetentionDays, shortestRetentionFirst)
 	r.GB = round(gb(bytes))
 	if rep.Heads > 0 {
 		r.UploadsPerHead = round(float64(prUploads) / float64(rep.Heads))
@@ -232,6 +232,9 @@ func artifactReport(list ci.ArtifactList, prRuns map[int64]bool, rep measure.Rep
 	}
 	return r
 }
+
+// shortestRetentionFirst orders retention buckets by ascending day count.
+func shortestRetentionFirst(a, b RetentionBucket) int { return cmp.Compare(a.Days, b.Days) }
 
 // monthlyCostUSD turns GB-days of storage accrued over a window into a monthly bill.
 func monthlyCostUSD(gbDays, days float64) float64 {
