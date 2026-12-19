@@ -242,7 +242,7 @@ func TestBudgetAndCache(t *testing.T) {
 
 func TestApplyGuards(t *testing.T) {
 	f := drainFixture()
-	cfg := Config{Repo: "o/r", Rules: hive(t), MaxPerInterval: 10}
+	cfg := Config{Repo: "o/r", Rules: hive(t), MaxPerInterval: 10, OwnerAck: "hive"}
 	rep := collect(t, f, cfg)
 	if len(f.writes) != 0 {
 		t.Fatalf("collect wrote: %v", f.writes)
@@ -291,10 +291,84 @@ func TestApplyGuards(t *testing.T) {
 func TestKillSwitch(t *testing.T) {
 	t.Setenv(DisableEnv, "1")
 	f := drainFixture()
-	cfg := Config{Repo: "o/r", Rules: hive(t)}
+	cfg := Config{Repo: "o/r", Rules: hive(t), OwnerAck: "hive"}
 	rep := collect(t, f, cfg)
 	if err := Apply(context.Background(), f, cfg, &rep); !errors.Is(err, ErrKilled) || len(f.writes) != 0 {
 		t.Errorf("err=%v writes=%v", err, f.writes)
+	}
+}
+
+// The hive profile names hive as the governor of red and merge management:
+// the dry run reports what hive owns, and --apply refuses until the operator
+// acknowledges hive by name.
+func TestOwnershipGuard(t *testing.T) {
+	t.Setenv(OwnerAckEnv, "")
+	f := drainFixture()
+	cfg := Config{Repo: "o/r", Rules: hive(t), MaxPerInterval: 10}
+	rep := collect(t, f, cfg)
+	if rep.Ownership != (Ownership{Governor: "hive", ReportOnly: true}) {
+		t.Errorf("ownership = %+v, want hive report-only", rep.Ownership)
+	}
+	recs := byPR(rep)
+	if recs[24628].Owner != "hive" || recs[24628].Class != ClassMergeReady {
+		t.Errorf("merge-ready PR not marked governor-owned: %+v", recs[24628])
+	}
+	if recs[24548].Owner != "" {
+		t.Errorf("non-executable action marked owned: %+v", recs[24548])
+	}
+	if rep.Summary.GovernorOwned == 0 || rep.Summary.GovernorOwned != rep.Summary.Actions[ActMerge]+rep.Summary.Actions[ActRerunFailed]+rep.Summary.Actions[ActUpdateBranch] {
+		t.Errorf("governor_owned = %d, actions %v", rep.Summary.GovernorOwned, rep.Summary.Actions)
+	}
+
+	cases := []struct {
+		name    string
+		ack     string
+		env     string
+		wantErr bool
+	}{
+		{name: "no acknowledgement", wantErr: true},
+		{name: "wrong governor", ack: "buzzsaw", wantErr: true},
+		{name: "acknowledged by flag", ack: "hive"},
+		{name: "acknowledged by env", env: "hive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(OwnerAckEnv, tc.env)
+			f := drainFixture()
+			c := cfg
+			c.OwnerAck = tc.ack
+			rep := collect(t, f, c)
+			err := Apply(context.Background(), f, c, &rep)
+			if tc.wantErr {
+				if !errors.Is(err, ErrOwnership) || len(f.writes) != 0 || rep.Mode != ModeDryRun {
+					t.Fatalf("err=%v writes=%v mode=%s, want ownership refusal", err, f.writes, rep.Mode)
+				}
+				return
+			}
+			if err != nil || len(f.writes) == 0 || !rep.Ownership.Acknowledged || rep.Ownership.ReportOnly {
+				t.Fatalf("err=%v writes=%v ownership=%+v", err, f.writes, rep.Ownership)
+			}
+		})
+	}
+
+	// ApplyAction (the loop's path) refuses one action the same way.
+	f = drainFixture()
+	rep = collect(t, f, cfg)
+	res := ApplyAction(context.Background(), f, cfg, rep.Base, recs[24628], PlanAction{PR: 24628, Action: ActMerge})
+	if res.Status != StatusSkipped || len(f.writes) != 0 {
+		t.Errorf("ApplyAction = %+v writes=%v, want skipped", res, f.writes)
+	}
+
+	// A profile without a governor needs no acknowledgement.
+	plain, err := LoadProfile("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Ownership.External() || !plain.Ownership.Acknowledged("") {
+		t.Errorf("default profile has an owner: %+v", plain.Ownership)
+	}
+	if rep := collect(t, drainFixture(), Config{Repo: "o/r", Rules: plain}); rep.Ownership.ReportOnly || rep.Summary.GovernorOwned != 0 {
+		t.Errorf("default profile report-only: %+v owned=%d", rep.Ownership, rep.Summary.GovernorOwned)
 	}
 }
 
