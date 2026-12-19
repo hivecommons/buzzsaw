@@ -41,6 +41,14 @@ type Options struct {
 	ReplayPRs  int // last N merged PRs used for docs-only analysis and replay
 	MinSamples int // minimum observations before a rule fires
 	IsDocPath  func(path string) bool
+	// CacheCapGB is the included Actions cache per repository; CacheOverageUSD
+	// is the paid price per GB-month above it; CacheEntries caps how many
+	// caches are listed, largest first.
+	CacheCapGB      float64
+	CacheOverageUSD float64
+	CacheEntries    int
+	// Now dates cache access ages when the window has no end; tests fix it.
+	Now func() time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -52,6 +60,18 @@ func (o Options) withDefaults() Options {
 	}
 	if o.IsDocPath == nil {
 		o.IsDocPath = IsDocPath
+	}
+	if o.CacheCapGB <= 0 {
+		o.CacheCapGB = DefaultCacheCapGB
+	}
+	if o.CacheOverageUSD <= 0 {
+		o.CacheOverageUSD = DefaultCacheOverageUSD
+	}
+	if o.CacheEntries <= 0 {
+		o.CacheEntries = DefaultCacheEntries
+	}
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	return o
 }
@@ -66,14 +86,16 @@ type SinkShare struct {
 
 // Diagnosis is the diagnose output and HTTP/JSON contract.
 type Diagnosis struct {
-	SchemaVersion   string                     `json:"schema_version"`
-	Backend         string                     `json:"backend"`
-	Repo            string                     `json:"repo"`
-	Since           time.Time                  `json:"since,omitempty"`
-	Until           time.Time                  `json:"until,omitempty"`
-	Heads           int                        `json:"heads"`
-	MinutesPerHead  float64                    `json:"minutes_per_head_mean"`
-	Sinks           []SinkShare                `json:"sinks"`
+	SchemaVersion  string      `json:"schema_version"`
+	Backend        string      `json:"backend"`
+	Repo           string      `json:"repo"`
+	Since          time.Time   `json:"since,omitempty"`
+	Until          time.Time   `json:"until,omitempty"`
+	Heads          int         `json:"heads"`
+	MinutesPerHead float64     `json:"minutes_per_head_mean"`
+	Sinks          []SinkShare `json:"sinks"`
+	// Cache is present when the adapter can read cache usage.
+	Cache           *CacheReport               `json:"cache,omitempty"`
 	Recommendations []recommend.Recommendation `json:"recommendations"`
 }
 
@@ -118,21 +140,32 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	opts = opts.withDefaults()
 	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, Recommendations: []recommend.Recommendation{}}
 	d.Sinks = rankSinks(rep)
-	if rep.Heads == 0 {
-		return d, nil
+	now := rep.Until
+	if now.IsZero() {
+		now = opts.Now()
 	}
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts}
+	d.Cache = cacheReport(ctx, ad, opts, now)
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, cache: d.Cache}
+	var recs []recommend.Recommendation
+	recs = append(recs, a.cacheRules()...)
+	if rep.Heads == 0 {
+		return a.finish(d, recs), nil
+	}
 	var err error
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
 	}
-	var recs []recommend.Recommendation
 	recs = append(recs, a.docsOnlySkip()...)
 	recs = append(recs, a.duplicateLanes()...)
 	recs = append(recs, a.shardImbalance()...)
 	recs = append(recs, a.cancelledWaste()...)
 	recs = append(recs, a.highRerunRate()...)
 	recs = append(recs, a.retryInflated()...)
+	return a.finish(d, recs), nil
+}
+
+// finish sorts recommendations by saving, then ID, for a stable output.
+func (a *analysis) finish(d Diagnosis, recs []recommend.Recommendation) Diagnosis {
 	sort.SliceStable(recs, func(i, j int) bool {
 		si, sj := recs[i].EstMinutesSaved.Value, recs[j].EstMinutesSaved.Value
 		if si != sj {
@@ -143,7 +176,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	if recs != nil {
 		d.Recommendations = recs
 	}
-	return d, nil
+	return d
 }
 
 func rankSinks(rep measure.Report) []SinkShare {
@@ -262,11 +295,12 @@ func docOnlyHeads(ctx context.Context, ad ci.Adapter, runs []ci.Run, opts Option
 }
 
 type analysis struct {
-	repo string
-	runs []ci.Run
-	rep  measure.Report
-	opts Options
-	docs docInfo
+	repo  string
+	runs  []ci.Run
+	rep   measure.Report
+	opts  Options
+	docs  docInfo
+	cache *CacheReport
 }
 
 func (a *analysis) heads() float64 { return float64(a.rep.Heads) }

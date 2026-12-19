@@ -19,6 +19,9 @@ func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	var opts diagnose.Options
 	fs.IntVar(&opts.ReplayPRs, "replay-prs", diagnose.DefaultReplayPRs, "last N merged PRs used for docs-only analysis and the replay safety check")
 	fs.IntVar(&opts.MinSamples, "min-samples", diagnose.DefaultMinSamples, "minimum observations before a rule fires")
+	fs.Float64Var(&opts.CacheCapGB, "cache-cap-gb", diagnose.DefaultCacheCapGB, "included Actions cache per repository in GB")
+	fs.Float64Var(&opts.CacheOverageUSD, "cache-overage-usd", diagnose.DefaultCacheOverageUSD, "paid cache price in USD per GB-month above the included cap")
+	fs.IntVar(&opts.CacheEntries, "cache-entries", diagnose.DefaultCacheEntries, "largest N caches read for key and duplication analysis")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

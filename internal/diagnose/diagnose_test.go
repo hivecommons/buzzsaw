@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/measure"
@@ -37,8 +38,12 @@ func TestIsDocPath(t *testing.T) {
 	}
 }
 
+// fixtureNow dates cache access ages in the fixture.
+var fixtureNow = testutil.Epoch.Add(20 * 24 * time.Hour)
+
 func run(t *testing.T, opts Options) Diagnosis {
 	t.Helper()
+	opts.Now = func() time.Time { return fixtureNow }
 	fx := testutil.Fixture()
 	rep, err := measure.Compute(context.Background(), fx.Runs, fx)
 	if err != nil {

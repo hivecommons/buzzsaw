@@ -36,12 +36,15 @@ const (
 
 // Rules are the stable rule identifiers.
 const (
-	RuleDocsOnlySkip     = "docs-only-skip"
-	RuleDuplicateLanes   = "duplicate-lanes"
-	RuleShardImbalance   = "shard-imbalance"
-	RuleCancelledWaste   = "cancelled-waste"
-	RuleHighRerunRate    = "high-rerun-rate"
-	RuleRetryInflatedHds = "retry-inflated-heads"
+	RuleDocsOnlySkip       = "docs-only-skip"
+	RuleDuplicateLanes     = "duplicate-lanes"
+	RuleShardImbalance     = "shard-imbalance"
+	RuleCancelledWaste     = "cancelled-waste"
+	RuleHighRerunRate      = "high-rerun-rate"
+	RuleRetryInflatedHds   = "retry-inflated-heads"
+	RuleCacheCapThrash     = "cache-cap-thrash"
+	RuleCacheDuplicateKeys = "cache-duplicate-keys"
+	RuleCacheORASCandidate = "cache-oras-candidate"
 )
 
 // BaseLabel marks every issue Buzzsaw renders.
