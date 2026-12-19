@@ -118,7 +118,7 @@
             "type": "array"
           },
           "truncated": {
-            "description": "The artifact list hit the API ceiling (GitHub: 1000 newest artifacts) with the window still open.",
+            "description": "The artifact list hit the page limit (5000 newest artifacts) with the window still open.",
             "type": "boolean"
           },
           "uploads_per_head": {
@@ -126,6 +126,38 @@
           },
           "uploads_per_merged_pr": {
             "$ref": "#/components/schemas/saving"
+          }
+        },
+        "type": "object"
+      },
+      "ArtifactSink": {
+        "description": "Artifact storage grouped by workflow or by artifact name pattern, largest GB first.",
+        "properties": {
+          "allowlisted": {
+            "description": "Every artifact in the group matches the allowlist.",
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "gb": {
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "workflow",
+              "name"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "retention_days_max": {
+            "type": "number"
+          },
+          "retention_days_p50": {
+            "type": "number"
           }
         },
         "type": "object"

@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	// maxArtifactPages is GitHub's 1000-result ceiling on the artifact list.
-	maxArtifactPages = 10
 	// ArtifactRunLookupsEnv caps how many run-metadata reads one ListArtifacts
 	// makes to name the workflow of artifacts whose run was not in the PR run list.
 	ArtifactRunLookupsEnv     = "BUZZSAW_ARTIFACT_RUN_LOOKUPS"
@@ -48,7 +46,6 @@ func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) (ci.ArtifactLis
 	if pages <= 0 {
 		pages = defaultPages
 	}
-	pages = min(pages, maxArtifactPages)
 	var out ci.ArtifactList
 	var d struct {
 		Artifacts []apiArtifact `json:"artifacts"`
@@ -60,8 +57,10 @@ func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) (ci.ArtifactLis
 		}
 		// allOlder: every artifact on this page predates the window, so later pages do too.
 		allOlder := len(d.Artifacts) > 0 && !q.Since.IsZero()
+		anyOlder := false
 		for _, x := range d.Artifacts {
 			if x.CreatedAt.Before(q.Since) {
+				anyOlder = true
 				continue
 			}
 			allOlder = false
@@ -73,8 +72,9 @@ func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) (ci.ArtifactLis
 		if len(d.Artifacts) < perPage || allOlder {
 			break
 		}
-		// A full, in-window last page means more artifacts exist beyond the cap.
-		out.Truncated = page == pages
+		// A full last page that never reaches past the window start means more
+		// in-window artifacts exist beyond the page limit.
+		out.Truncated = page == pages && !anyOlder
 	}
 	if err := a.nameWorkflows(ctx, out.Artifacts); err != nil {
 		return ci.ArtifactList{}, err
@@ -89,9 +89,10 @@ func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) (ci.ArtifactLis
 // cancellation is returned as an error.
 func (a *Adapter) nameWorkflows(ctx context.Context, arts []ci.Artifact) error {
 	budget := artifactRunLookups()
+	missed := map[int64]bool{}
 	for i := range arts {
 		id := arts[i].RunID
-		if id == 0 {
+		if id == 0 || missed[id] {
 			continue
 		}
 		if v, ok := a.runNames.Load(id); ok {
@@ -112,9 +113,9 @@ func (a *Adapter) nameWorkflows(ctx context.Context, arts []ci.Artifact) error {
 				if ctx.Err() != nil {
 					return fmt.Errorf("run %d for artifact %q: %w", id, arts[i].Name, err)
 				}
-				// Remember the miss for this listing only; the on-disk cache
-				// keeps nothing so a later diagnose can retry.
-				a.runNames.Store(id, "")
+				// Remember the miss for this listing only; neither the adapter
+				// nor the on-disk cache keeps it, so a later listing retries.
+				missed[id] = true
 				continue
 			}
 			name = d.Name

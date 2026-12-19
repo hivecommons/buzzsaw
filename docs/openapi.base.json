@@ -305,7 +305,7 @@
         "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates. When truncated is true the source stopped at its listing ceiling before the start of the window, every number is a lower bound and label is estimate.",
         "properties": {
           "label": {"type": "string", "enum": ["measured", "estimate"], "description": "estimate when truncated."},
-          "truncated": {"type": "boolean", "description": "The artifact list hit the API ceiling (GitHub: 1000 newest artifacts) with the window still open."},
+          "truncated": {"type": "boolean", "description": "The artifact list hit the page limit (5000 newest artifacts) with the window still open."},
           "count": {"type": "integer"}, "gb": {"type": "number"}, "expired": {"type": "integer"},
           "retention_days": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "integer"}, "count": {"type": "integer"}, "gb": {"type": "number"}}}},
           "uploads_per_head": {"type": "number"},
@@ -313,6 +313,17 @@
           "est_monthly_cost_usd": {"$ref": "#/components/schemas/saving"},
           "by_workflow": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactSink"}},
           "by_name": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactSink"}}
+        }
+      },
+      "ArtifactSink": {
+        "type": "object",
+        "description": "Artifact storage grouped by workflow or by artifact name pattern, largest GB first.",
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"type": "string", "enum": ["workflow", "name"]},
+          "count": {"type": "integer"}, "gb": {"type": "number"},
+          "retention_days_p50": {"type": "number"}, "retention_days_max": {"type": "number"},
+          "allowlisted": {"type": "boolean", "description": "Every artifact in the group matches the allowlist."}
         }
       },
       "CacheReport": {

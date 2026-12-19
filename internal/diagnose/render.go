@@ -69,7 +69,7 @@ func (c Concurrency) writeTable(w io.Writer) {
 func (r *ArtifactReport) writeTable(w io.Writer) {
 	fmt.Fprintf(w, "\nArtifacts (%s): %d uploaded, %.2f GB, %d expired; storage about $%.2f/month (%s); %.2f uploads/head (%s), %.2f per merged PR (%s)\n", r.Label, r.Count, r.GB, r.Expired, r.EstMonthlyCostUSD.Value, r.EstMonthlyCostUSD.Label, r.UploadsPerHead, r.Label, r.UploadsPerMergedPR.Value, r.UploadsPerMergedPR.Label)
 	if r.Truncated {
-		fmt.Fprintln(w, "  truncated: the artifact list stopped at the API ceiling before the start of the window; counts, GB and cost are lower bounds")
+		fmt.Fprintln(w, "  truncated: the artifact list stopped at the page limit before the start of the window; counts, GB and cost are lower bounds")
 	}
 	if len(r.RetentionDays) > 0 {
 		fmt.Fprint(w, "  retention:")

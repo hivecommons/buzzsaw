@@ -73,7 +73,8 @@ func TestListArtifactsFailedRunLookupIsBestEffort(t *testing.T) {
 		"repos/o/r/actions/runs/5": `{"id":5,"name":"tests"}`,
 	}
 	api := &fakeAPI{routes: routes} // run 9 has no route: the fake returns an error
-	list, err := New("o/r", api, NopCache{}).ListArtifacts(context.Background(), ci.Query{})
+	ad := New("o/r", api, NopCache{})
+	list, err := ad.ListArtifacts(context.Background(), ci.Query{})
 	if err != nil {
 		t.Fatalf("a failed run lookup must not fail the listing: %v", err)
 	}
@@ -83,6 +84,10 @@ func TestListArtifactsFailedRunLookupIsBestEffort(t *testing.T) {
 	}
 	if got := api.calls.Load(); got != 3 { // one list page, one failed lookup remembered, one good lookup
 		t.Fatalf("made %d API calls, want 3 (the miss must not be retried)", got)
+	}
+
+	if _, ok := ad.runNames.Load(int64(9)); ok {
+		t.Fatal("a failed lookup must not be remembered on the adapter")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -123,5 +128,25 @@ func TestListArtifactsTruncated(t *testing.T) {
 				t.Fatalf("truncated=%v with %d artifacts, want %v with %d", list.Truncated, len(list.Artifacts), tc.want, tc.n)
 			}
 		})
+	}
+}
+
+// TestListArtifactsLastPageReachesWindowStart: a full last page that already
+// holds an artifact older than the window covers the window.
+func TestListArtifactsLastPageReachesWindowStart(t *testing.T) {
+	t.Setenv(ArtifactRunLookupsEnv, "0")
+	row := `{"id":1,"name":"a","size_in_bytes":1,"created_at":"%s","expires_at":"2026-12-10T00:00:00Z","workflow_run":{"id":0}}`
+	rows := make([]string, perPage)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(row, "2026-12-03T00:00:00Z")
+	}
+	rows[perPage-1] = fmt.Sprintf(row, "2026-11-30T00:00:00Z")
+	api := &fakeAPI{routes: map[string]string{"repos/o/r/actions/artifacts?": `{"artifacts":[` + strings.Join(rows, ",") + `]}`}}
+	list, err := New("o/r", api, NopCache{}).ListArtifacts(context.Background(), ci.Query{MaxPages: 1, Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Truncated || len(list.Artifacts) != perPage-1 {
+		t.Fatalf("truncated=%v with %d artifacts, want false with %d", list.Truncated, len(list.Artifacts), perPage-1)
 	}
 }
