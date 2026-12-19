@@ -27,6 +27,9 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 		fmt.Fprintf(w, "  queue (%s): %.1f merges/day, %.2f landings per CI wall; min per PR today %.1f, native queue %.1f, buzzsaw queue %.1f\n  verdict: %s. %s\n", q.Label, q.MergesPerDay, q.LandingsPerCIWall, q.TodayMinutesPerPR, q.NativeQueuePerPR, q.BuzzsawQueuePerPR, q.Verdict, q.Reason)
 	}
 	d.Waste.WriteTable(w)
+	if d.MinutesBasis != nil {
+		fmt.Fprintf(w, "\n%s\n", d.MinutesBasis.Note)
+	}
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
 		return

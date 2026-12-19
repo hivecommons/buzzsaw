@@ -79,6 +79,9 @@ type Report struct {
 	Merged            MergedPRs `json:"merged_prs"`
 	Workflows         []Sink    `json:"workflow_sinks"`
 	JobSinks          []Sink    `json:"job_sinks"`
+	// MinutesBasis explains minutes_per_head_mean when some runs in the
+	// window were timed by run-level estimate; nil when none were.
+	MinutesBasis *ci.MinutesBasis `json:"minutes_basis,omitempty"`
 }
 
 type head struct {
@@ -196,6 +199,11 @@ func Compute(ctx context.Context, runs []ci.Run, prs PRSource) (Report, error) {
 			return rep, err
 		}
 		rep.Merged = m
+	}
+	if te, ok := prs.(ci.TimingEstimator); ok {
+		if basis, hasBasis := ci.NewMinutesBasis(te.EstimatedRuns(), len(runs)); hasBasis {
+			rep.MinutesBasis = &basis
+		}
 	}
 	round(&rep)
 	return rep, nil

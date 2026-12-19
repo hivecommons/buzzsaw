@@ -50,3 +50,42 @@ func TestComputeEmpty(t *testing.T) {
 		t.Fatalf("empty: %+v %v", rep, err)
 	}
 }
+
+// estimatingAdapter adds ci.TimingEstimator to a FakeAdapter for tests.
+type estimatingAdapter struct {
+	*testutil.FakeAdapter
+	estimated int
+}
+
+func (e *estimatingAdapter) EstimatedRuns() int { return e.estimated }
+
+// TestComputeMinutesBasis covers the measure/diagnose reconciliation from
+// https://github.com/hivecommons/buzzsaw/issues/134: minutes_per_head_mean
+// can differ between separate fetches when the job-fetch budget runs out for
+// a different share of runs each time. MinutesBasis exposes that share so
+// the delta is explainable instead of looking like an error.
+func TestComputeMinutesBasis(t *testing.T) {
+	fx := testutil.Fixture()
+	ad := &estimatingAdapter{FakeAdapter: fx, estimated: 2}
+	rep, err := Compute(context.Background(), fx.Runs, ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.MinutesBasis == nil {
+		t.Fatal("expected a minutes basis, got nil")
+	}
+	if rep.MinutesBasis.EstimatedRuns != 2 {
+		t.Errorf("estimated runs = %d, want 2", rep.MinutesBasis.EstimatedRuns)
+	}
+	if rep.MinutesBasis.EstimatedShare <= 0 {
+		t.Errorf("estimated share = %v, want > 0", rep.MinutesBasis.EstimatedShare)
+	}
+
+	plain, err := Compute(context.Background(), fx.Runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.MinutesBasis != nil {
+		t.Errorf("an adapter without TimingEstimator must leave MinutesBasis nil, got %+v", plain.MinutesBasis)
+	}
+}
