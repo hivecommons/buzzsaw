@@ -85,7 +85,7 @@
       "native_queue_minutes_per_pr": 56.13,
       "buzzsaw_queue_minutes_per_pr": 56.13,
       "verdict": "no_queue_needed",
-      "reason": "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Lower the push battery first."
+      "reason": "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Batch pushes first."
     }
   },
   "recommendations": [

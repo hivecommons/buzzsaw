@@ -71,11 +71,14 @@ that costs. The queue comparison turns the merge rate and p50 CI wall into
 landings per CI wall and estimates runner minutes per merged PR today, with a
 native merge queue (stale-base heads vanish, one authoritative run per PR is
 added) and with a buzzsaw queue (the authoritative run is shared by the PRs that
-land within one CI wall, plus the batching window). The verdict is
-`native_queue_suffices` when fewer than one PR lands per CI wall and stale-base
-heads cost more than the added run, `buzzsaw_queue` when batching across PRs
-beats that by at least 5%, and `no_queue_needed` when the extra heads are new
-commits, push batteries or reruns rather than a moving base. The
+land within one CI wall). Both queue estimates include the batching window
+saving, since batching pushes needs no queue, and the verdict compares them with
+today plus that same saving, so batching alone never selects a queue. The
+verdict is `buzzsaw_queue` when more than one PR lands per CI wall and sharing
+the authoritative run beats both today and the native queue by at least 5%,
+`native_queue_suffices` when stale-base heads cost more than the added run, and
+`no_queue_needed` when the extra heads are new commits, push batteries or
+reruns rather than a moving base. The
 `retry-inflated-heads` recommendation carries the same breakdown as metrics and
 states the verdict in its proposed change.
 

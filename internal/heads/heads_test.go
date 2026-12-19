@@ -112,25 +112,30 @@ func TestBatchingWindow(t *testing.T) {
 func TestQueueVerdict(t *testing.T) {
 	stale := []string{"feat", "Merge branch 'main' into feat", "Merge branch 'main' into feat", "Merge branch 'main' into feat"}
 	fresh := []string{"feat", "feat 2", "feat 3", "feat 4"}
+	spread, quick := []float64{0, 60, 120, 180}, []float64{0, 5, 10, 15}
 	tests := []struct {
 		name    string
 		msgs    []string
+		offsets []float64
 		window  time.Duration
 		wall    float64
 		verdict string
 	}{
 		// 4 heads per PR over 4 PRs; 3 stale heads per PR cost 30 min, one queue run costs 10.
-		{"stale base at low rate", stale, 24 * time.Hour, 10, VerdictNative},
+		{"stale base at low rate", stale, spread, 24 * time.Hour, 10, VerdictNative},
 		// Same stale heads, but the PRs land 4 per hour against a 60 minute wall.
-		{"stale base at high rate", stale, time.Hour, 60, VerdictBuzzsaw},
-		{"new commits only", fresh, 24 * time.Hour, 10, VerdictNoQueue},
+		{"stale base at high rate", stale, spread, time.Hour, 60, VerdictBuzzsaw},
+		{"new commits only", fresh, spread, 24 * time.Hour, 10, VerdictNoQueue},
+		// Quick pushes at a low rate: batching saves 20 min per PR, but it needs no
+		// queue, so neither queue may win on that saving alone.
+		{"push battery at low rate", fresh, quick, 24 * time.Hour, 10, VerdictNoQueue},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var runs []ci.Run
 			merged := map[int]bool{}
 			for pr := 1; pr <= 4; pr++ {
-				runs = append(runs, pushes(pr, []float64{0, 60, 120, 180}, tc.msgs, nil)...)
+				runs = append(runs, pushes(pr, tc.offsets, tc.msgs, nil)...)
 				merged[pr] = true
 			}
 			opts := Options{BatchWindow: 3 * time.Hour, MinutesPerHead: 10, WallMinutes: tc.wall, Since: testutil.Epoch, Until: testutil.Epoch.Add(tc.window)}

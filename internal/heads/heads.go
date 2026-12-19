@@ -404,15 +404,20 @@ func compareQueues(rep Report, today, liveSaved float64, runs []ci.Run, opts Opt
 	stale := rep.ByCause(CauseStaleBase)
 	q.StaleBaseShare = stale.Share
 	q.TodayMinutesPerPR = today / prs
+	// The batching window on pushes works with either queue or with none, so
+	// both queue estimates get its credit and the verdict compares the queues
+	// against today with the same batching applied: a queue then wins only by
+	// what the queue itself removes or shares.
+	batched := today - liveSaved
 	// Native queue: stale-base heads disappear, one authoritative run per PR is added.
-	native := today - stale.Minutes + opts.MinutesPerHead*prs
+	native := batched - stale.Minutes + opts.MinutesPerHead*prs
 	q.NativeQueuePerPR = native / prs
 	// Buzzsaw queue: as native, but the authoritative run is shared by the PRs
-	// landing within one CI wall, and the batching window skips battery heads.
+	// landing within one CI wall.
 	batch := max(1, q.LandingsPerCIWall)
-	buzzsaw := today - stale.Minutes - liveSaved + opts.MinutesPerHead*prs/batch
+	buzzsaw := batched - stale.Minutes + opts.MinutesPerHead*prs/batch
 	q.BuzzsawQueuePerPR = buzzsaw / prs
-	q.Verdict, q.Reason = verdict(q)
+	q.Verdict, q.Reason = verdict(q, batched/prs)
 	q.MergesPerDay, q.LandingsPerCIWall = round(q.MergesPerDay), round(q.LandingsPerCIWall)
 	q.TodayMinutesPerPR, q.NativeQueuePerPR, q.BuzzsawQueuePerPR = round(q.TodayMinutesPerPR), round(q.NativeQueuePerPR), round(q.BuzzsawQueuePerPR)
 	return q
@@ -420,14 +425,16 @@ func compareQueues(rep Report, today, liveSaved float64, runs []ci.Run, opts Opt
 
 func round(v float64) float64 { return stats.Round(v, decimals) }
 
-func verdict(q QueueComparison) (string, string) {
-	gain := q.TodayMinutesPerPR * queueGainShare
+// verdict picks the queue from the per-PR minutes with batching applied to
+// today as well, so the batching window alone never selects a queue.
+func verdict(q QueueComparison, batchedPerPR float64) (string, string) {
+	gain := batchedPerPR * queueGainShare
 	switch {
-	case q.BuzzsawQueuePerPR < q.TodayMinutesPerPR-gain && q.BuzzsawQueuePerPR < q.NativeQueuePerPR-gain:
-		return VerdictBuzzsaw, "PRs land often enough within one CI wall that batching the authoritative run across PRs, plus the batching window on pushes, beats one queue run per PR."
-	case q.NativeQueuePerPR < q.TodayMinutesPerPR-gain:
-		return VerdictNative, "Stale-base heads cost more than one authoritative run per PR, and at this merge rate fewer than one PR lands per CI wall, so a native merge queue captures the saving without buzzsaw batching."
+	case q.LandingsPerCIWall > 1 && q.BuzzsawQueuePerPR < batchedPerPR-gain && q.BuzzsawQueuePerPR < q.NativeQueuePerPR-gain:
+		return VerdictBuzzsaw, "More than one PR lands within one CI wall, so sharing the authoritative run across those PRs beats one queue run per PR."
+	case q.NativeQueuePerPR < batchedPerPR-gain:
+		return VerdictNative, "Stale-base heads cost more than one authoritative run per PR, and too few PRs land within one CI wall for sharing that run to pay, so a native merge queue captures the saving without a buzzsaw queue."
 	default:
-		return VerdictNoQueue, "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Lower the push battery first."
+		return VerdictNoQueue, "Extra heads come from new commits, pushes in quick succession or reruns rather than a moving base; a queue would add one run per PR and save little. Batch pushes first."
 	}
 }
