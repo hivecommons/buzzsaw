@@ -535,10 +535,6 @@
             ],
             "type": "string"
           },
-          "ownership": {
-            "description": "governor, report_only, acknowledged",
-            "type": "object"
-          },
           "plan": {
             "description": "max_per_interval, interval_seconds, steps[{index, offset_seconds, actions[{pr, action}]}]",
             "type": "object"
