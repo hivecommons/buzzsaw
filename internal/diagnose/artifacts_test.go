@@ -2,6 +2,7 @@ package diagnose
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -20,7 +21,9 @@ type artifactFake struct {
 }
 
 func (f *artifactFake) ListArtifacts(context.Context, ci.Query) ([]ci.Artifact, error) {
-	return f.arts, nil
+	// Hand out a copy so a sink that sorts or mutates its input cannot
+	// leak into the next assertion.
+	return slices.Clone(f.arts), nil
 }
 
 const (
