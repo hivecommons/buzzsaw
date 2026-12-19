@@ -235,6 +235,7 @@
           "heads_attribution": {"$ref": "#/components/schemas/HeadsAttribution"},
           "waste": {"$ref": "#/components/schemas/WasteTable"},
           "concurrency": {"$ref": "#/components/schemas/Concurrency"},
+          "artifacts": {"$ref": "#/components/schemas/ArtifactReport"},
           "recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}
         }
       },
@@ -294,6 +295,20 @@
               "coverage": {"type": "string", "description": "What the run source leaves out for this class; absent when nothing is."}
             }
           }}
+        }
+      },
+      "ArtifactReport": {
+        "type": "object",
+        "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates.",
+        "properties": {
+          "label": {"type": "string", "const": "measured"},
+          "count": {"type": "integer"}, "gb": {"type": "number"}, "expired": {"type": "integer"},
+          "retention_days": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "integer"}, "count": {"type": "integer"}, "gb": {"type": "number"}}}},
+          "uploads_per_head": {"type": "number"},
+          "uploads_per_merged_pr": {"$ref": "#/components/schemas/saving"},
+          "est_monthly_cost_usd": {"$ref": "#/components/schemas/saving"},
+          "by_workflow": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactSink"}},
+          "by_name": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactSink"}}
         }
       },
       "ReviewCapacity": {

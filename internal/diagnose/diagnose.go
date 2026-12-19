@@ -50,6 +50,11 @@ type Options struct {
 	// SelfHostedLabels are runs-on labels that mark a job as self-hosted;
 	// empty means DefaultSelfHostedLabel.
 	SelfHostedLabels []string
+	// RetentionDays is the artifact retention above which the artifact rule fires.
+	RetentionDays int
+	// ArtifactAllow lists glob patterns (lower case, matched against workflow
+	// and artifact name) for artifacts kept on purpose; nil means the default.
+	ArtifactAllow []string
 }
 
 func (o Options) withDefaults() Options {
@@ -61,6 +66,12 @@ func (o Options) withDefaults() Options {
 	}
 	if o.IsDocPath == nil {
 		o.IsDocPath = IsDocPath
+	}
+	if o.RetentionDays <= 0 {
+		o.RetentionDays = DefaultRetentionDays
+	}
+	if o.ArtifactAllow == nil {
+		o.ArtifactAllow = ParseAllow(DefaultArtifactAllow)
 	}
 	return o
 }
@@ -75,14 +86,15 @@ type SinkShare struct {
 
 // Diagnosis is the diagnose output and HTTP/JSON contract.
 type Diagnosis struct {
-	SchemaVersion  string      `json:"schema_version"`
-	Backend        string      `json:"backend"`
-	Repo           string      `json:"repo"`
-	Since          time.Time   `json:"since,omitempty"`
-	Until          time.Time   `json:"until,omitempty"`
-	Heads          int         `json:"heads"`
-	MinutesPerHead float64     `json:"minutes_per_head_mean"`
-	Sinks          []SinkShare `json:"sinks"`
+	SchemaVersion  string          `json:"schema_version"`
+	Backend        string          `json:"backend"`
+	Repo           string          `json:"repo"`
+	Since          time.Time       `json:"since,omitempty"`
+	Until          time.Time       `json:"until,omitempty"`
+	Heads          int             `json:"heads"`
+	MinutesPerHead float64         `json:"minutes_per_head_mean"`
+	Sinks          []SinkShare     `json:"sinks"`
+	Artifacts      *ArtifactReport `json:"artifacts,omitempty"` // nil when the adapter has no artifact source
 	// HeadsByCause decomposes heads per merged PR by cause; nil when no PR merged.
 	HeadsByCause *heads.Report `json:"heads_attribution,omitempty"`
 	// Concurrency is the measured hosted/self-hosted split and job-cap check.
@@ -141,10 +153,22 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	d.Sinks = rankSinks(rep)
 	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs, ci.ListedEvents(ad))
 	d.Concurrency = measureConcurrency(runs, rep.Heads, opts)
+	var arts []ci.Artifact
+	if src, ok := ad.(ci.ArtifactSource); ok {
+		var err error
+		if arts, err = src.ListArtifacts(ctx, ci.Query{Since: rep.Since, Until: rep.Until}); err != nil {
+			return d, fmt.Errorf("artifacts: %w", err)
+		}
+		prRuns := make(map[int64]bool, len(runs))
+		for _, r := range runs {
+			prRuns[r.ID] = true
+		}
+		d.Artifacts = artifactReport(arts, prRuns, rep, opts)
+	}
 	if rep.Heads == 0 {
 		return d, nil
 	}
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency}
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, waste: d.Waste, conc: d.Concurrency, arts: arts}
 	var err error
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
@@ -162,6 +186,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	recs = append(recs, a.retryInflated()...)
 	recs = append(recs, a.wasteClasses()...)
 	recs = append(recs, a.jobCapSaturated()...)
+	recs = append(recs, a.artifactRetention()...)
 	sort.SliceStable(recs, func(i, j int) bool {
 		si, sj := recs[i].EstMinutesSaved.Value, recs[j].EstMinutesSaved.Value
 		if si != sj {
@@ -303,6 +328,7 @@ type analysis struct {
 	heads *heads.Report
 	waste waste.Table
 	conc  Concurrency
+	arts  []ci.Artifact
 }
 
 func (a *analysis) headCount() float64 { return float64(a.rep.Heads) }

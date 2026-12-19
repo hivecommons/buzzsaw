@@ -65,6 +65,94 @@
       }
     },
     "schemas": {
+      "ArtifactReport": {
+        "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates.",
+        "properties": {
+          "by_name": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSink"
+            },
+            "type": "array"
+          },
+          "by_workflow": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSink"
+            },
+            "type": "array"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "est_monthly_cost_usd": {
+            "$ref": "#/components/schemas/saving"
+          },
+          "expired": {
+            "type": "integer"
+          },
+          "gb": {
+            "type": "number"
+          },
+          "label": {
+            "const": "measured",
+            "type": "string"
+          },
+          "retention_days": {
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "days": {
+                  "type": "integer"
+                },
+                "gb": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "uploads_per_head": {
+            "type": "number"
+          },
+          "uploads_per_merged_pr": {
+            "$ref": "#/components/schemas/saving"
+          }
+        },
+        "type": "object"
+      },
+      "ArtifactSink": {
+        "properties": {
+          "allowlisted": {
+            "description": "Every artifact in the group matches the allowlist (release artifacts kept on purpose).",
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "gb": {
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "workflow",
+              "name"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "retention_days_max": {
+            "type": "number"
+          },
+          "retention_days_p50": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "Capacity": {
         "description": "Runner capacity detector status. Buzzsaw only observes and files an issue in hive; it never remediates. dry_run is true unless filing is enabled. Unknown values are null, never 0.",
         "properties": {
@@ -237,6 +325,9 @@
       },
       "Diagnosis": {
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/ArtifactReport"
+          },
           "backend": {
             "type": "string"
           },
@@ -1252,7 +1343,8 @@
               "duplicate-event-waste",
               "red-rerun-waste",
               "timed-out-waste",
-              "wait-polling-waste"
+              "wait-polling-waste",
+              "artifact-retention"
             ],
             "type": "string"
           },
