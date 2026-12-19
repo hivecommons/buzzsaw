@@ -4,10 +4,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 )
+
+// artifactAllowEnv overrides the default artifact allowlist.
+const artifactAllowEnv = "BUZZSAW_ARTIFACT_ALLOW"
+
+func envOr(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
 
 func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("diagnose", flag.ContinueOnError)
@@ -19,12 +30,15 @@ func runDiagnose(args []string, stdout, stderr io.Writer) int {
 	var opts diagnose.Options
 	fs.IntVar(&opts.ReplayPRs, "replay-prs", diagnose.DefaultReplayPRs, "last N merged PRs used for docs-only analysis and the replay safety check")
 	fs.IntVar(&opts.MinSamples, "min-samples", diagnose.DefaultMinSamples, "minimum observations before a rule fires")
+	fs.IntVar(&opts.RetentionDays, "retention-days", diagnose.DefaultRetentionDays, "artifact retention in days above which the artifact-retention rule fires")
+	allow := fs.String("artifact-allow", envOr(artifactAllowEnv, diagnose.DefaultArtifactAllow), "comma separated glob patterns of workflow or artifact names kept on purpose (release artifacts); empty disables the allowlist (env "+artifactAllowEnv+")")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *asJSON {
 		*format = "json"
 	}
+	opts.ArtifactAllow = diagnose.ParseAllow(*allow)
 	if src.Repo == "" {
 		fmt.Fprintln(stderr, "diagnose: --repo is required")
 		return 2

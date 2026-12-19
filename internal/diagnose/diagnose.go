@@ -41,6 +41,11 @@ type Options struct {
 	ReplayPRs  int // last N merged PRs used for docs-only analysis and replay
 	MinSamples int // minimum observations before a rule fires
 	IsDocPath  func(path string) bool
+	// RetentionDays is the artifact retention above which the artifact rule fires.
+	RetentionDays int
+	// ArtifactAllow lists glob patterns (lower case, matched against workflow
+	// and artifact name) for artifacts kept on purpose; nil means the default.
+	ArtifactAllow []string
 }
 
 func (o Options) withDefaults() Options {
@@ -52,6 +57,12 @@ func (o Options) withDefaults() Options {
 	}
 	if o.IsDocPath == nil {
 		o.IsDocPath = IsDocPath
+	}
+	if o.RetentionDays <= 0 {
+		o.RetentionDays = DefaultRetentionDays
+	}
+	if o.ArtifactAllow == nil {
+		o.ArtifactAllow = ParseAllow(DefaultArtifactAllow)
 	}
 	return o
 }
@@ -74,6 +85,7 @@ type Diagnosis struct {
 	Heads           int                        `json:"heads"`
 	MinutesPerHead  float64                    `json:"minutes_per_head_mean"`
 	Sinks           []SinkShare                `json:"sinks"`
+	Artifacts       *ArtifactReport            `json:"artifacts,omitempty"` // nil when the adapter has no artifact source
 	Recommendations []recommend.Recommendation `json:"recommendations"`
 }
 
@@ -118,10 +130,22 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	opts = opts.withDefaults()
 	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, Recommendations: []recommend.Recommendation{}}
 	d.Sinks = rankSinks(rep)
+	var arts []ci.Artifact
+	if src, ok := ad.(ci.ArtifactSource); ok {
+		var err error
+		if arts, err = src.ListArtifacts(ctx, ci.Query{Since: rep.Since, Until: rep.Until}); err != nil {
+			return d, fmt.Errorf("artifacts: %w", err)
+		}
+		prRuns := make(map[int64]bool, len(runs))
+		for _, r := range runs {
+			prRuns[r.ID] = true
+		}
+		d.Artifacts = artifactReport(arts, prRuns, rep, opts)
+	}
 	if rep.Heads == 0 {
 		return d, nil
 	}
-	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts}
+	a := &analysis{repo: ad.Repo(), runs: runs, rep: rep, opts: opts, arts: arts}
 	var err error
 	if a.docs, err = docOnlyHeads(ctx, ad, runs, opts); err != nil {
 		return d, err
@@ -133,6 +157,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	recs = append(recs, a.cancelledWaste()...)
 	recs = append(recs, a.highRerunRate()...)
 	recs = append(recs, a.retryInflated()...)
+	recs = append(recs, a.artifactRetention()...)
 	sort.SliceStable(recs, func(i, j int) bool {
 		si, sj := recs[i].EstMinutesSaved.Value, recs[j].EstMinutesSaved.Value
 		if si != sj {
@@ -267,6 +292,7 @@ type analysis struct {
 	rep  measure.Report
 	opts Options
 	docs docInfo
+	arts []ci.Artifact
 }
 
 func (a *analysis) heads() float64 { return float64(a.rep.Heads) }

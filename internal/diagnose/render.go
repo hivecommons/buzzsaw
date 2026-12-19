@@ -13,6 +13,9 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	for _, s := range d.Sinks {
 		fmt.Fprintf(w, "  %5.1f min/head  %5.1f%%  [%s] %s\n", s.MinutesPerHead, s.Share*100, s.Kind, s.Name)
 	}
+	if d.Artifacts != nil {
+		d.Artifacts.writeTable(w)
+	}
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
 		return
@@ -24,6 +27,25 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 			fmt.Fprintf(w, " | wall %.2f min/head (%s)", r.EstWallSaved.Value, r.EstWallSaved.Label)
 		}
 		fmt.Fprintf(w, "\n   %s\n   safety replay: %s (%d PRs checked, %d affected)\n", r.Evidence.Summary, r.SafetyCheck.Replay.Status, r.SafetyCheck.Replay.PRsChecked, r.SafetyCheck.Replay.PRsAffected)
+	}
+}
+
+// writeTable renders the artifact storage section.
+func (r *ArtifactReport) writeTable(w io.Writer) {
+	fmt.Fprintf(w, "\nArtifacts (%s): %d uploaded, %.2f GB, %d expired; storage about $%.2f/month (%s); %.2f uploads/head (%s), %.2f per merged PR (%s)\n", r.Label, r.Count, r.GB, r.Expired, r.EstMonthlyCostUSD.Value, r.EstMonthlyCostUSD.Label, r.UploadsPerHead, r.Label, r.UploadsPerMergedPR.Value, r.UploadsPerMergedPR.Label)
+	if len(r.RetentionDays) > 0 {
+		fmt.Fprint(w, "  retention:")
+		for _, b := range r.RetentionDays {
+			fmt.Fprintf(w, " %dd x%d (%.2f GB)", b.Days, b.Count, b.GB)
+		}
+		fmt.Fprintln(w)
+	}
+	for _, s := range append(append([]ArtifactSink{}, r.ByWorkflow...), r.ByName...) {
+		note := ""
+		if s.Allowlisted {
+			note = "  (allowlisted)"
+		}
+		fmt.Fprintf(w, "  %7.2f GB  %6d artifacts  retention p50 %3.0fd max %3.0fd  [%s] %s%s\n", s.GB, s.Count, s.RetentionDaysP50, s.RetentionDaysMax, s.Kind, s.Name, note)
 	}
 }
 
