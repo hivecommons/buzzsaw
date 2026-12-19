@@ -162,6 +162,53 @@ func TestDuplicateLanesIgnoresEstimatedPlaceholder(t *testing.T) {
 	}
 }
 
+// TestDuplicateLanesNestedReusableWorkflows pins the intended behavior for
+// reusable workflows (issue #134). GitHub names their jobs "caller / called".
+// Normalize deliberately keeps that full name: the caller job id is part of
+// the identity, so the same "build / test" in two workflows is a real
+// duplicate, while "a / test" and "b / test" (different callers of one
+// reusable workflow) are distinct lanes and must not be merged.
+func TestDuplicateLanesNestedReusableWorkflows(t *testing.T) {
+	ctx := context.Background()
+	pr := []ci.PRRef{{Number: 1, BaseRef: "main"}}
+	start := testutil.Epoch
+	job := func(name string) ci.Job {
+		return ci.Job{Name: name, Conclusion: "success", StartedAt: start, CompletedAt: start.Add(4 * time.Minute)}
+	}
+	runs := []ci.Run{
+		{ID: 1, Workflow: "ci", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{job("build / test"), job("a / lint")}},
+		{ID: 2, Workflow: "release", Conclusion: "success", HeadSHA: "x", Attempt: 1, PRs: pr, Jobs: []ci.Job{job("build / test"), job("b / lint")}},
+	}
+	fx := fakeOneDoc(runs)
+	rep, err := measure.Compute(ctx, runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Repo = "o/r"
+	d, err := Diagnose(ctx, fx, runs, rep, Options{MinSamples: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawBuild, sawLint bool
+	for _, r := range d.Recommendations {
+		if r.Rule != recommend.RuleDuplicateLanes {
+			continue
+		}
+		switch strings.ToLower(r.ProposedChange.Target.Job) {
+		case "build / test":
+			sawBuild = true
+		case "a / lint", "b / lint":
+			sawLint = true
+		}
+	}
+	if !sawBuild {
+		t.Error("the same caller / called job in two workflows must be flagged as a duplicate lane")
+	}
+	if sawLint {
+		t.Error("jobs with different caller ids must not be merged into one lane")
+	}
+}
+
 // estimatingAdapter adds ci.TimingEstimator to a FakeAdapter for tests.
 type estimatingAdapter struct {
 	*testutil.FakeAdapter
