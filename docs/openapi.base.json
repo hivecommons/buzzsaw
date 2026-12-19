@@ -233,9 +233,10 @@
       },
       "ArtifactReport": {
         "type": "object",
-        "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates.",
+        "description": "Artifact storage uploaded in the window, present only when the adapter can list artifacts. Counts and GB are measured; costs are estimates. When truncated is true the source stopped at its listing ceiling before the start of the window, every number is a lower bound and label is estimate.",
         "properties": {
-          "label": {"type": "string", "const": "measured"},
+          "label": {"type": "string", "enum": ["measured", "estimate"], "description": "estimate when truncated."},
+          "truncated": {"type": "boolean", "description": "The artifact list hit the API ceiling (GitHub: 1000 newest artifacts) with the window still open."},
           "count": {"type": "integer"}, "gb": {"type": "number"}, "expired": {"type": "integer"},
           "retention_days": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "integer"}, "count": {"type": "integer"}, "gb": {"type": "number"}}}},
           "uploads_per_head": {"type": "number"},
