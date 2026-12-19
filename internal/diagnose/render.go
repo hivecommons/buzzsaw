@@ -13,6 +13,9 @@ func (d Diagnosis) WriteTable(w io.Writer) {
 	for _, s := range d.Sinks {
 		fmt.Fprintf(w, "  %5.1f min/head  %5.1f%%  [%s] %s\n", s.MinutesPerHead, s.Share*100, s.Kind, s.Name)
 	}
+	if d.MinutesBasis != nil {
+		fmt.Fprintf(w, "\n%s\n", d.MinutesBasis.Note)
+	}
 	if len(d.Recommendations) == 0 {
 		fmt.Fprintln(w, "\nNo recommendations: no rule fired on this window.")
 		return

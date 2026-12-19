@@ -75,6 +75,13 @@ type Diagnosis struct {
 	MinutesPerHead  float64                    `json:"minutes_per_head_mean"`
 	Sinks           []SinkShare                `json:"sinks"`
 	Recommendations []recommend.Recommendation `json:"recommendations"`
+	// MinutesBasis explains minutes_per_head_mean when some runs in the
+	// window were timed by run-level estimate; carried over from the
+	// measure.Report this diagnosis was computed from, so a measure and a
+	// diagnose run over the same fetch report the same basis. Two separate
+	// fetches of the same window can still report different bases, since
+	// the job-fetch budget is spent independently each time.
+	MinutesBasis *ci.MinutesBasis `json:"minutes_basis,omitempty"`
 }
 
 var (
@@ -116,7 +123,7 @@ func IsDocPath(p string) bool {
 // Diagnose analyses runs. rep must be measure.Compute over the same runs.
 func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Report, opts Options) (Diagnosis, error) {
 	opts = opts.withDefaults()
-	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, Recommendations: []recommend.Recommendation{}}
+	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, MinutesBasis: rep.MinutesBasis, Recommendations: []recommend.Recommendation{}}
 	d.Sinks = rankSinks(rep)
 	if rep.Heads == 0 {
 		return d, nil
