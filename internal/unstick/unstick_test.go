@@ -83,11 +83,20 @@ func pr(n int, state string) PR {
 		Updated: time.Unix(int64(n), 0)}
 }
 
+// newFixtureForge returns an empty fake forge whose base branch is green,
+// Docker Build included.
+func newFixtureForge() *fakeForge {
+	return &fakeForge{base: "base1", prs: map[int]PR{}, checks: map[string][]Check{}, files: map[int][]string{},
+		baseChk: with(green(), Check{Name: "Docker Build", Conclusion: CheckSuccess})}
+}
+
+// add registers a PR and the checks on its head.
+func (f *fakeForge) add(p PR, cs []Check) { f.prs[p.Number] = p; f.checks[p.HeadSHA] = cs }
+
 // drainFixture reproduces the PR situations from the Hive drain log.
 func drainFixture() *fakeForge {
-	f := &fakeForge{base: "base1", prs: map[int]PR{}, checks: map[string][]Check{}, files: map[int][]string{},
-		baseChk: with(green(), Check{Name: "Docker Build", Conclusion: CheckSuccess})}
-	add := func(p PR, cs []Check) { f.prs[p.Number] = p; f.checks[p.HeadSHA] = cs }
+	f := newFixtureForge()
+	add := f.add
 	docker429 := Check{Name: "Docker Build", Conclusion: CheckFailure, RunID: 77,
 		Output: "failed to copy: httpReadSeeker: toomanyrequests: You have reached your pull rate limit"}
 

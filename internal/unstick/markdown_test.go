@@ -12,9 +12,8 @@ import (
 // governor owns, and labels counts measured and the unlock figure estimate.
 func TestWriteMarkdownGolden(t *testing.T) {
 	t.Setenv(OwnerAckEnv, "")
-	f := &fakeForge{base: "base1", prs: map[int]PR{}, checks: map[string][]Check{}, files: map[int][]string{},
-		baseChk: with(green(), Check{Name: "Docker Build", Conclusion: CheckSuccess})}
-	add := func(p PR, cs []Check) { f.prs[p.Number] = p; f.checks[p.HeadSHA] = cs }
+	f := newFixtureForge()
+	add := f.add
 	add(pr(10, "clean"), green())
 	add(pr(11, "clean"), with(ok("test", "lint", "PR Type"), Check{Name: "Docker Build", Conclusion: CheckFailure, RunID: 5,
 		Output: "toomanyrequests: You have reached your pull rate limit"}))
