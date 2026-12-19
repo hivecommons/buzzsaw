@@ -97,6 +97,11 @@ func TestListArtifactsFailedRunLookupIsBestEffort(t *testing.T) {
 	}
 }
 
+// listOnePage lists one page of artifacts since 2026-12-01 from api.
+func listOnePage(api *fakeAPI) (ci.ArtifactList, error) {
+	return New("o/r", api, NopCache{}).ListArtifacts(context.Background(), ci.Query{MaxPages: 1, Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+}
+
 // TestListArtifactsTruncated marks the list when the page cap is reached with
 // full in-window pages, and not when a page ends inside the cap.
 func TestListArtifactsTruncated(t *testing.T) {
@@ -120,7 +125,7 @@ func TestListArtifactsTruncated(t *testing.T) {
 	}{{"full page at the cap", perPage, true}, {"short page", perPage - 1, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := &fakeAPI{routes: map[string]string{"repos/o/r/actions/artifacts?": page(tc.n)}}
-			list, err := New("o/r", api, NopCache{}).ListArtifacts(context.Background(), ci.Query{MaxPages: 1, Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+			list, err := listOnePage(api)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +147,7 @@ func TestListArtifactsLastPageReachesWindowStart(t *testing.T) {
 	}
 	rows[perPage-1] = fmt.Sprintf(row, "2026-11-30T00:00:00Z")
 	api := &fakeAPI{routes: map[string]string{"repos/o/r/actions/artifacts?": `{"artifacts":[` + strings.Join(rows, ",") + `]}`}}
-	list, err := New("o/r", api, NopCache{}).ListArtifacts(context.Background(), ci.Query{MaxPages: 1, Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
+	list, err := listOnePage(api)
 	if err != nil {
 		t.Fatal(err)
 	}
