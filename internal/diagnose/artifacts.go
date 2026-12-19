@@ -1,10 +1,12 @@
 package diagnose
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -210,7 +212,7 @@ func artifactReport(arts []ci.Artifact, prRuns map[int64]bool, rep measure.Repor
 		b.GB = round(b.GB)
 		r.RetentionDays = append(r.RetentionDays, *b)
 	}
-	sort.Slice(r.RetentionDays, func(i, j int) bool { return r.RetentionDays[i].Days < r.RetentionDays[j].Days })
+	slices.SortFunc(r.RetentionDays, func(a, b RetentionBucket) int { return cmp.Compare(a.Days, b.Days) })
 	r.GB = round(gb(bytes))
 	if rep.Heads > 0 {
 		r.UploadsPerHead = round(float64(prUploads) / float64(rep.Heads))
