@@ -43,8 +43,10 @@ const (
 	RuleHighRerunRate    = "high-rerun-rate"
 	RuleRetryInflatedHds = "retry-inflated-heads"
 	RuleJobCapSaturated  = "job-cap-saturated"
+)
 
-	// Actions cache economics.
+// Actions cache economics rules.
+const (
 	RuleCacheCapThrash     = "cache-cap-thrash"
 	RuleCacheDuplicateKeys = "cache-duplicate-keys"
 	RuleCacheORASCandidate = "cache-oras-candidate"
