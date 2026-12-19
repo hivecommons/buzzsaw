@@ -41,20 +41,22 @@ func artifactRunLookups() int {
 
 // ListArtifacts implements ci.ArtifactSource with GET /actions/artifacts.
 // GitHub lists artifacts newest first, so paging stops at the first page that
-// falls entirely before the window.
-func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) ([]ci.Artifact, error) {
+// falls entirely before the window. When the page cap is reached while pages
+// are still full and inside the window, the result is marked Truncated.
+func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) (ci.ArtifactList, error) {
 	pages := q.MaxPages
 	if pages <= 0 {
 		pages = defaultPages
 	}
-	var out []ci.Artifact
+	pages = min(pages, maxArtifactPages)
+	var out ci.ArtifactList
 	var d struct {
 		Artifacts []apiArtifact `json:"artifacts"`
 	}
-	for page := 1; page <= min(pages, maxArtifactPages); page++ {
+	for page := 1; page <= pages; page++ {
 		d.Artifacts = nil
 		if err := a.api.Get(ctx, fmt.Sprintf("repos/%s/actions/artifacts?per_page=%d&page=%d", a.repo, perPage, page), &d); err != nil {
-			return nil, err
+			return ci.ArtifactList{}, err
 		}
 		// allOlder: every artifact on this page predates the window, so later pages do too.
 		allOlder := len(d.Artifacts) > 0 && !q.Since.IsZero()
@@ -66,21 +68,25 @@ func (a *Adapter) ListArtifacts(ctx context.Context, q ci.Query) ([]ci.Artifact,
 			if !q.Until.IsZero() && x.CreatedAt.After(q.Until) {
 				continue
 			}
-			out = append(out, ci.Artifact{Name: x.Name, RunID: x.WorkflowRun.ID, SizeBytes: x.SizeInBytes, CreatedAt: x.CreatedAt, ExpiresAt: x.ExpiresAt, Expired: x.Expired})
+			out.Artifacts = append(out.Artifacts, ci.Artifact{Name: x.Name, RunID: x.WorkflowRun.ID, SizeBytes: x.SizeInBytes, CreatedAt: x.CreatedAt, ExpiresAt: x.ExpiresAt, Expired: x.Expired})
 		}
 		if len(d.Artifacts) < perPage || allOlder {
 			break
 		}
+		// A full, in-window last page means more artifacts exist beyond the cap.
+		out.Truncated = page == pages
 	}
-	if err := a.nameWorkflows(ctx, out); err != nil {
-		return nil, err
+	if err := a.nameWorkflows(ctx, out.Artifacts); err != nil {
+		return ci.ArtifactList{}, err
 	}
 	return out, nil
 }
 
 // nameWorkflows fills Artifact.Workflow from runs seen by ListRuns, then from
-// cached or fetched run metadata, up to the lookup budget. Runs past the
-// budget keep an empty workflow name.
+// cached or fetched run metadata, up to the lookup budget. Naming is best
+// effort: runs past the budget and runs whose metadata cannot be read (deleted
+// run, transient API error) keep an empty workflow name. Only context
+// cancellation is returned as an error.
 func (a *Adapter) nameWorkflows(ctx context.Context, arts []ci.Artifact) error {
 	budget := artifactRunLookups()
 	for i := range arts {
@@ -103,7 +109,13 @@ func (a *Adapter) nameWorkflows(ctx context.Context, arts []ci.Artifact) error {
 				Name string `json:"name"`
 			}
 			if err := a.api.Get(ctx, fmt.Sprintf("repos/%s/actions/runs/%d", a.repo, id), &d); err != nil {
-				return fmt.Errorf("run %d for artifact %q: %w", id, arts[i].Name, err)
+				if ctx.Err() != nil {
+					return fmt.Errorf("run %d for artifact %q: %w", id, arts[i].Name, err)
+				}
+				// Remember the miss for this listing only; the on-disk cache
+				// keeps nothing so a later diagnose can retry.
+				a.runNames.Store(id, "")
+				continue
 			}
 			name = d.Name
 			a.cache.Save(key, name)

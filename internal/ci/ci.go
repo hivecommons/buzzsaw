@@ -231,7 +231,15 @@ func (a Artifact) RetentionDays() float64 {
 // ArtifactSource is an optional Adapter capability: the artifacts uploaded in
 // the query window, from every run, not only PR-triggered ones.
 type ArtifactSource interface {
-	ListArtifacts(ctx context.Context, q Query) ([]Artifact, error)
+	ListArtifacts(ctx context.Context, q Query) (ArtifactList, error)
+}
+
+// ArtifactList is the artifacts in a query window. Truncated is set when the
+// source stopped at its listing ceiling with newer-first pages still full, so
+// the oldest part of the window is missing and totals are a lower bound.
+type ArtifactList struct {
+	Artifacts []Artifact
+	Truncated bool
 }
 
 // CheckRun is the latest result of one CI check on a head. A zero CompletedAt

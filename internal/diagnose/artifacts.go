@@ -90,9 +90,12 @@ type RetentionBucket struct {
 }
 
 // ArtifactReport is the artifact storage section of a diagnosis. Counts and
-// sizes are measured from the artifact list; costs are estimates.
+// sizes are measured from the artifact list; costs are estimates. When the
+// source hit its listing ceiling before the start of the window, Truncated is
+// set, every number is a lower bound and Label is estimate.
 type ArtifactReport struct {
-	Label              string            `json:"label"` // measured
+	Label              string            `json:"label"` // measured | estimate
+	Truncated          bool              `json:"truncated"`
 	Count              int               `json:"count"`
 	GB                 float64           `json:"gb"`
 	Expired            int               `json:"expired"`
@@ -184,8 +187,12 @@ func windowDays(arts []ci.Artifact, rep measure.Report) float64 {
 
 // artifactReport summarises the artifacts uploaded in the window. prRuns is
 // the set of run IDs that belong to PR heads, for the uploads-per-head ratio.
-func artifactReport(arts []ci.Artifact, prRuns map[int64]bool, rep measure.Report, opts Options) *ArtifactReport {
-	r := &ArtifactReport{Label: recommend.LabelMeasured, Count: len(arts), RetentionDays: []RetentionBucket{}, ByWorkflow: []ArtifactSink{}, ByName: []ArtifactSink{}}
+func artifactReport(list ci.ArtifactList, prRuns map[int64]bool, rep measure.Report, opts Options) *ArtifactReport {
+	arts := list.Artifacts
+	r := &ArtifactReport{Label: recommend.LabelMeasured, Truncated: list.Truncated, Count: len(arts), RetentionDays: []RetentionBucket{}, ByWorkflow: []ArtifactSink{}, ByName: []ArtifactSink{}}
+	if list.Truncated {
+		r.Label = recommend.LabelEstimate
+	}
 	var bytes int64
 	var gbDays float64
 	prUploads := 0

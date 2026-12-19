@@ -17,13 +17,14 @@ import (
 // artifactFake adds ci.ArtifactSource to the shared fixture.
 type artifactFake struct {
 	*testutil.FakeAdapter
-	arts []ci.Artifact
+	arts      []ci.Artifact
+	truncated bool
 }
 
-func (f *artifactFake) ListArtifacts(context.Context, ci.Query) ([]ci.Artifact, error) {
+func (f *artifactFake) ListArtifacts(context.Context, ci.Query) (ci.ArtifactList, error) {
 	// Hand out a copy so a sink that sorts or mutates its input cannot
 	// leak into the next assertion.
-	return slices.Clone(f.arts), nil
+	return ci.ArtifactList{Artifacts: slices.Clone(f.arts), Truncated: f.truncated}, nil
 }
 
 const (
@@ -58,7 +59,11 @@ func artifactFixture() *artifactFake {
 
 func runArtifacts(t *testing.T, opts Options) Diagnosis {
 	t.Helper()
-	fx := artifactFixture()
+	return runArtifactFixture(t, artifactFixture(), opts)
+}
+
+func runArtifactFixture(t *testing.T, fx *artifactFake, opts Options) Diagnosis {
+	t.Helper()
 	rep, err := measure.Compute(context.Background(), fx.Runs, fx)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +82,7 @@ func TestArtifactReport(t *testing.T) {
 	if r == nil {
 		t.Fatal("artifact source present but no artifact report")
 	}
-	if r.Label != recommend.LabelMeasured || r.Count != 6 || r.GB != 8 || r.Expired != 1 {
+	if r.Label != recommend.LabelMeasured || r.Truncated || r.Count != 6 || r.GB != 8 || r.Expired != 1 {
 		t.Errorf("totals: %+v", *r)
 	}
 	// 2 PR-run uploads over 5 heads; 1.33 heads per merged PR in the fixture.
@@ -130,6 +135,23 @@ func TestArtifactReport(t *testing.T) {
 		if !strings.Contains(sb.String(), want) {
 			t.Errorf("table lacks %q:\n%s", want, sb.String())
 		}
+	}
+}
+
+// TestArtifactReportTruncated: a list cut off at the API ceiling is reported
+// as an estimate with the truncation visible in JSON and in the table.
+func TestArtifactReportTruncated(t *testing.T) {
+	fx := artifactFixture()
+	fx.truncated = true
+	d := runArtifactFixture(t, fx, Options{MinSamples: 2})
+	r := d.Artifacts
+	if !r.Truncated || r.Label != recommend.LabelEstimate || r.Count != 6 {
+		t.Fatalf("truncated list must be labelled estimate with the counted lower bound: %+v", *r)
+	}
+	var b strings.Builder
+	d.WriteTable(&b)
+	if !strings.Contains(b.String(), "Artifacts (estimate)") || !strings.Contains(b.String(), "truncated:") {
+		t.Fatalf("table must say the section is a truncated estimate:\n%s", b.String())
 	}
 }
 

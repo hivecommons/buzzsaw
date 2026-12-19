@@ -155,15 +155,16 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	d.Concurrency = measureConcurrency(runs, rep.Heads, opts)
 	var arts []ci.Artifact
 	if src, ok := ad.(ci.ArtifactSource); ok {
-		var err error
-		if arts, err = src.ListArtifacts(ctx, ci.Query{Since: rep.Since, Until: rep.Until}); err != nil {
+		list, err := src.ListArtifacts(ctx, ci.Query{Since: rep.Since, Until: rep.Until})
+		if err != nil {
 			return d, fmt.Errorf("artifacts: %w", err)
 		}
+		arts = list.Artifacts
 		prRuns := make(map[int64]bool, len(runs))
 		for _, r := range runs {
 			prRuns[r.ID] = true
 		}
-		d.Artifacts = artifactReport(arts, prRuns, rep, opts)
+		d.Artifacts = artifactReport(list, prRuns, rep, opts)
 	}
 	if rep.Heads == 0 {
 		return d, nil
