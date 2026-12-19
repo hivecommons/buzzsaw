@@ -212,14 +212,6 @@ func TestDuplicateLanesNestedReusableWorkflows(t *testing.T) {
 	}
 }
 
-// estimatingAdapter adds ci.TimingEstimator to a FakeAdapter for tests.
-type estimatingAdapter struct {
-	*testutil.FakeAdapter
-	estimated int
-}
-
-func (e *estimatingAdapter) EstimatedRuns() int { return e.estimated }
-
 // TestDiagnoseCarriesMinutesBasis checks that diagnose reports the same
 // estimated-run basis measure computed, so a measure and a diagnose run
 // over one fetch explain minutes_per_head the same way; a separate fetch
@@ -228,13 +220,13 @@ func (e *estimatingAdapter) EstimatedRuns() int { return e.estimated }
 func TestDiagnoseCarriesMinutesBasis(t *testing.T) {
 	ctx := context.Background()
 	fx := testutil.Fixture()
-	ad := &estimatingAdapter{FakeAdapter: fx, estimated: 1}
-	rep, err := measure.Compute(ctx, fx.Runs, ad)
+	runs := testutil.EstimateRuns(fx.Runs, 1)
+	rep, err := measure.Compute(ctx, runs, fx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rep.Repo, rep.Backend = fx.Repo(), fx.Name()
-	d, err := Diagnose(ctx, ad, fx.Runs, rep, Options{MinSamples: 2})
+	d, err := Diagnose(ctx, fx, runs, rep, Options{MinSamples: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

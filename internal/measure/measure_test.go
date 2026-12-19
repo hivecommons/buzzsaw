@@ -51,14 +51,6 @@ func TestComputeEmpty(t *testing.T) {
 	}
 }
 
-// estimatingAdapter adds ci.TimingEstimator to a FakeAdapter for tests.
-type estimatingAdapter struct {
-	*testutil.FakeAdapter
-	estimated int
-}
-
-func (e *estimatingAdapter) EstimatedRuns() int { return e.estimated }
-
 // TestComputeMinutesBasis covers the measure/diagnose reconciliation from
 // https://github.com/hivecommons/buzzsaw/issues/134: minutes_per_head_mean
 // can differ between separate fetches when the job-fetch budget runs out for
@@ -66,8 +58,8 @@ func (e *estimatingAdapter) EstimatedRuns() int { return e.estimated }
 // the delta is explainable instead of looking like an error.
 func TestComputeMinutesBasis(t *testing.T) {
 	fx := testutil.Fixture()
-	ad := &estimatingAdapter{FakeAdapter: fx, estimated: 2}
-	rep, err := Compute(context.Background(), fx.Runs, ad)
+	runs := testutil.EstimateRuns(fx.Runs, 2)
+	rep, err := Compute(context.Background(), runs, fx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,15 +69,24 @@ func TestComputeMinutesBasis(t *testing.T) {
 	if rep.MinutesBasis.EstimatedRuns != 2 {
 		t.Errorf("estimated runs = %d, want 2", rep.MinutesBasis.EstimatedRuns)
 	}
-	if rep.MinutesBasis.EstimatedShare <= 0 {
-		t.Errorf("estimated share = %v, want > 0", rep.MinutesBasis.EstimatedShare)
+	if want := 2 / float64(len(runs)); rep.MinutesBasis.EstimatedShare != want {
+		t.Errorf("estimated share = %v, want %v", rep.MinutesBasis.EstimatedShare, want)
 	}
 
-	plain, err := Compute(context.Background(), fx.Runs, fx)
+	// The share follows the slice handed to Compute: a filtered slice must
+	// not inherit an adapter-wide count, and can never exceed 100%.
+	sub, err := Compute(context.Background(), runs[:2], fx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain.MinutesBasis != nil {
-		t.Errorf("an adapter without TimingEstimator must leave MinutesBasis nil, got %+v", plain.MinutesBasis)
+	if sub.MinutesBasis == nil || sub.MinutesBasis.EstimatedShare != 1 {
+		t.Errorf("all-estimated slice: want share 1, got %+v", sub.MinutesBasis)
+	}
+	tail, err := Compute(context.Background(), runs[2:], fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tail.MinutesBasis != nil {
+		t.Errorf("slice without estimated runs must leave MinutesBasis nil, got %+v", tail.MinutesBasis)
 	}
 }

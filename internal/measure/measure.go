@@ -200,10 +200,11 @@ func Compute(ctx context.Context, runs []ci.Run, prs PRSource) (Report, error) {
 		}
 		rep.Merged = m
 	}
-	if te, ok := prs.(ci.TimingEstimator); ok {
-		if basis, hasBasis := ci.NewMinutesBasis(te.EstimatedRuns(), len(runs)); hasBasis {
-			rep.MinutesBasis = &basis
-		}
+	// Count from the runs themselves, not an adapter-wide counter: the counter
+	// is reset per ListRuns and says nothing about a filtered or overlapping
+	// slice, so the share could skew or exceed 100%.
+	if basis, hasBasis := ci.NewMinutesBasis(countEstimatedRuns(runs), len(runs)); hasBasis {
+		rep.MinutesBasis = &basis
 	}
 	round(&rep)
 	return rep, nil
@@ -358,4 +359,19 @@ func round(r *Report) {
 			s.FailureRate = stats.Round(s.FailureRate, rateDecimals)
 		}
 	}
+}
+
+// countEstimatedRuns counts runs timed by a run-level estimate: those holding
+// a ci.Job marked Estimated.
+func countEstimatedRuns(runs []ci.Run) int {
+	n := 0
+	for _, r := range runs {
+		for _, j := range r.Jobs {
+			if j.Estimated {
+				n++
+				break
+			}
+		}
+	}
+	return n
 }
