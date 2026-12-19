@@ -10,7 +10,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
@@ -98,10 +97,8 @@ type Table struct {
 
 // Class returns the row for name, or a zero row when it is unknown.
 func (t Table) Class(name string) Class {
-	for _, c := range t.Classes {
-		if c.Name == name {
-			return c
-		}
+	if i := slices.IndexFunc(t.Classes, func(c Class) bool { return c.Name == name }); i >= 0 {
+		return t.Classes[i]
 	}
 	return Class{Name: name}
 }
@@ -120,11 +117,8 @@ type classAcc struct {
 func Classify(repo, backend string, runs []ci.Run, events []string) Table {
 	ordered := make([]ci.Run, len(runs))
 	copy(ordered, runs)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if !ordered[i].CreatedAt.Equal(ordered[j].CreatedAt) {
-			return ordered[i].CreatedAt.Before(ordered[j].CreatedAt)
-		}
-		return ordered[i].ID < ordered[j].ID
+	slices.SortStableFunc(ordered, func(x, y ci.Run) int {
+		return cmp.Or(x.CreatedAt.Compare(y.CreatedAt), cmp.Compare(x.ID, y.ID))
 	})
 	acc := map[string]*classAcc{}
 	for _, name := range Order {
@@ -250,12 +244,7 @@ func buildClass(name string, a *classAcc, total float64) Class {
 		wf.Minutes = stats.Round(wf.Minutes, minuteDecimals)
 		c.Workflows = append(c.Workflows, *wf)
 	}
-	sort.Slice(c.Workflows, func(i, j int) bool {
-		if c.Workflows[i].Minutes != c.Workflows[j].Minutes {
-			return c.Workflows[i].Minutes > c.Workflows[j].Minutes
-		}
-		return c.Workflows[i].Workflow < c.Workflows[j].Workflow
-	})
+	slices.SortFunc(c.Workflows, heaviestWorkflowFirst)
 	for _, e := range a.examples {
 		c.Examples = append(c.Examples, e)
 	}
@@ -302,4 +291,12 @@ func (t Table) WriteTable(w io.Writer) {
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+// heaviestWorkflowFirst orders workflow rows by minutes, most first, then by name.
+func heaviestWorkflowFirst(x, y WorkflowMinutes) int {
+	if d := cmp.Compare(y.Minutes, x.Minutes); d != 0 {
+		return d
+	}
+	return strings.Compare(x.Workflow, y.Workflow)
 }
