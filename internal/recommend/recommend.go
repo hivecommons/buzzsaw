@@ -43,6 +43,11 @@ const (
 	RuleHighRerunRate    = "high-rerun-rate"
 	RuleRetryInflatedHds = "retry-inflated-heads"
 	RuleJobCapSaturated  = "job-cap-saturated"
+
+	// Actions cache economics.
+	RuleCacheCapThrash     = "cache-cap-thrash"
+	RuleCacheDuplicateKeys = "cache-duplicate-keys"
+	RuleCacheORASCandidate = "cache-oras-candidate"
 )
 
 // Waste class rules, one per class of the waste table that is not already
