@@ -136,6 +136,21 @@ type PendingSource interface {
 	PendingRuns(ctx context.Context, budget int) ([]Run, PendingInfo, error)
 }
 
+// EventScope is an optional Adapter capability: the trigger events ListRuns
+// lists. A nil slice means every event. Adapters without it are held to the
+// ListRuns contract, pull_request runs only.
+type EventScope interface {
+	ListedEvents() []string
+}
+
+// ListedEvents reports which trigger events ad's ListRuns lists; nil means all.
+func ListedEvents(ad Adapter) []string {
+	if s, ok := ad.(EventScope); ok {
+		return s.ListedEvents()
+	}
+	return []string{EventPullRequest}
+}
+
 // TimingEstimator is an optional Adapter capability: how many runs in the last
 // ListRuns were timed by run-level estimate instead of per job.
 type TimingEstimator interface {

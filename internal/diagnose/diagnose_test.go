@@ -12,6 +12,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
+	"github.com/hivecommons/buzzsaw/internal/waste"
 )
 
 func TestNormalize(t *testing.T) {
@@ -272,4 +273,29 @@ func diagnoseRuns(t *testing.T, runs []ci.Run) Diagnosis {
 		t.Fatal(err)
 	}
 	return d
+}
+
+// TestWasteTableHonoursAdapterEventScope: an adapter that lists pull_request
+// runs only (the GitHub adapter) must not present unchanged-schedule as a
+// measured zero.
+func TestWasteTableHonoursAdapterEventScope(t *testing.T) {
+	fx := testutil.Fixture()
+	fx.Events = []string{ci.EventPullRequest}
+	rep, err := measure.Compute(context.Background(), fx.Runs, fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Diagnose(context.Background(), fx, fx.Runs, rep, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Waste.Events; len(got) != 1 || got[0] != ci.EventPullRequest {
+		t.Fatalf("events_listed %v", got)
+	}
+	if c := d.Waste.Class(waste.ClassUnchangedSchedule); c.Observed || c.Coverage == "" {
+		t.Errorf("unchanged-schedule %+v should be marked not observed", c)
+	}
+	if c := d.Waste.Class(waste.ClassCancelled); !c.Observed || c.Minutes != 8 {
+		t.Errorf("cancelled %+v should still be measured", c)
+	}
 }

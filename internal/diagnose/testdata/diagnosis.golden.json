@@ -101,7 +101,8 @@
         "jobs": 0,
         "workflows": [],
         "examples": [],
-        "fix_hint": "Skip the scheduled run when the head SHA has not changed since the last scheduled run (compare against the previous run's SHA in a first step, or gate on a push since the last cron)."
+        "fix_hint": "Skip the scheduled run when the head SHA has not changed since the last scheduled run (compare against the previous run's SHA in a first step, or gate on a push since the last cron).",
+        "observed": true
       },
       {
         "name": "duplicate-event",
@@ -110,7 +111,8 @@
         "jobs": 0,
         "workflows": [],
         "examples": [],
-        "fix_hint": "Guard the second trigger on the same SHA: filter label, comment and workflow_run events with an if: on the event payload, or use a concurrency group keyed on the SHA so one run per head survives."
+        "fix_hint": "Guard the second trigger on the same SHA: filter label, comment and workflow_run events with an if: on the event payload, or use a concurrency group keyed on the SHA so one run per head survives.",
+        "observed": true
       },
       {
         "name": "red-rerun",
@@ -119,7 +121,8 @@
         "jobs": 0,
         "workflows": [],
         "examples": [],
-        "fix_hint": "Do not rerun a red head without a change; classify the failure first and rerun once only for infrastructure loss."
+        "fix_hint": "Do not rerun a red head without a change; classify the failure first and rerun once only for infrastructure loss.",
+        "observed": true
       },
       {
         "name": "timed-out",
@@ -128,7 +131,8 @@
         "jobs": 0,
         "workflows": [],
         "examples": [],
-        "fix_hint": "Set timeout-minutes to about 1.5x the job's p95 duration so a hung job releases its slot instead of running to the default cap."
+        "fix_hint": "Set timeout-minutes to about 1.5x the job's p95 duration so a hung job releases its slot instead of running to the default cap.",
+        "observed": true
       },
       {
         "name": "cancelled",
@@ -149,7 +153,8 @@
             "job": "unit (1)"
           }
         ],
-        "fix_hint": "Make expensive jobs depend on a fast preflight (needs:) so a superseded push cancels cheap work first; keep concurrency cancel-in-progress on PR heads."
+        "fix_hint": "Make expensive jobs depend on a fast preflight (needs:) so a superseded push cancels cheap work first; keep concurrency cancel-in-progress on PR heads.",
+        "observed": true
       },
       {
         "name": "wait-polling",
@@ -158,7 +163,8 @@
         "jobs": 0,
         "workflows": [],
         "examples": [],
-        "fix_hint": "Split the work before and after the wait into separate jobs joined with needs:, so no runner idles while polling another job's result."
+        "fix_hint": "Split the work before and after the wait into separate jobs joined with needs:, so no runner idles while polling another job's result.",
+        "observed": true
       }
     ]
   },

@@ -76,16 +76,24 @@ type Class struct {
 	Workflows []WorkflowMinutes `json:"workflows"`
 	Examples  []Example         `json:"examples"`
 	Hint      string            `json:"fix_hint"`
+	// Observed is false when the run source cannot show this class at all, so
+	// a zero row means "not checked", not "none found".
+	Observed bool `json:"observed"`
+	// Coverage notes what the run source leaves out for this class; empty
+	// when every trigger event is listed.
+	Coverage string `json:"coverage,omitempty"`
 }
 
 // Table is the waste taxonomy for one window. Classes is in Order and
 // includes zero rows so consumers see every class that was checked.
 type Table struct {
-	Label        string  `json:"label"` // always measured
-	TotalMinutes float64 `json:"total_minutes"`
-	WasteMinutes float64 `json:"waste_minutes"`
-	WasteShare   float64 `json:"waste_share_of_total"`
-	Classes      []Class `json:"classes"`
+	Label string `json:"label"` // always measured
+	// Events are the trigger events the run source listed; nil means all.
+	Events       []string `json:"events_listed,omitempty"`
+	TotalMinutes float64  `json:"total_minutes"`
+	WasteMinutes float64  `json:"waste_minutes"`
+	WasteShare   float64  `json:"waste_share_of_total"`
+	Classes      []Class  `json:"classes"`
 }
 
 // Class returns the row for name, or a zero row when it is unknown.
@@ -106,8 +114,10 @@ type classAcc struct {
 }
 
 // Classify builds the waste table over runs. repo and backend build example
-// links; only the GitHub Actions backend has a known run URL shape.
-func Classify(repo, backend string, runs []ci.Run) Table {
+// links; only the GitHub Actions backend has a known run URL shape. events
+// are the trigger events the run source lists (nil for all): a class whose
+// runs are never listed is marked not observed instead of reading as zero.
+func Classify(repo, backend string, runs []ci.Run, events []string) Table {
 	ordered := make([]ci.Run, len(runs))
 	copy(ordered, runs)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -157,12 +167,14 @@ func Classify(repo, backend string, runs []ci.Run) Table {
 		}
 	}
 
-	t := Table{Label: recommend.LabelMeasured, TotalMinutes: stats.Round(total, minuteDecimals)}
+	t := Table{Label: recommend.LabelMeasured, Events: events, TotalMinutes: stats.Round(total, minuteDecimals)}
 	var waste float64
 	for _, name := range Order {
 		a := acc[name]
 		waste += a.minutes
-		t.Classes = append(t.Classes, buildClass(name, a, total))
+		c := buildClass(name, a, total)
+		c.Observed, c.Coverage = coverage(name, events)
+		t.Classes = append(t.Classes, c)
 	}
 	t.WasteMinutes = stats.Round(waste, minuteDecimals)
 	if total > 0 {
@@ -209,6 +221,26 @@ func jobLevelClass(j ci.Job) string {
 	return ""
 }
 
+// coverage reports whether a class can be seen at all in runs limited to
+// events, and what the limit leaves out. Only the two run-level classes keyed
+// on the trigger depend on which events are listed.
+func coverage(class string, events []string) (observed bool, note string) {
+	if events == nil {
+		return true, ""
+	}
+	listed := strings.Join(events, ", ")
+	switch class {
+	case ClassUnchangedSchedule:
+		if slices.Contains(events, ci.EventSchedule) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("not observed: the run source lists %s runs only, so scheduled runs are never seen", listed)
+	case ClassDuplicateEvent:
+		return true, fmt.Sprintf("partial: only a second %s run on the same SHA is seen; push, comment and workflow_run triggers on that SHA are not listed", listed)
+	}
+	return true, ""
+}
+
 func buildClass(name string, a *classAcc, total float64) Class {
 	c := Class{Name: name, Minutes: stats.Round(a.minutes, minuteDecimals), Jobs: a.jobs, Hint: hints[name], Workflows: []WorkflowMinutes{}, Examples: []Example{}}
 	if total > 0 {
@@ -243,9 +275,20 @@ func runURL(repo, backend string, id int64) string {
 
 // WriteTable renders the taxonomy as a text table with one row per class.
 func (t Table) WriteTable(w io.Writer) {
-	fmt.Fprintf(w, "\nWaste by class (%s), %.1f of %.1f runner min (%.1f%%); each job counted in one class only:\n", t.Label, t.WasteMinutes, t.TotalMinutes, t.WasteShare*100)
+	scope := ""
+	if t.Events != nil {
+		scope = ", " + strings.Join(t.Events, ", ") + " runs only"
+	}
+	fmt.Fprintf(w, "\nWaste by class (%s%s), %.1f of %.1f runner min (%.1f%%); each job counted in one class only:\n", t.Label, scope, t.WasteMinutes, t.TotalMinutes, t.WasteShare*100)
 	for _, c := range t.Classes {
+		if !c.Observed {
+			fmt.Fprintf(w, "  %8s min  %5s   %s  %s\n", "-", "-", c.Name, c.Coverage)
+			continue
+		}
 		fmt.Fprintf(w, "  %8.1f min  %5.1f%%  %s", c.Minutes, c.Share*100, c.Name)
+		if c.Coverage != "" {
+			fmt.Fprintf(w, "  (%s)", c.Coverage)
+		}
 		if c.Minutes > 0 {
 			var ex []string
 			for _, e := range c.Examples {

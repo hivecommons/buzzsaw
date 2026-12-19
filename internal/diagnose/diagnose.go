@@ -124,7 +124,7 @@ func Diagnose(ctx context.Context, ad ci.Adapter, runs []ci.Run, rep measure.Rep
 	opts = opts.withDefaults()
 	d := Diagnosis{SchemaVersion: recommend.SchemaVersion, Backend: ad.Name(), Repo: ad.Repo(), Since: rep.Since, Until: rep.Until, Heads: rep.Heads, MinutesPerHead: rep.MinutesPerHead, Recommendations: []recommend.Recommendation{}}
 	d.Sinks = rankSinks(rep)
-	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs)
+	d.Waste = waste.Classify(ad.Repo(), ad.Name(), runs, ci.ListedEvents(ad))
 	if rep.Heads == 0 {
 		return d, nil
 	}

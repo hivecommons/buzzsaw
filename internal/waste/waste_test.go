@@ -1,7 +1,9 @@
 package waste
 
 import (
+	"bytes"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func fixture() []ci.Run {
 }
 
 func TestClassifyEachClassOnce(t *testing.T) {
-	tbl := Classify(repo, backend, fixture())
+	tbl := Classify(repo, backend, fixture(), nil)
 	cases := []struct {
 		class   string
 		minutes float64
@@ -103,7 +105,7 @@ func TestClassifySumNeverExceedsTotal(t *testing.T) {
 	for i, j := 0, len(runs)-1; i < j; i, j = i+1, j-1 {
 		runs[i], runs[j] = runs[j], runs[i]
 	}
-	tbl := Classify(repo, backend, runs)
+	tbl := Classify(repo, backend, runs, nil)
 	var sum float64
 	for _, c := range tbl.Classes {
 		sum += c.Minutes
@@ -117,11 +119,11 @@ func TestClassifySumNeverExceedsTotal(t *testing.T) {
 }
 
 func TestClassifyOtherBackendHasNoURL(t *testing.T) {
-	tbl := Classify(repo, "fake", fixture())
+	tbl := Classify(repo, "fake", fixture(), nil)
 	if ex := tbl.Class(ClassCancelled).Examples; len(ex) != 1 || ex[0].URL != "" {
 		t.Fatalf("expected no url for fake backend: %+v", ex)
 	}
-	empty := Classify(repo, backend, nil)
+	empty := Classify(repo, backend, nil, nil)
 	if empty.TotalMinutes != 0 || empty.WasteShare != 0 || len(empty.Classes) != len(Order) {
 		t.Fatalf("empty table %+v", empty)
 	}
@@ -142,5 +144,38 @@ func TestWaitPattern(t *testing.T) {
 		if got := waitPattern.MatchString(name); got != want {
 			t.Errorf("waitPattern(%q)=%v want %v", name, got, want)
 		}
+	}
+}
+
+func TestClassifyMarksClassesTheSourceCannotShow(t *testing.T) {
+	full := Classify(repo, backend, fixture(), nil)
+	for _, c := range full.Classes {
+		if !c.Observed || c.Coverage != "" {
+			t.Errorf("all events listed, but %s reads observed=%v coverage=%q", c.Name, c.Observed, c.Coverage)
+		}
+	}
+
+	prOnly := Classify(repo, backend, fixture(), []string{ci.EventPullRequest})
+	if sched := prOnly.Class(ClassUnchangedSchedule); sched.Observed || !strings.Contains(sched.Coverage, "not observed") {
+		t.Errorf("unchanged-schedule with pull_request runs only: observed=%v coverage=%q", sched.Observed, sched.Coverage)
+	}
+	if dup := prOnly.Class(ClassDuplicateEvent); !dup.Observed || !strings.Contains(dup.Coverage, "partial") {
+		t.Errorf("duplicate-event with pull_request runs only: observed=%v coverage=%q", dup.Observed, dup.Coverage)
+	}
+	for _, name := range []string{ClassRedRerun, ClassTimedOut, ClassCancelled, ClassWaitPolling} {
+		if c := prOnly.Class(name); !c.Observed || c.Coverage != "" {
+			t.Errorf("%s does not depend on the trigger, got observed=%v coverage=%q", name, c.Observed, c.Coverage)
+		}
+	}
+	withSched := Classify(repo, backend, fixture(), []string{ci.EventPullRequest, ci.EventSchedule})
+	if c := withSched.Class(ClassUnchangedSchedule); !c.Observed {
+		t.Errorf("schedule listed but class not observed: %+v", c)
+	}
+
+	var buf bytes.Buffer
+	prOnly.WriteTable(&buf)
+	out := buf.String()
+	if !strings.Contains(out, "pull_request runs only") || !strings.Contains(out, "-   unchanged-schedule  not observed") || strings.Contains(out, "0.0 min    0.0%  unchanged-schedule") {
+		t.Errorf("table does not flag the unobserved class:\n%s", out)
 	}
 }
