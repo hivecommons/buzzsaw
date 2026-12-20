@@ -592,6 +592,12 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
+func getFrom(h http.Handler, path string) string {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	return rec.Body.String()
+}
+
 func TestMetricsAggregatesEntriesPerRepoAndReadyzTracksStaleness(t *testing.T) {
 	var fail atomic.Bool
 	b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
@@ -633,9 +639,16 @@ func TestMetricsAggregatesEntriesPerRepoAndReadyzTracksStaleness(t *testing.T) {
 	}
 
 	// A failing refresh on every entry makes the server unready.
-	fail.Store(true)
-	h2 := New(b, WithPanelCache(ctx, time.Hour))
+	// Only an entry that computed once and then fails flips readiness, so
+	// let a panel succeed before the backend starts failing.
+	fail.Store(false)
+	h2 := New(b, WithPanelCache(ctx, 20*time.Millisecond))
 	h2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=a/b", nil))
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(getFrom(h2, "/metrics"), `buzzsaw_panel_last_success_seconds{repo="a/b"}`) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	fail.Store(true)
 	deadline = time.Now().Add(5 * time.Second)
 	code := 200
 	for time.Now().Before(deadline) && code == 200 {
