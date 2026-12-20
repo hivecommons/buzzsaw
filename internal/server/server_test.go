@@ -581,7 +581,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"panel refresh failed repo=o/r", "GET /v1/measure status=400"} {
+	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" status=400`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log missing %q:\n%s", want, buf.String())
 		}
