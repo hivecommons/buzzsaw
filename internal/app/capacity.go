@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -78,6 +79,8 @@ func (s Source) withCapacity(ctx context.Context, pn *panel.Panel, ad ci.Adapter
 	if ps, ok := ad.(ci.PendingSource); ok {
 		if r, i, err := ps.PendingRuns(ctx, m.Cfg.JobBudget); err == nil {
 			pending, info = r, &i
+		} else {
+			log.Printf("capacity %s: queue read failed: %v", s.Repo, err)
 		}
 	}
 	o := capacity.Observe(runs, pending, info, since, now, m.Cfg)

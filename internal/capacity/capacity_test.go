@@ -1,7 +1,10 @@
 package capacity
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -262,5 +265,24 @@ func TestObserve(t *testing.T) {
 	empty := Observe(nil, nil, nil, at(-1440), t0, cfg)
 	if empty.Overall != nil || empty.Recent != nil || empty.PerHead != nil || empty.PendingKnown {
 		t.Fatalf("no data must be nil, got %+v", empty)
+	}
+}
+
+func TestManagerLogsActionsAndFailures(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	f := &Fake{Err: context.DeadlineExceeded}
+	m := manager(t, f, true, "")
+	ctx := context.Background()
+	m.Tick(ctx, obs(at(0), 13, 0, 0), at(0))
+	m.Tick(ctx, obs(at(15), 13, 0, 0), at(15))
+	if !strings.Contains(buf.String(), "failed") {
+		t.Fatalf("failure not logged: %q", buf.String())
+	}
+	f.Err = nil
+	m.Tick(ctx, obs(at(16), 13, 0, 0), at(16))
+	if !strings.Contains(buf.String(), "capacity org/app: opened") {
+		t.Fatalf("action not logged: %q", buf.String())
 	}
 }

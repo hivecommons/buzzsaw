@@ -3,6 +3,7 @@ package capacity
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 )
@@ -83,6 +84,13 @@ func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status
 func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.Time) {
 	st := &m.state
 	st.LastError = ""
+	defer func() {
+		if st.LastError != "" {
+			log.Printf("capacity %s: %s %s failed: %s", m.Repo, d.Action, d.Reason, st.LastError)
+		} else {
+			log.Printf("capacity %s: %s", m.Repo, st.LastAction)
+		}
+	}()
 	if !m.Cfg.FileIssues {
 		st.LastAction = fmt.Sprintf("dry run: would %s issue in %s (%s)", d.Action, m.Cfg.IssueRepo, d.Reason)
 		if d.Action == ActionRecover {
