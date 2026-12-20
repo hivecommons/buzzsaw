@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -46,27 +48,79 @@ type memoEntry[R any] struct {
 	at  time.Time
 }
 
-// memo serves a recent result instead of re-reading the forge, and serialises
-// computation so concurrent requests cost one scan.
+// slowCompute is how long a memo computation may run before it is logged as slow.
+const slowCompute = time.Minute
+
+// flight is one in-progress computation that concurrent callers share.
+type flight[R any] struct {
+	done  chan struct{}
+	rep   R
+	err   error
+	start time.Time
+}
+
+// memo serves a recent result instead of re-reading the forge. Concurrent
+// requests for the same query share one computation; cached results and
+// distinct queries never wait behind a running scan.
 type memo[Q comparable, R any] struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries map[Q]memoEntry[R]
+	mu       sync.Mutex
+	ttl      time.Duration
+	entries  map[Q]memoEntry[R]
+	inflight map[Q]*flight[R]
 }
 
 func (c *memo[Q, R]) get(ctx context.Context, q Q, compute func(context.Context, Q) (R, error)) (R, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if e, ok := c.entries[q]; ok && time.Since(e.at) < c.ttl {
+		c.mu.Unlock()
 		return e.rep, nil
 	}
-	rep, err := compute(ctx, q)
-	if err != nil {
-		return rep, err
+	f, running := c.inflight[q]
+	if !running {
+		if c.inflight == nil {
+			c.inflight = map[Q]*flight[R]{}
+		}
+		f = &flight[R]{done: make(chan struct{}), start: time.Now()}
+		c.inflight[q] = f
 	}
-	if c.entries == nil {
-		c.entries = map[Q]memoEntry[R]{}
+	c.mu.Unlock()
+	if running {
+		select {
+		case <-f.done:
+			return f.rep, f.err
+		case <-ctx.Done():
+			var zero R
+			return zero, ctx.Err()
+		}
 	}
-	c.entries[q] = memoEntry[R]{rep: rep, at: time.Now()}
-	return rep, nil
+	f.rep, f.err = compute(ctx, q)
+	c.mu.Lock()
+	delete(c.inflight, q)
+	if f.err == nil {
+		if c.entries == nil {
+			c.entries = map[Q]memoEntry[R]{}
+		}
+		c.entries[q] = memoEntry[R]{rep: f.rep, at: time.Now()}
+	}
+	c.mu.Unlock()
+	if d := time.Since(f.start); d > slowCompute {
+		logger.Printf("slow compute for %v took %s", q, d.Round(time.Second))
+	}
+	close(f.done)
+	return f.rep, f.err
+}
+
+// write emits the in-flight count and the age of the oldest in-flight
+// computation, so a stuck scan is distinguishable from a slow one.
+func (c *memo[Q, R]) write(w io.Writer, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var oldest float64
+	for _, f := range c.inflight {
+		if a := time.Since(f.start).Seconds(); a > oldest {
+			oldest = a
+		}
+	}
+	fmt.Fprintf(w, "# HELP buzzsaw_%s_inflight Computations in flight.\n# TYPE buzzsaw_%s_inflight gauge\nbuzzsaw_%s_inflight %d\n", name, name, name, len(c.inflight))
+	fmt.Fprintf(w, "# HELP buzzsaw_%s_oldest_inflight_seconds Age of the oldest computation in flight.\n# TYPE buzzsaw_%s_oldest_inflight_seconds gauge\nbuzzsaw_%s_oldest_inflight_seconds %g\n", name, name, name, oldest)
 }
