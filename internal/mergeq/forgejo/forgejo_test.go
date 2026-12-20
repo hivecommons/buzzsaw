@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
@@ -64,8 +65,12 @@ type mock struct {
 	// request and the member NOT contained: the earlier one was closed
 	// unmerged.
 	conflictClosed bool
-	merges         int // merge calls received
-	lists          int // open pull request list calls received
+	// neverChecks makes every merge answer 405 and every pull request read
+	// report mergeability as still being computed, as an overloaded host does
+	// past the adapter's retry budget.
+	neverChecks bool
+	merges      int // merge calls received
+	lists       int // open pull request list calls received
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -81,6 +86,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var (
 		branch  = re(`/branches/(.+)`)
 		pulls   = re(`/pulls`)
+		pull    = re(`/pulls/(\d+)`)
 		merge   = re(`/pulls/(\d+)/merge`)
 		status  = re(`/commits/([0-9a-f]+)/status`)
 		cmts    = re(`/issues/(\d+)/comments`)
@@ -176,6 +182,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out(405, map[string]string{"message": "Please try again later"})
 			return
 		}
+		if m.neverChecks {
+			out(405, map[string]string{"message": "Please try again later"})
+			return
+		}
 		n, _ := strconv.Atoi(merge.FindStringSubmatch(p)[1])
 		pr, ok := m.pulls[n]
 		if !ok || pr.done {
@@ -194,12 +204,31 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
-			out(405, map[string]string{"message": "not mergeable"})
+			// A refused fast-forward is the host's divergence answer; a refused
+			// merge is its not-mergeable answer.
+			if s("Do") == "fast-forward-only" {
+				out(500, map[string]string{"message": "Merge DivergingFastForwardOnly Error"})
+			} else {
+				out(405, map[string]string{"message": "not mergeable"})
+			}
 			return
 		}
 		out(200, nil)
 		pr.done = true
 		m.pulls[n] = pr
+	case r.Method == "GET" && pull.MatchString(p):
+		n, _ := strconv.Atoi(pull.FindStringSubmatch(p)[1])
+		pr, ok := m.pulls[n]
+		if !ok || pr.done {
+			out(404, map[string]string{"message": "pull request does not exist"})
+			return
+		}
+		var mergeable any // null while the host is still computing
+		if !m.neverChecks {
+			head, _ := m.f.RefSHA(pr.head)
+			mergeable = m.f.CanMerge(pr.base, head)
+		}
+		out(200, map[string]any{"number": n, "mergeable": mergeable})
 	case r.Method == "GET" && pulls.MatchString(p):
 		m.lists++
 		var list []map[string]any
@@ -384,6 +413,83 @@ func TestMemberCreateTimeoutIsRetriedInPlace(t *testing.T) {
 		if !e.f.Contains(sha, p.HeadSHA) {
 			t.Fatalf("member %d missing from the temp ref", p.Number)
 		}
+	}
+}
+
+// queueOver drives a real mergeq.Queue over the adapter under test, on the
+// mock host's clock.
+func queueOver(e env) *mergeq.Queue {
+	return mergeq.New(e.fj, mergeq.Config{Base: "main", Now: func() time.Time { return *e.now }, MaxWait: 0})
+}
+
+// TestStalledMergeabilityKeepsThePRAndLandsLater reproduces the stuck PR of
+// the integration lane run (#102): a member merge whose 405 outlived the retry
+// budget while the host was still computing mergeability was read as a
+// conflict, and the queue ejected a good PR that then never landed.
+func TestStalledMergeabilityKeepsThePRAndLandsLater(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	e.m.neverChecks = true
+	q := queueOver(e)
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	for range 3 {
+		if err := q.Tick(context.Background()); err == nil {
+			t.Fatal("a stalled host must surface the merge error, not swallow it")
+		}
+	}
+	if st := e.f.PRStates("main"); len(st) != 1 || st[0].Failed {
+		t.Fatalf("a stalled host must keep the good PR admitted, got %+v", st)
+	}
+	e.m.neverChecks = false
+	for range 2 {
+		if err := q.Tick(context.Background()); err != nil {
+			t.Fatalf("recovered host: %v", err)
+		}
+	}
+	if q.InFlight() != 1 {
+		t.Fatalf("the recovered host must build the batch, inflight=%d", q.InFlight())
+	}
+	h.FinishCI()
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Merged(1) {
+		t.Fatal("the PR must land once the host recovers")
+	}
+}
+
+// TestStalledLandingKeepsThePipeline reproduces the raised lane invalidations
+// of the same run: a landing whose 405 outlived the retry budget was read as a
+// moved base, and the queue dropped and rebuilt a pipeline the host still
+// held. The stall must cost neither the tested batch nor the pipeline.
+func TestStalledLandingKeepsThePipeline(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	q := queueOver(e)
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := q.Stats(); s.BatchesBuilt != 1 || q.InFlight() != 1 {
+		t.Fatalf("want one batch in flight, got %+v inflight=%d", s, q.InFlight())
+	}
+	h.FinishCI()
+	e.m.neverChecks = true
+	if err := q.Tick(context.Background()); err == nil {
+		t.Fatal("a stalled landing must surface the merge error, not swallow it")
+	}
+	if s := q.Stats(); s.Invalidations != 0 || s.BaseMovedCount != 0 || s.BatchesBuilt != 1 {
+		t.Fatalf("a stalled landing must not drop the pipeline: %+v", s)
+	}
+	e.m.neverChecks = false
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatalf("recovered host: %v", err)
+	}
+	if !h.Merged(1) {
+		t.Fatal("the batch must land once the host recovers")
+	}
+	if s := q.Stats(); s.BatchesBuilt != 1 || s.Invalidations != 0 {
+		t.Fatalf("landing after the stall must reuse the tested batch: %+v", s)
 	}
 }
 
