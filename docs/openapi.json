@@ -2056,6 +2056,20 @@
         "summary": "This document"
       }
     },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz",
+        "responses": {
+          "200": {
+            "description": "ok"
+          },
+          "503": {
+            "description": "Every cached panel is stale or failing to refresh"
+          }
+        },
+        "summary": "Readiness: 503 when every cached panel is stale"
+      }
+    },
     "/v1/diagnose": {
       "get": {
         "operationId": "diagnose",

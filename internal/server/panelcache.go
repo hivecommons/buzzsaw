@@ -105,10 +105,39 @@ func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 	p := *e.p
 	at := e.computedAt
 	p.ComputedAt, p.Phase, p.Refreshing, p.LastError, p.State = &at, e.phase, e.refreshing, e.lastErr, stateFresh
-	if time.Since(e.computedAt) > staleAfterIntervals*c.interval || e.lastErr != "" {
+	if c.stale(e) {
 		p.State = stateStale
 	}
 	return p
+}
+
+// stale reports whether a computed entry is too old or its last refresh
+// failed. It must be called with c.mu held and e.p set.
+func (c *panelCache) stale(e *panelEntry) bool {
+	return time.Since(e.computedAt) > staleAfterIntervals*c.interval || e.lastErr != ""
+}
+
+// ready reports whether the cache can still serve current data: true when no
+// panel has been requested yet, or when at least one entry is fresh or still
+// warming without an error. Otherwise it returns false and the most recent
+// refresh error seen. It reads local state only and never calls GitHub.
+func (c *panelCache) ready() (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) == 0 {
+		return true, ""
+	}
+	var why string
+	var whyAt time.Time
+	for _, e := range c.entries {
+		if e.lastErr == "" && (e.p == nil || !c.stale(e)) {
+			return true, ""
+		}
+		if e.lastErr != "" && !e.lastTry.Before(whyAt) {
+			why, whyAt = e.lastErr, e.lastTry
+		}
+	}
+	return false, why
 }
 
 // start must be called with c.mu held.

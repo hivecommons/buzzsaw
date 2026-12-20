@@ -120,6 +120,7 @@
       }
     },
     "/healthz": {"get": {"operationId": "healthz", "summary": "Liveness", "responses": {"200": {"description": "ok"}}}},
+    "/readyz": {"get": {"operationId": "readyz", "summary": "Readiness: 503 when every cached panel is stale", "responses": {"200": {"description": "ok"}, "503": {"description": "Every cached panel is stale or failing to refresh"}}}},
     "/openapi.json": {"get": {"operationId": "openapi", "summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1 document"}}}}
   },
   "components": {

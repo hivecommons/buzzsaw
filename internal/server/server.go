@@ -74,6 +74,18 @@ func New(b Backend, opts ...Option) http.Handler {
 	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	// /readyz fails when every cached panel is stale, for example after the
+	// token is revoked or the rate limit is spent. It reads the panel cache
+	// only, so a probe never spends GitHub rate limit.
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if pc != nil {
+			if ok, why := pc.ready(); !ok {
+				http.Error(w, "not ready: every cached panel is stale; last error: "+why, http.StatusServiceUnavailable)
+				return
+			}
+		}
+		fmt.Fprintln(w, "ok")
+	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		if pc == nil {
