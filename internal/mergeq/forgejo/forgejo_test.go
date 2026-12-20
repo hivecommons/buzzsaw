@@ -3,6 +3,7 @@ package forgejo_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -69,8 +70,12 @@ type mock struct {
 	// report mergeability as still being computed, as an overloaded host does
 	// past the adapter's retry budget.
 	neverChecks bool
-	merges      int // merge calls received
-	lists       int // open pull request list calls received
+	// refusesMergeable makes every merge answer 405 while every pull request
+	// read reports the host's real verdict, as a host does for a refusal that
+	// is not about mergeability (branch protection, required approvals).
+	refusesMergeable bool
+	merges           int // merge calls received
+	lists            int // open pull request list calls received
 }
 
 func newMock(f *fake.Forge) *mock {
@@ -182,7 +187,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out(405, map[string]string{"message": "Please try again later"})
 			return
 		}
-		if m.neverChecks {
+		if m.neverChecks || m.refusesMergeable {
 			out(405, map[string]string{"message": "Please try again later"})
 			return
 		}
@@ -490,6 +495,99 @@ func TestStalledLandingKeepsThePipeline(t *testing.T) {
 	}
 	if s := q.Stats(); s.BatchesBuilt != 1 || s.Invalidations != 0 {
 		t.Fatalf("landing after the stall must reuse the tested batch: %+v", s)
+	}
+}
+
+// TestStalledMergeabilityRebuildsEveryMember shows what a stall costs a batch
+// of several members: the attempt's temp ref and its scratch pull requests are
+// dropped, and the next attempt merges every member again into a new temp ref.
+// No member is ejected and all of them land once the host recovers.
+func TestStalledMergeabilityRebuildsEveryMember(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	q := queueOver(e)
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	h.AddQueuedPR(2, map[string]string{"b": "2"})
+	e.m.neverChecks = true
+	if err := q.Tick(context.Background()); err == nil {
+		t.Fatal("a stalled host must surface the merge error, not swallow it")
+	}
+	if q.InFlight() != 0 {
+		t.Fatalf("a stalled build must not count as in flight, inflight=%d", q.InFlight())
+	}
+	for _, n := range []int{1, 2} {
+		if e.f.Failed(n) {
+			t.Fatalf("a stalled host must keep #%d admitted", n)
+		}
+	}
+	e.m.neverChecks = false
+	merges := e.m.merges
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatalf("recovered host: %v", err)
+	}
+	if got := e.m.merges - merges; got != 2 {
+		t.Fatalf("the rebuild must merge both members again, got %d merge calls", got)
+	}
+	h.FinishCI()
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Merged(1) || !h.Merged(2) {
+		t.Fatal("both members must land once the host recovers")
+	}
+}
+
+// TestRefusedMergeablePRIsEjectedAfterBoundedRetries: a host that refuses
+// every merge with 405 while reporting the pull request mergeable (branch
+// protection, required approvals) must not keep the queue retrying forever.
+// After refusedMergeableRounds attempts the refusal is read as final again.
+func TestRefusedMergeablePRIsEjectedAfterBoundedRetries(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	e.m.refusesMergeable = true
+	q := queueOver(e)
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	for i := range forgejo.RefusedMergeableRounds {
+		if err := q.Tick(context.Background()); err == nil {
+			t.Fatalf("attempt %d: a refused mergeable PR must surface the error while retried", i+1)
+		}
+		if e.f.Failed(1) {
+			t.Fatalf("attempt %d: ejected before the retries were spent", i+1)
+		}
+	}
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatalf("the final refusal must eject, not error: %v", err)
+	}
+	if !e.f.Failed(1) {
+		t.Fatal("a refusal that outlives the bounded retries must eject the PR")
+	}
+}
+
+// TestRefusedMergeableLandingIsBaseMovedAfterBoundedRetries is the landing
+// side: a fast-forward refused with 405 while the pull request reads mergeable
+// is retried a bounded number of times, then read as a moved base.
+func TestRefusedMergeableLandingIsBaseMovedAfterBoundedRetries(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	ctx := context.Background()
+	base, err := e.fj.BaseTip(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := e.f.PRStates("main")[0]
+	sha, err := e.fj.CreateTempRef(ctx, "buzzsaw/tmp/x", base, []forge.PR{{Number: 1, HeadSHA: pr.Head}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.refusesMergeable = true
+	for i := range forgejo.RefusedMergeableRounds {
+		if err := e.fj.FastForward(ctx, "main", sha); err == nil || errors.Is(err, forge.ErrBaseMoved) {
+			t.Fatalf("attempt %d: want a retryable error, got %v", i+1, err)
+		}
+	}
+	if err := e.fj.FastForward(ctx, "main", sha); !errors.Is(err, forge.ErrBaseMoved) {
+		t.Fatalf("want ErrBaseMoved after the bounded retries, got %v", err)
 	}
 }
 
