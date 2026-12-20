@@ -76,11 +76,12 @@ func New(b Backend, opts ...Option) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	// /readyz fails when every cached panel is stale, for example after the
 	// token is revoked or the rate limit is spent. It reads the panel cache
-	// only, so a probe never spends GitHub rate limit.
+	// only, so a probe never spends GitHub rate limit. The body carries no
+	// upstream error text; /v1/panel reports last_error per panel.
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if pc != nil {
-			if ok, why := pc.ready(); !ok {
-				http.Error(w, "not ready: every cached panel is stale; last error: "+why, http.StatusServiceUnavailable)
+			if !pc.ready() {
+				http.Error(w, "not ready: every computed panel is stale or failing to refresh", http.StatusServiceUnavailable)
 				return
 			}
 		}
