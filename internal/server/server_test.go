@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -544,3 +545,49 @@ func wantBadRequests(t *testing.T, base, path string) {
 		resp.Body.Close()
 	}
 }
+
+func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	logger.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	defer logger.SetOutput(os.Stderr)
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		return panel.Panel{}, os.ErrDeadlineExceeded
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/measure", nil))
+	var body string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		body = rec.Body.String()
+		if strings.Contains(body, `buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, want := range []string{
+		`buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`,
+		`buzzsaw_panel_state{repo="o/r"} 0`,
+		`buzzsaw_http_requests_total{code="400"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q:\n%s", want, body)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, want := range []string{"panel refresh failed repo=o/r", "GET /v1/measure status=400"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log missing %q:\n%s", want, buf.String())
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
