@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
@@ -938,4 +940,35 @@ func requireOneSeriesEach(t *testing.T, body, selector string) {
 			t.Errorf("%s matches %q %d times, want 1:\n%s", series, selector, n, body)
 		}
 	}
+}
+
+// TestMetricsGitHubRateBudget covers the two label-free rate-limit series:
+// absent until a core budget has been observed, then exactly one remaining
+// gauge and one reset gauge, in an exposition that stays valid.
+func TestMetricsGitHubRateBudget(t *testing.T) {
+	old := rateBudget
+	rateBudget = &ghactions.Budget{}
+	defer func() { rateBudget = old }()
+	h := New(Backend{})
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	if body := scrape(); strings.Contains(body, "buzzsaw_github_rate_") {
+		t.Fatalf("rate-limit series emitted before any observation:\n%s", body)
+	}
+	rateBudget.Observe(427, time.Now().Add(time.Hour))
+	body := scrape()
+	if !strings.Contains(body, "# TYPE buzzsaw_github_rate_remaining gauge\nbuzzsaw_github_rate_remaining 427\n") {
+		t.Errorf("remaining gauge missing or wrong:\n%s", body)
+	}
+	reset := regexp.MustCompile(`(?m)^buzzsaw_github_rate_reset_seconds (\d+)$`).FindStringSubmatch(body)
+	if reset == nil {
+		t.Fatalf("reset gauge missing:\n%s", body)
+	}
+	if secs, err := strconv.Atoi(reset[1]); err != nil || secs <= 0 || secs > 3600 {
+		t.Errorf("reset gauge = %s, want in (0, 3600]", reset[1])
+	}
+	assertValidExposition(t, body)
 }

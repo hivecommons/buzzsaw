@@ -71,7 +71,22 @@ func newTestClient(srv *httptest.Server, slept *[]time.Duration) *Client {
 	c.BaseURL = srv.URL
 	c.Sleep = func(_ context.Context, d time.Duration) error { *slept = append(*slept, d); return nil }
 	c.Now = func() time.Time { return time.Unix(1000, 0) }
+	c.budget = &Budget{} // keep the shared process budget out of test state
+	c.Logf = func(string, ...any) {}
 	return c
+}
+
+// responseServer serves the responses in order, repeating the last one; when
+// check is non-nil it runs on every request.
+func responseServer(responses []func(w http.ResponseWriter), check func(*http.Request)) *httptest.Server {
+	i := 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if check != nil {
+			check(r)
+		}
+		responses[min(i, len(responses)-1)](w)
+		i++
+	}))
 }
 
 func TestClientRetries(t *testing.T) {
@@ -103,14 +118,11 @@ func TestClientRetries(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			i := 0
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := responseServer(tc.responses, func(r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer tok" {
 					t.Error("missing auth header")
 				}
-				tc.responses[min(i, len(tc.responses)-1)](w)
-				i++
-			}))
+			})
 			defer srv.Close()
 			var slept []time.Duration
 			var out struct{ OK bool }
@@ -280,6 +292,118 @@ func TestClientRateLimitBuckets(t *testing.T) {
 		if len(slept) != tc.sleeps || (tc.sleeps == 1 && slept[0] != 30*time.Second+rateLimitSlack) {
 			t.Errorf("resource %q: slept=%v, want %d sleeps (search has its own budget)", tc.resource, slept, tc.sleeps)
 		}
+	}
+}
+
+// TestClientSharesRateBudget covers the production wiring: clients built by
+// NewClient share one process-wide budget, the accessor reads it, and search
+// responses do not overwrite the core view.
+func TestClientSharesRateBudget(t *testing.T) {
+	old := DefaultBudget
+	DefaultBudget = &Budget{}
+	defer func() { DefaultBudget = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search" {
+			w.Header().Set("X-RateLimit-Resource", "search")
+			w.Header().Set("X-RateLimit-Remaining", "1")
+			w.Header().Set("X-RateLimit-Reset", "3000")
+		} else {
+			w.Header().Set("X-RateLimit-Remaining", "42")
+			w.Header().Set("X-RateLimit-Reset", "2000")
+		}
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	mk := func() *Client {
+		c := NewClient("tok")
+		c.BaseURL = srv.URL
+		c.RateFloor = 0 // never throttle: the budget state is the subject here
+		c.Sleep = func(context.Context, time.Duration) error { return nil }
+		c.Logf = func(string, ...any) {}
+		return c
+	}
+	var out struct{ OK bool }
+	if err := mk().Get(context.Background(), "x", &out); err != nil {
+		t.Fatal(err)
+	}
+	// A client built after the observation sees the budget without a request
+	// of its own, and so does the process-wide holder serve reads.
+	c := mk()
+	if rem, reset, known := c.RateLimit(); !known || rem != 42 || !reset.Equal(time.Unix(2000, 0)) {
+		t.Fatalf("client budget = %d %v %v, want 42 at unix 2000, known", rem, reset, known)
+	}
+	if rem, _, known := DefaultBudget.Get(); !known || rem != 42 {
+		t.Fatalf("shared budget = %d %v, want 42, known", rem, known)
+	}
+	// Search has its own small budget and must not overwrite the core view.
+	if err := c.Get(context.Background(), "search", &out); err != nil {
+		t.Fatal(err)
+	}
+	if rem, _, known := DefaultBudget.Get(); !known || rem != 42 {
+		t.Fatalf("search response overwrote core budget: %d %v", rem, known)
+	}
+}
+
+// TestClientLogsLongRateLimitWaits covers the one log line a wait above
+// waitLogThreshold produces on the throttle and the 429 path, and the silence
+// below it.
+func TestClientLogsLongRateLimitWaits(t *testing.T) {
+	tests := []struct {
+		name      string
+		responses []func(w http.ResponseWriter)
+		floor     int
+		gets      int
+		wantLog   string // empty means no line is wanted
+	}{
+		{"429 with distant reset logs wait and reset time", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "1040")
+				w.WriteHeader(429)
+			},
+			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
+		}, 0, 1, "github rate limited: waiting 41s, rate limit resets at 1970-01-01T00:17:20Z"},
+		{"long retry-after without a reset logs the wait only", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) { w.Header().Set("Retry-After", "60"); w.WriteHeader(429) },
+			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
+		}, 0, 1, "github rate limited: waiting 1m1s"},
+		{"short retry-after stays silent", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) { w.Header().Set("Retry-After", "5"); w.WriteHeader(429) },
+			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
+		}, 0, 1, ""},
+		{"throttle on a low budget logs the wait", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) {
+				w.Header().Set("X-RateLimit-Remaining", "5")
+				w.Header().Set("X-RateLimit-Reset", "1045")
+				fmt.Fprint(w, `{"ok":true}`)
+			},
+		}, 10, 2, "github rate limit low: waiting 46s, rate limit resets at 1970-01-01T00:17:25Z"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := responseServer(tc.responses, nil)
+			defer srv.Close()
+			var slept []time.Duration
+			c := newTestClient(srv, &slept)
+			c.RateFloor = tc.floor
+			var logs []string
+			c.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+			var out struct{ OK bool }
+			for g := 0; g < tc.gets; g++ {
+				if err := c.Get(context.Background(), "x", &out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.wantLog == "" {
+				if len(logs) != 0 {
+					t.Fatalf("logged %v, want silence", logs)
+				}
+				return
+			}
+			if len(logs) != 1 || logs[0] != tc.wantLog {
+				t.Fatalf("logs = %v, want [%s]", logs, tc.wantLog)
+			}
+		})
 	}
 }
 
