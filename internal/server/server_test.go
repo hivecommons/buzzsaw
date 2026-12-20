@@ -566,17 +566,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	h := New(b, WithPanelCache(ctx, time.Hour))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/measure", nil))
-	var body string
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-		body = rec.Body.String()
-		if strings.Contains(body, `buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	body := waitForMetrics(h, `buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`)
 	for _, want := range []string{
 		`buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`,
 		`buzzsaw_panel_state{repo="o/r"} 2`,
@@ -627,26 +617,12 @@ func TestPanelCacheCapsEntriesAndJunkReposAddNoSeries(t *testing.T) {
 		get(fmt.Sprintf("/v1/panel?repo=j/r%d", i))
 	}
 	get("/v1/panel?repo=o/real")
-	var body string
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-		body = rec.Body.String()
-		if strings.Contains(body, `buzzsaw_panel_last_success_seconds{repo="o/real"}`) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	body := waitForMetrics(h, `buzzsaw_panel_last_success_seconds{repo="o/real"}`)
 	if !strings.Contains(body, `buzzsaw_panel_last_success_seconds{repo="o/real"}`) {
 		t.Fatalf("real repo never computed:\n%s", body)
 	}
 	// The junk repos never computed, so they add no series to any family.
-	for _, series := range []string{"buzzsaw_panel_refresh_errors_total", "buzzsaw_panel_state", "buzzsaw_panel_last_success_seconds"} {
-		if n := strings.Count(body, series+`{repo=`); n != 1 {
-			t.Errorf("%s carries %d repo series, want 1 (o/real only):\n%s", series, n, body)
-		}
-	}
+	requireOneSeriesEach(t, body, `{repo=`)
 	// The cache stays at the cap, visible in the entry-count gauge.
 	if !strings.Contains(body, "buzzsaw_panel_cache_entries 4\n") {
 		t.Errorf("metrics missing capped entry count:\n%s", body)
@@ -695,11 +671,7 @@ func TestMetricsAggregatesEntriesPerRepoAndReadyzTracksStaleness(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	for _, series := range []string{"buzzsaw_panel_state", "buzzsaw_panel_refresh_errors_total", "buzzsaw_panel_last_success_seconds"} {
-		if n := strings.Count(body, series+`{repo="o/r"}`); n != 1 {
-			t.Errorf("%s emitted %d times for one repo, want 1:\n%s", series, n, body)
-		}
-	}
+	requireOneSeriesEach(t, body, `{repo="o/r"}`)
 	if rec := get("/readyz"); rec.Code != 200 {
 		t.Fatalf("readyz with fresh panels = %d, want 200", rec.Code)
 	}
@@ -835,5 +807,33 @@ func TestMemoFollowerSurvivesLeaderCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("follower never completed")
+	}
+}
+
+// waitForMetrics polls /metrics until it contains want or five seconds pass,
+// and returns the last body read.
+func waitForMetrics(h http.Handler, want string) string {
+	var body string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		body = rec.Body.String()
+		if strings.Contains(body, want) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return body
+}
+
+// requireOneSeriesEach fails unless each panel-health family carries exactly
+// one series whose text begins with the family name followed by selector.
+func requireOneSeriesEach(t *testing.T, body, selector string) {
+	t.Helper()
+	for _, series := range []string{"buzzsaw_panel_state", "buzzsaw_panel_refresh_errors_total", "buzzsaw_panel_last_success_seconds"} {
+		if n := strings.Count(body, series+selector); n != 1 {
+			t.Errorf("%s matches %q %d times, want 1:\n%s", series, selector, n, body)
+		}
 	}
 }

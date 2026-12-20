@@ -43,10 +43,11 @@ func PanelRefreshInterval() time.Duration {
 // can keep resident; the default is an estimate with headroom for a dashboard
 // polling several repos with several windows each.
 func PanelCacheMax() int {
+	max := defaultPanelCacheMax
 	if n, err := strconv.Atoi(os.Getenv(PanelCacheMaxEnv)); err == nil && n > 0 {
-		return n
+		max = n
 	}
-	return defaultPanelCacheMax
+	return max
 }
 
 // Option customises New.
