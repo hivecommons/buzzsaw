@@ -70,8 +70,8 @@ func New(b Backend, opts ...Option) http.Handler {
 	for _, o := range opts {
 		o(&pc)
 	}
-	uc := &memo[UnstickQuery, unstick.Report]{ttl: unstick.TTL()}
-	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL()}
+	uc := &memo[UnstickQuery, unstick.Report]{ttl: unstick.TTL(), max: MemoCacheMax()}
+	lc := &memo[UnstickQuery, loop.Report]{ttl: unstick.TTL(), max: MemoCacheMax()}
 	mux := http.NewServeMux()
 	st := &reqStats{}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
