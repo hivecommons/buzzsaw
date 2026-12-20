@@ -591,3 +591,65 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestMetricsAggregatesEntriesPerRepoAndReadyzTracksStaleness(t *testing.T) {
+	var fail atomic.Bool
+	b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+		if fail.Load() {
+			return panel.Panel{}, os.ErrDeadlineExceeded
+		}
+		return panel.Panel{Repo: s.Repo}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec
+	}
+	if rec := get("/readyz"); rec.Code != 200 {
+		t.Fatalf("readyz with no panels = %d, want 200", rec.Code)
+	}
+	// Two cache entries (different queries) for the same repo.
+	get("/v1/panel?repo=o/r")
+	get("/v1/panel?repo=o/r&branch=x")
+	var body string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		body = get("/metrics").Body.String()
+		if strings.Count(body, `buzzsaw_panel_state{repo="o/r"} 1`) == 1 && strings.Contains(body, "buzzsaw_panel_last_success_seconds{repo=\"o/r\"}") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, series := range []string{"buzzsaw_panel_state", "buzzsaw_panel_refresh_errors_total", "buzzsaw_panel_last_success_seconds"} {
+		if n := strings.Count(body, series+`{repo="o/r"}`); n != 1 {
+			t.Errorf("%s emitted %d times for one repo, want 1:\n%s", series, n, body)
+		}
+	}
+	if rec := get("/readyz"); rec.Code != 200 {
+		t.Fatalf("readyz with fresh panels = %d, want 200", rec.Code)
+	}
+
+	// A failing refresh on every entry makes the server unready.
+	fail.Store(true)
+	h2 := New(b, WithPanelCache(ctx, time.Hour))
+	h2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=a/b", nil))
+	deadline = time.Now().Add(5 * time.Second)
+	code := 200
+	for time.Now().Before(deadline) && code == 200 {
+		rec := httptest.NewRecorder()
+		h2.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		code = rec.Code
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz with all panels failing = %d, want 503", code)
+	}
+	rec := httptest.NewRecorder()
+	h2.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != 200 {
+		t.Fatalf("healthz must stay 200 (liveness), got %d", rec.Code)
+	}
+}

@@ -198,7 +198,7 @@ func (c *panelCache) publish(e *panelEntry, p panel.Panel, phase string, err err
 	if err != nil {
 		e.lastErr = err.Error()
 		e.refreshErrs++
-		logger.Printf("panel refresh failed repo=%s phase=%s: %v", e.src.Repo, phase, err)
+		logger.Printf("panel refresh failed repo=%s phase=%s: %q", e.src.Repo, phase, err.Error())
 	} else {
 		e.p, e.phase, e.computedAt, e.lastErr = &p, phase, time.Now(), ""
 	}
