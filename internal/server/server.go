@@ -92,6 +92,13 @@ func New(b Backend, opts ...Option) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(spec)
 	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if pc != nil && !pc.ready() {
+			http.Error(w, "panels stale or failing", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "ok")
+	})
 	mux.HandleFunc("GET /v1/measure", func(w http.ResponseWriter, r *http.Request) {
 		src, err := sourceFrom(r.URL.Query())
 		if err != nil {

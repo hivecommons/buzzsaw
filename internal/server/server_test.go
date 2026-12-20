@@ -325,3 +325,31 @@ func wantBadRequests(t *testing.T, base, path string) {
 		resp.Body.Close()
 	}
 }
+
+func TestReadyzReflectsPanelFailures(t *testing.T) {
+	ready := func(h http.Handler) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		return rec.Code
+	}
+	if got := ready(New(Backend{})); got != 200 {
+		t.Errorf("no cache: status %d, want 200", got)
+	}
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		return panel.Panel{}, os.ErrDeadlineExceeded
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	if got := ready(h); got != 200 {
+		t.Errorf("empty cache: status %d, want 200", got)
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	deadline := time.Now().Add(5 * time.Second)
+	for ready(h) != 503 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ready(h); got != 503 {
+		t.Errorf("failing panel: status %d, want 503", got)
+	}
+}

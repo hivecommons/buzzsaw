@@ -169,3 +169,20 @@ func (c *panelCache) tick(b Backend) {
 		}
 	}
 }
+
+// ready reports whether the server can serve useful panels: true when no
+// panel is cached yet, or when at least one is neither stale nor failing.
+// It reads cache state only and never calls the backend.
+func (c *panelCache) ready() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) == 0 {
+		return true
+	}
+	for _, e := range c.entries {
+		if e.lastErr == "" && c.snapshot(e).State != stateStale {
+			return true
+		}
+	}
+	return false
+}
