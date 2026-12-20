@@ -719,3 +719,55 @@ func TestMemoDoesNotBlockOtherQueries(t *testing.T) {
 		t.Errorf("slow compute ran %d times, want 1 (shared)", n)
 	}
 }
+
+func TestMemoPanicReleasesFlight(t *testing.T) {
+	c := &memo[string, int]{ttl: time.Hour}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = c.get(context.Background(), "q", func(context.Context, string) (int, error) { panic("boom") })
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	v, err := c.get(ctx, "q", func(context.Context, string) (int, error) { return 7, nil })
+	if err != nil || v != 7 {
+		t.Fatalf("get after panic = %d, %v; want 7, nil", v, err)
+	}
+	if len(c.inflight) != 0 {
+		t.Errorf("inflight entries leaked: %d", len(c.inflight))
+	}
+}
+
+func TestMemoFollowerSurvivesLeaderCancel(t *testing.T) {
+	c := &memo[string, int]{ttl: time.Hour}
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		_, _ = c.get(leaderCtx, "q", func(ctx context.Context, _ string) (int, error) {
+			close(started)
+			<-ctx.Done()
+			return 0, ctx.Err()
+		})
+	}()
+	<-started
+	res := make(chan error, 1)
+	go func() {
+		v, err := c.get(context.Background(), "q", func(context.Context, string) (int, error) { return 9, nil })
+		if err == nil && v != 9 {
+			err = context.DeadlineExceeded
+		}
+		res <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancelLeader()
+	<-leaderDone
+	select {
+	case err := <-res:
+		if err != nil {
+			t.Fatalf("follower inherited leader failure: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("follower never completed")
+	}
+}

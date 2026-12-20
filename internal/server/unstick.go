@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -70,43 +71,64 @@ type memo[Q comparable, R any] struct {
 }
 
 func (c *memo[Q, R]) get(ctx context.Context, q Q, compute func(context.Context, Q) (R, error)) (R, error) {
-	c.mu.Lock()
-	if e, ok := c.entries[q]; ok && time.Since(e.at) < c.ttl {
-		c.mu.Unlock()
-		return e.rep, nil
-	}
-	f, running := c.inflight[q]
-	if !running {
-		if c.inflight == nil {
-			c.inflight = map[Q]*flight[R]{}
+	for {
+		c.mu.Lock()
+		if e, ok := c.entries[q]; ok && time.Since(e.at) < c.ttl {
+			c.mu.Unlock()
+			return e.rep, nil
 		}
-		f = &flight[R]{done: make(chan struct{}), start: time.Now()}
-		c.inflight[q] = f
-	}
-	c.mu.Unlock()
-	if running {
+		f, running := c.inflight[q]
+		if !running {
+			if c.inflight == nil {
+				c.inflight = map[Q]*flight[R]{}
+			}
+			f = &flight[R]{done: make(chan struct{}), start: time.Now()}
+			c.inflight[q] = f
+			c.mu.Unlock()
+			return c.lead(ctx, q, f, compute)
+		}
+		c.mu.Unlock()
 		select {
 		case <-f.done:
+			// The leader's own context ending is not this caller's failure:
+			// retry (becoming leader, or joining a new flight) under our ctx.
+			if f.err != nil && ctx.Err() == nil &&
+				(errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) {
+				continue
+			}
 			return f.rep, f.err
 		case <-ctx.Done():
 			var zero R
 			return zero, ctx.Err()
 		}
 	}
-	f.rep, f.err = compute(ctx, q)
-	c.mu.Lock()
-	delete(c.inflight, q)
-	if f.err == nil {
-		if c.entries == nil {
-			c.entries = map[Q]memoEntry[R]{}
+}
+
+// lead runs the computation for flight f. Publishing the result, removing the
+// in-flight entry and releasing followers happen in a defer so they run on
+// every exit, including a panic or runtime.Goexit in compute.
+func (c *memo[Q, R]) lead(ctx context.Context, q Q, f *flight[R], compute func(context.Context, Q) (R, error)) (R, error) {
+	finished := false
+	defer func() {
+		if !finished {
+			f.err = errors.New("computation aborted")
 		}
-		c.entries[q] = memoEntry[R]{rep: f.rep, at: time.Now()}
-	}
-	c.mu.Unlock()
-	if d := time.Since(f.start); d > slowCompute {
-		logger.Printf("slow compute for %v took %s", q, d.Round(time.Second))
-	}
-	close(f.done)
+		c.mu.Lock()
+		delete(c.inflight, q)
+		if f.err == nil {
+			if c.entries == nil {
+				c.entries = map[Q]memoEntry[R]{}
+			}
+			c.entries[q] = memoEntry[R]{rep: f.rep, at: time.Now()}
+		}
+		c.mu.Unlock()
+		if d := time.Since(f.start); d > slowCompute {
+			logger.Printf("slow compute for %v took %s", q, d.Round(time.Second))
+		}
+		close(f.done)
+	}()
+	f.rep, f.err = compute(ctx, q)
+	finished = true
 	return f.rep, f.err
 }
 
