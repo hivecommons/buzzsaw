@@ -114,4 +114,3 @@ func (p *Panel) HistoryValues() map[string]float64 {
 
 // WithHistory attaches the sparkline history.
 func (p *Panel) WithHistory(v history.View) { p.History = &v }
-
