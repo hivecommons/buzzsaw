@@ -62,6 +62,7 @@ func TestEndpoints(t *testing.T) {
 		}},
 		{"measure needs repo", "/v1/measure", 400, nil},
 		{"measure bad max_pages", "/v1/measure?repo=a/b&max_pages=x", 400, nil},
+		{"measure max_pages over cap", "/v1/measure?repo=a/b&max_pages=101", 400, nil},
 		{"diagnose ok", "/v1/diagnose?repo=acme/widgets", 200, func(t *testing.T, b []byte) {
 			var d diagnose.Diagnosis
 			if err := json.Unmarshal(b, &d); err != nil || len(d.Recommendations) == 0 {
