@@ -20,6 +20,14 @@ func newTestGitHub(t *testing.T, h http.HandlerFunc) *GitHub {
 	return g
 }
 
+func newRateLimitedGitHub(t *testing.T, remaining string, status int) *GitHub {
+	t.Helper()
+	return newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", remaining)
+		w.WriteHeader(status)
+	})
+}
+
 func TestNewGitHubDefaults(t *testing.T) {
 	g := NewGitHub("tok", "lbl")
 	if g.BaseURL != githubAPI || g.Token != "tok" || g.Label != "lbl" || g.HTTP == nil || g.HTTP.Timeout != githubTimeout {
@@ -45,8 +53,10 @@ func TestGitHubFindOpen(t *testing.T) {
 			if q.Get("state") != "open" || q.Get("labels") != "capacity" || q.Get("page") != "1" {
 				t.Errorf("unexpected query %v", q)
 			}
-			if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("User-Agent") != "buzzsaw" {
-				t.Errorf("missing headers: %v", r.Header)
+			for k, want := range map[string]string{"Authorization": "Bearer tok", "User-Agent": "buzzsaw"} {
+				if got := r.Header.Get(k); got != want {
+					t.Errorf("header %s = %q, want %q", k, got, want)
+				}
 			}
 			_ = json.NewEncoder(w).Encode([]any{page(1, "MARK", true), page(2, "other", false), page(3, "has MARK inside", false)})
 		})
@@ -129,11 +139,10 @@ func TestGitHubCreate(t *testing.T) {
 	if got["title"] != "t" || got["body"] != "b" {
 		t.Fatalf("payload=%v", got)
 	}
-	if l, _ := got["labels"].([]any); len(l) != 1 || l[0] != "capacity" {
-		t.Fatalf("labels=%v", got["labels"])
-	}
-	if a, _ := got["assignees"].([]any); len(a) != 1 || a[0] != "a" {
-		t.Fatalf("assignees=%v", got["assignees"])
+	for key, want := range map[string]string{"labels": "capacity", "assignees": "a"} {
+		if l, _ := got[key].([]any); len(l) != 1 || l[0] != want {
+			t.Fatalf("%s=%v", key, got[key])
+		}
 	}
 }
 
@@ -174,20 +183,14 @@ func TestGitHubDoErrors(t *testing.T) {
 		}
 	})
 	t.Run("low rate limit on failure asks to retry later", func(t *testing.T) {
-		g := newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-RateLimit-Remaining", "3")
-			w.WriteHeader(http.StatusForbidden)
-		})
+		g := newRateLimitedGitHub(t, "3", http.StatusForbidden)
 		err := g.Close(ctx, "o/r", 1)
 		if err == nil || !strings.Contains(err.Error(), "rate limit") {
 			t.Fatalf("err=%v", err)
 		}
 	})
 	t.Run("low rate limit on success is not an error", func(t *testing.T) {
-		g := newTestGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-RateLimit-Remaining", "0")
-			w.WriteHeader(http.StatusOK)
-		})
+		g := newRateLimitedGitHub(t, "0", http.StatusOK)
 		if err := g.Close(ctx, "o/r", 1); err != nil {
 			t.Fatal(err)
 		}
