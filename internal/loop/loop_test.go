@@ -385,8 +385,11 @@ func TestReviewGateStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep.ReviewGate != tc.wantStatus || rep.ReviewGateError != tc.wantErr {
-				t.Fatalf("review gate %q (%q), want %q (%q)", rep.ReviewGate, rep.ReviewGateError, tc.wantStatus, tc.wantErr)
+			if rep.ReviewGate != tc.wantStatus {
+				t.Errorf("review gate status %q, want %q", rep.ReviewGate, tc.wantStatus)
+			}
+			if rep.ReviewGateError != tc.wantErr {
+				t.Errorf("review gate error %q, want %q", rep.ReviewGateError, tc.wantErr)
 			}
 		})
 	}
