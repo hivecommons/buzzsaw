@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -25,10 +23,7 @@ const defaultMemoCacheMax = 256
 // are unauthenticated, so the cap bounds how many distinct queries one caller
 // can keep resident; each held report is a full PR-backlog classification.
 func MemoCacheMax() int {
-	if n, err := strconv.Atoi(os.Getenv(MemoCacheMaxEnv)); err == nil && n > 0 {
-		return n
-	}
-	return defaultMemoCacheMax
+	return unstick.EnvInt(MemoCacheMaxEnv, defaultMemoCacheMax)
 }
 
 // UnstickQuery selects what GET /v1/unstick examines. The API is read-only:
