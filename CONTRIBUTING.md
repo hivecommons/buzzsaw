@@ -17,6 +17,18 @@ Thanks for helping cut CI minutes.
 - Estimates must be labeled `estimate` and measurements `measured` in all output.
 - Do not use em or en dashes in code, docs or commit messages.
 
+## Changelog fragments
+
+Every user-visible change ships a changelog fragment: one Markdown file per
+change under `changelog.d/` at the repository root, named
+`<category>-<slug>.md`. The categories in use are `added`, `changed` and
+`fixed`; pick the one that matches the change, and keep the slug short and
+descriptive (`fixed-memo-cache-cap.md`).
+
+The fragment body is prose, wrapped to the same width as the rest of the
+documentation: say what changed and why an operator cares, following the
+style of the existing fragments. Docs-only changes need no fragment.
+
 ## Duplication check
 
 `make lint` runs the pinned `dupl` tool on Go files, including tests, with a
