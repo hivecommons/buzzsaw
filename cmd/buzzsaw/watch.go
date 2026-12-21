@@ -178,18 +178,22 @@ type watchEvents struct {
 
 // openWatchEvents opens the event log at path. An empty path records nothing;
 // '-' writes to stdout, matching the queue's -events flag. The log rotates at
-// the queue's default size cap, so the history is bounded the same way.
-func openWatchEvents(path, variant string, stdout io.Writer) (*watchEvents, func(), error) {
+// the queue's default size cap, so the history is bounded the same way, and
+// rotation failures are logged to stderr and counted the same way too. The
+// returned function reads that count for the metrics exposition; it is nil
+// when the log cannot rotate.
+func openWatchEvents(path, variant string, stdout, stderr io.Writer) (*watchEvents, func(), func() uint64, error) {
 	var w io.Writer = io.Discard
 	closeFn := func() {}
+	var rotateFailures func() uint64
 	if path != "" {
 		var err error
-		w, closeFn, err = openEvents(path, stdout, defaultEventsRotateBytes, defaultEventsRotateKeep)
+		w, closeFn, rotateFailures, err = openEvents(path, stdout, defaultEventsRotateBytes, defaultEventsRotateKeep, rotateErrLog(stderr))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
-	return &watchEvents{enc: json.NewEncoder(w), variant: variant, now: now}, closeFn, nil
+	return &watchEvents{enc: json.NewEncoder(w), variant: variant, now: now}, closeFn, rotateFailures, nil
 }
 
 // round logs the round summary event and one event per apply result, with the

@@ -179,7 +179,7 @@ func TestWatchEventsRound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "events.jsonl")
-			e, closeFn, err := openWatchEvents(path, "loop", io.Discard)
+			e, closeFn, _, err := openWatchEvents(path, "loop", io.Discard, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
