@@ -72,10 +72,10 @@ func (q *Queue) Snapshot() Snapshot {
 	}
 	s.ReviewOrder = append([]int(nil), q.rv.order...)
 	s.ReviewNext = append([]int(nil), q.rv.next...)
-	if r, ok := q.f.(forge.RetryReporter); ok {
+	if r, ok := forge.Find[forge.RetryReporter](q.f); ok {
 		s.ForgeRetries, s.HasRetries = r.RetryStats(), true
 	}
-	if r, ok := q.f.(forge.RateReporter); ok {
+	if r, ok := forge.Find[forge.RateReporter](q.f); ok {
 		s.ForgeRate, s.HasRate = r.RateBudget()
 	}
 	return s
@@ -100,6 +100,7 @@ var families = []family{
 	{"invalidations_total", "counter", "Batches discarded because inputs changed.", func(s Snapshot) float64 { return float64(s.Stats.Invalidations) }},
 	{"base_moved_total", "counter", "Times the base moved under a batch.", func(s Snapshot) float64 { return float64(s.Stats.BaseMovedCount) }},
 	{"orphans_removed_total", "counter", "Temporary branches from an earlier run deleted at start.", func(s Snapshot) float64 { return float64(s.Stats.OrphansRemoved) }},
+	{"land_comment_errors_total", "counter", "Landed PRs whose merged comment could not be posted.", func(s Snapshot) float64 { return float64(s.Stats.LandCommentErrors) }},
 	{"in_flight", "gauge", "Batches building now.", func(s Snapshot) float64 { return float64(s.InFlight) }},
 	{"queued", "gauge", "Admitted PRs not held.", func(s Snapshot) float64 { return float64(s.Queued) }},
 	{"held", "gauge", "Admitted PRs on hold.", func(s Snapshot) float64 { return float64(s.Held) }},

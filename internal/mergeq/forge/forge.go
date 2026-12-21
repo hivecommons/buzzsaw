@@ -133,6 +133,28 @@ type RateReporter interface {
 	RateBudget() (RateBudget, bool)
 }
 
+// Unwrapper is implemented by a forge decorator so optional interfaces of the
+// forge it wraps stay reachable.
+type Unwrapper interface {
+	Unwrap() Forge
+}
+
+// Find returns the first forge in f's decorator chain that implements T.
+func Find[T any](f Forge) (T, bool) {
+	for f != nil {
+		if t, ok := f.(T); ok {
+			return t, true
+		}
+		u, ok := f.(Unwrapper)
+		if !ok {
+			break
+		}
+		f = u.Unwrap()
+	}
+	var zero T
+	return zero, false
+}
+
 // Logf writes one adapter diagnostic through log when it is set, so adapters
 // share the nil check instead of each carrying a copy of it.
 func Logf(log func(format string, args ...any), format string, args ...any) {

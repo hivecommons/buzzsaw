@@ -98,6 +98,8 @@ type Stats struct {
 	ReviewWaitTotal  time.Duration // sum of those waits
 	ReviewGateErrors int           // ticks where the review gate could not be read
 	TickErrors       int           // ticks that returned an error (forge, auth or network failure)
+
+	LandCommentErrors int // landed PRs whose merged comment failed; the landing stands
 }
 
 // reviewWait tracks how long one head has waited for its reviews.
@@ -354,7 +356,10 @@ func (q *Queue) land(ctx context.Context, b *batch, byNum map[int]forge.PR) erro
 		return err
 	}
 	for _, m := range b.members {
-		_ = q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha)))
+		// The merge already happened, so a lost comment is counted, not returned.
+		if err := q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha))); err != nil {
+			q.stats.LandCommentErrors++
+		}
 		delete(byNum, m.Number)
 	}
 	q.stats.Landed += len(b.members)

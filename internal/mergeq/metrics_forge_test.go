@@ -1,6 +1,10 @@
 package mergeq_test
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 )
 
 // exposition renders one lane's snapshot the way a scrape would, so metric
@@ -84,5 +89,48 @@ func TestAdapterRateBudgetOmittedUntilKnown(t *testing.T) {
 				t.Fatalf("rate series must stay omitted:\n%s", out)
 			}
 		})
+	}
+}
+
+// Every production wiring wraps the adapter in a recorder, so the optional
+// reporters must stay reachable through it.
+func TestAdapterSeriesSurviveRecorderWrapping(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	inner := fake.New(base, c.now, ciDelay)
+	rated := ratedForge{Forge: inner, known: true, budget: forge.RateBudget{Remaining: 17}}
+	retrying := retryingForge{rated, forge.RetryStats{NotFoundRetries: 5}}
+	out := exposition(obs.NewRecorder(retrying, io.Discard, "v"), c)
+	for _, want := range []string{"buzzsaw_queue_forge_rate_remaining 17\n", "buzzsaw_queue_forge_not_found_retries_total 5\n"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q behind a recorder in\n%s", want, out)
+		}
+	}
+}
+
+type commentFailForge struct{ *fake.Forge }
+
+func (commentFailForge) Comment(context.Context, int, string) error { return errors.New("forbidden") }
+
+// A lost landing comment must not undo the merge, but it must be counted and
+// logged so the silent close is visible.
+func TestLandCommentFailureIsCountedAndRecorded(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	inner := fake.New(base, c.now, ciDelay)
+	var log bytes.Buffer
+	rec := obs.NewRecorder(commentFailForge{inner}, &log, "v")
+	q := mergeq.New(rec, mergeq.Config{Base: base, BatchSize: 1, Depth: 1, MaxWait: time.Minute, Now: c.now})
+	addQueued(inner, 1, map[string]string{"a": "x"}, 0)
+	run(t, q, c, 20*time.Minute)
+	if !inner.Merged(1, base) {
+		t.Fatal("landing must stand despite the failed comment")
+	}
+	if got := q.Snapshot().Stats.LandCommentErrors; got != 1 {
+		t.Fatalf("LandCommentErrors = %d, want 1", got)
+	}
+	if !strings.Contains(exposition(rec, c), "buzzsaw_queue_land_comment_errors_total") {
+		t.Fatal("counter family missing from exposition")
+	}
+	if !strings.Contains(log.String(), `"ev":"comment"`) || !strings.Contains(log.String(), "forbidden") {
+		t.Fatalf("comment failure not in event log:\n%s", log.String())
 	}
 }

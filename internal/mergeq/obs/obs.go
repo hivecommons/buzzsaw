@@ -24,6 +24,7 @@ const (
 	EvEject    = "eject"    // a PR was removed from the queue
 	EvCancel   = "cancel"   // a build was deleted before it reported
 	EvMoved    = "moved"    // fast-forward refused, base moved
+	EvComment  = "comment"  // a comment on a PR, with its outcome
 	EvStats    = "stats"    // periodic counters
 )
 
@@ -143,6 +144,24 @@ func (r *Recorder) FastForward(ctx context.Context, base, sha string) error {
 			r.emit(Event{Ev: EvLand, PRs: b.prs, SHA: sha})
 		}
 	}
+	return err
+}
+
+// Unwrap returns the decorated forge, so a caller can reach the optional
+// interfaces (rate and retry reporting) the decoration does not redeclare.
+func (r *Recorder) Unwrap() forge.Forge { return r.Forge }
+
+// Comment records whether the comment reached the PR; a lost comment is the
+// only trace a merged PR would otherwise lack.
+func (r *Recorder) Comment(ctx context.Context, number int, body string) error {
+	err := r.Forge.Comment(ctx, number, body)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := Event{Ev: EvComment, PR: number, OK: err == nil}
+	if err != nil {
+		e.Detail = err.Error()
+	}
+	r.emit(e)
 	return err
 }
 
