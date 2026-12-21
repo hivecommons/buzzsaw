@@ -347,12 +347,23 @@ All runs: 3% bad PRs, B6 D5, `-isolate-failures -bisect-fanout 3 -max-bisect-bui
 - 250k: failure handling, fixed by isolation (27 to 39 landed per hour before, 61 to 73 after on one lane).
 - With a short real build the batches stay small (average 2.2 against 3.3 to 4 at 12 minutes), so builds per merge rose to 1.1.
 
+## Integration lane: a hive watching the forge
+
+The integration lane is the observability layer on top of the queue: a hive spoke (hivecommons/hive) runs beside the forge, enumerates its issues and pull requests, receives its webhooks, and writes stage labels (`stage/NNN-slug`, issues 010 through 045, PRs 050 through 100) that its Activity Monitor renders as chevrons, so a person can watch items move from creation through CI, review, and merge. Status: the mechanics are proven end to end on a testbed forge (Forgejo 11.0.16, SQLite, colocated with the spoke on one cluster, two host-mode Actions runner pods); the lane has not been exercised while the queue runs at a tier peak rate.
+
+Measured on that testbed:
+
+- Webhook delivery (Gitea payload format, HMAC-SHA256 via `X-Gitea-Signature`) wakes the spoke about 11 seconds after the event (measured, small sample).
+- Stage labels land within one evaluation cycle of the facts they project (CI status, review verdicts, merge eligibility), roughly a minute at the testbed's cadence (measured).
+
+Code the lane needed in the hive (merged in hivecommons/hive): forge sweeps must mutate claims with the repository's owner and name (#25412), merges must report to the merged ledger (#25604), enumeration must carry claim facts and closing keyword PR linkage (#25736), and a PR stage reconciliation pass must exist for forge-only hives (#25819), because the GitHub PR stage machinery does not run without a GitHub client. One operational gate: at ACMM L5 and above the hive's write-back gate suppresses unsolicited stage label writes until the repository is opted in (per-repo full mode with unsolicited backfill).
+
 ## Not proven
 
 - Any run on GitHub Actions or Tekton.
 - Any real 12 minute build; the real runs used a 2 minute job (clone plus sleep). The 250k peak has one seed at 24 hours; the 1M and 5M real runs are short and single-seed.
 - The sharded forge at 1,712 per hour, so the 5M tier.
-- The integration lane at any tier.
+- The integration lane under load: a hive watched the testbed forge end to end at working rates (creation through merge, tens of items), but not while the queue ran at a tier peak rate.
 - Runner counts, node counts, forge sizes below the tested ones, and cost are estimates.
 - Recovery from a lost forge (snapshots, backups, replica failover).
 - Issues 70 and 14 stay open: they need real builds at 1,712 per hour.
