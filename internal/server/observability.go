@@ -9,10 +9,16 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/ghactions"
 )
 
 // logger is the operational log for the server; tests may redirect it.
 var logger = log.New(os.Stderr, "buzzsaw: ", log.LstdFlags)
+
+// rateBudget is the process-wide GitHub core rate-limit budget /metrics
+// exposes; tests may redirect it.
+var rateBudget = ghactions.DefaultBudget
 
 // unmatchedRoute labels requests that matched no registered pattern (the mux
 // itself answers 404, 405 or a redirect). The raw path is never a label
@@ -82,6 +88,24 @@ func (s *reqStats) write(w io.Writer) {
 		fmt.Fprintf(w, "buzzsaw_http_request_duration_seconds_count{route=%q} %d\n", route, rs.count)
 		fmt.Fprintf(w, "buzzsaw_http_request_duration_seconds_sum{route=%q} %g\n", route, rs.sum)
 	}
+}
+
+// writeRateBudget emits the GitHub core rate-limit budget last observed by
+// any client in this process. The budget belongs to the shared token, so the
+// two series are label-free and process-wide; they are omitted until a
+// response has carried core rate-limit headers, so an absent series means
+// "never observed", not "budget spent".
+func writeRateBudget(w io.Writer) {
+	rem, reset, known := rateBudget.Get()
+	if !known {
+		return
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_github_rate_remaining Remaining requests in the GitHub core rate-limit budget (measured from response headers).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_github_rate_remaining gauge")
+	fmt.Fprintf(w, "buzzsaw_github_rate_remaining %d\n", rem)
+	fmt.Fprintln(w, "# HELP buzzsaw_github_rate_reset_seconds Seconds until the GitHub core rate-limit budget resets (measured at exposition).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_github_rate_reset_seconds gauge")
+	fmt.Fprintf(w, "buzzsaw_github_rate_reset_seconds %d\n", max(int64(time.Until(reset).Seconds()), 0))
 }
 
 type statusRecorder struct {
