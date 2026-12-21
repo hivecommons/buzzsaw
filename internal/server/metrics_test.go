@@ -209,7 +209,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" status=400`} {
+	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" repo="" status=400 duration=`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log missing %q:\n%s", want, buf.String())
 		}
@@ -500,4 +500,46 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 		t.Errorf("never-computed repo added a series:\n%s", body)
 	}
 	assertValidExposition(t, body)
+}
+
+// TestInstrumentLogLine covers the request log line: failures carry the repo
+// query value (quoted) and the measured duration, so a slow 502 is told apart
+// from a fast one; successes are logged only past slowRequestThreshold.
+func TestInstrumentLogLine(t *testing.T) {
+	defer func(d time.Duration) { slowRequestThreshold = d }(slowRequestThreshold)
+	defer logger.SetOutput(os.Stderr)
+	tests := []struct {
+		name      string
+		target    string
+		code      int
+		threshold time.Duration
+		want      string // empty means no log line
+	}{
+		{"error carries repo and duration", "/v1/panel?repo=o/r", http.StatusBadGateway, time.Hour, `GET "/v1/panel" repo="o/r" status=502 duration=`},
+		{"repo value is quoted", "/v1/panel?repo=a%22b%0Ac", http.StatusBadRequest, time.Hour, `repo="a\"b\nc" status=400`},
+		{"no repo on route without one", "/nope", http.StatusNotFound, time.Hour, `GET "/nope" repo="" status=404 duration=`},
+		{"fast success not logged", "/v1/panel?repo=o/r", http.StatusOK, time.Hour, ""},
+		{"slow success logged", "/v1/panel?repo=o/r", http.StatusOK, 0, `GET "/v1/panel" repo="o/r" status=200 duration=`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			logger.SetOutput(&buf)
+			slowRequestThreshold = tc.threshold
+			h := instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+			}), &reqStats{})
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", tc.target, nil))
+			got := buf.String()
+			if tc.want == "" {
+				if got != "" {
+					t.Errorf("unexpected log line %q", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("log %q missing %q", got, tc.want)
+			}
+		})
+	}
 }

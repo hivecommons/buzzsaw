@@ -27,6 +27,14 @@ var rateBudget = ghactions.DefaultBudget
 // plus this one even though the /v1 endpoints are unauthenticated.
 const unmatchedRoute = "unmatched"
 
+// slowRequestThreshold is the duration past which a successful response is
+// logged too, so a request served just under requestTimeout is visible in
+// the log and not only in the per-route duration sum. Tests may lower it.
+var slowRequestThreshold = 30 * time.Second
+
+// logDurationPrecision is the rounding applied to the logged duration.
+const logDurationPrecision = time.Millisecond
+
 // routeStats holds one route's response counts and cumulative duration.
 type routeStats struct {
 	codes map[int]uint64
@@ -167,7 +175,8 @@ func (r *statusRecorder) WriteHeader(code int) {
 }
 
 // instrument counts every response by route and status, records the request
-// duration, and logs those with status >= 300. The mux sets r.Pattern on the
+// duration, and logs those with status >= 300 or slower than
+// slowRequestThreshold, with the repo query value and the measured duration. The mux sets r.Pattern on the
 // request it dispatches, so it is readable here once the handler returns.
 func instrument(next http.Handler, st *reqStats) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,9 +187,14 @@ func instrument(next http.Handler, st *reqStats) http.Handler {
 		if route == "" {
 			route = unmatchedRoute
 		}
-		st.observe(route, rec.code, time.Since(start))
-		if rec.code >= 300 {
-			logger.Printf("%s %q status=%d", r.Method, r.URL.Path, rec.code)
+		elapsed := time.Since(start)
+		st.observe(route, rec.code, elapsed)
+		if rec.code >= 300 || elapsed >= slowRequestThreshold {
+			// repo is quoted so anything a caller puts in the unauthenticated
+			// query parameter stays on one bounded field; it is empty on
+			// routes that take no repo.
+			logger.Printf("%s %q repo=%q status=%d duration=%s",
+				r.Method, r.URL.Path, r.URL.Query().Get("repo"), rec.code, elapsed.Round(logDurationPrecision))
 		}
 	})
 }
