@@ -42,8 +42,11 @@ func TestBuildSizeParams(t *testing.T) {
 			wantTier: size.Tier1M, wantMerges: 1_000_000,
 			check: func(t *testing.T, p size.Params) {
 				want, _ := size.Preset(size.Tier1M)
-				if p.Batch != 9 || p.RunnersPerNode != 4 || p.JobCap != 60 || p.SelfHostedCapacity != 7 || p.ObservedPeakJobs != 33 {
-					t.Errorf("overrides not applied: %+v", p)
+				got := []float64{p.Batch, float64(p.RunnersPerNode), float64(p.JobCap), float64(p.SelfHostedCapacity), float64(p.ObservedPeakJobs)}
+				for i, w := range []float64{9, 4, 60, 7, 33} {
+					if got[i] != w {
+						t.Errorf("override %d not applied: got %v want %v (%+v)", i, got[i], w, p)
+					}
 				}
 				if p.PassRate != want.PassRate || p.H1 != want.H1 || p.Queue != want.Queue {
 					t.Errorf("unset flags clobbered the preset: got %+v want %+v", p, want)
