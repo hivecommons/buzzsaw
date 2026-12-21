@@ -468,7 +468,7 @@ func openEvents(path string, stdout io.Writer, maxBytes int64, keep int) (io.Wri
 	if st, err := f.Stat(); err == nil {
 		rw.size = st.Size() // a reused path keeps its old events, so they count toward the cap
 	}
-	return rw, rw.close, nil
+	return rw, func() { _ = rw.close() }, nil
 }
 
 // wireRecorderLogs sends a recorder's rate-limited event write failure lines
