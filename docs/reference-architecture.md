@@ -53,6 +53,7 @@ Replicas, ports and storage are the reference design (estimate) unless a label s
 | Forge (Forgejo) | platform team | 3000 behind ingress; 22 for git over SSH only if clients need it | PVC for repositories | 1 per shard (not HA; see failure domains) |
 | PostgreSQL 16 | platform team | 5432, cluster internal | PVC, WAL archive, backups; replica at 1M and 5M | 1 primary per forge, 1 replica at 1M and 5M |
 | `buzzsaw queue run` | CI team | optional `/metrics` on `-metrics-addr` (for example :9102), outbound only otherwise | none (stateless) | 1 per repository and base branch, restart on failure |
+| `buzzsaw queue shadow` | CI team | optional `/metrics` on `-metrics-addr` (one sample per variant, the variant name as the `lane` label), outbound only otherwise | none (stateless) | 1 per comparison run, stop with the report |
 | Runner controller (ARC, Tekton controller, or `forgejo-runner`) | CI team | outbound only | none | 1 to 2 |
 | Runner pods | CI team | outbound only | ephemeral work dir; cache volume or object store | per tier below |
 | Secret store (Kubernetes Secrets with KMS or an external vault) | platform team | cluster internal | encrypted at rest | n/a |

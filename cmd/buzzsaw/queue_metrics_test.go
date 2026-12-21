@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -79,6 +81,81 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 }
 
 var timestamped = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
+
+// failingAPI answers every request with a 500, the shape of a shadow run
+// whose token was revoked: ticks error and the metrics endpoint must answer
+// anyway, because that is the only place tick_errors_total shows.
+func failingAPI(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusInternalServerError)
+}
+
+// runQueueShadow serves every variant's snapshot when -metrics-addr is set,
+// so a shadow run is scrapeable the way a live run is. The flag used to be
+// accepted and silently dropped.
+func TestRunQueueShadowServesMetrics(t *testing.T) {
+	cases := []struct {
+		name     string
+		variants string
+		want     []string
+	}{
+		{name: "default variants", variants: "6:5:0,1:4:0", want: []string{
+			`buzzsaw_queue_landed_total{lane="B6D5f0"} 0`,
+			`buzzsaw_queue_landed_total{lane="B1D4f0"} 0`,
+		}},
+		{name: "one custom variant", variants: "2:2:0.5", want: []string{
+			`buzzsaw_queue_landed_total{lane="B2D2f0.5"} 0`,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(failingAPI))
+			defer srv.Close()
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Skipf("cannot listen: %v", err)
+			}
+			addr := l.Addr().String()
+			l.Close()
+
+			events := filepath.Join(t.TempDir(), "events.jsonl")
+			done := make(chan int, 1)
+			go func() {
+				done <- runQueueShadow([]string{"-repo", "org/example", "-api-url", srv.URL,
+					"-variants", tc.variants, "-metrics-addr", addr, "-events", events,
+					"-poll", "50ms", "-duration", "3s"}, io.Discard, newSyncBuffer())
+			}()
+
+			deadline := time.Now().Add(2 * time.Second)
+			var body string
+			for {
+				resp, err := http.Get("http://" + addr + "/metrics")
+				if err == nil {
+					b, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					body = string(b)
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("metrics endpoint never answered: %v", err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if n := strings.Count(body, "# HELP buzzsaw_queue_landed_total"); n != 1 {
+				t.Errorf("landed_total HELP stated %d times, want 1:\n%s", n, body)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q in:\n%s", want, body)
+				}
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("shadow run did not stop after -duration")
+			}
+		})
+	}
+}
 
 // failingForge fails every tick, the way a revoked App token does.
 type failingForge struct{ *fake.Forge }

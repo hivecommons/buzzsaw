@@ -150,13 +150,34 @@ func (s Snapshot) WritePrometheus(w io.Writer, lane string) {
 	writeFamilies(w, []labelled{{lane: lane, snap: s}})
 }
 
+// NamedSnapshot is one queue's snapshot with the name of the queue it came
+// from; the name becomes the lane label, so independent queues can share one
+// endpoint the way a partitioned queue's lanes do.
+type NamedSnapshot struct {
+	Name string
+	Snap Snapshot
+}
+
+// WriteSnapshots writes the snapshots in the Prometheus text format, each
+// metric family documented once and one sample per snapshot, in the order
+// given. It is the multi-queue form of Snapshot.WritePrometheus: concatenating
+// per-queue expositions instead would repeat every HELP and TYPE line, which
+// the Prometheus text parser rejects.
+func WriteSnapshots(w io.Writer, snaps ...NamedSnapshot) {
+	ls := make([]labelled, len(snaps))
+	for i, s := range snaps {
+		ls[i] = labelled{lane: s.Name, snap: s.Snap}
+	}
+	writeFamilies(w, ls)
+}
+
 // WritePrometheus writes every lane's snapshot in the Prometheus text format,
 // each metric family documented once and one sample per lane, in lane order
 // (a lexicographic sort would put lane-10 before lane-2).
 func (p *Partitioned) WritePrometheus(w io.Writer) {
-	snaps := make([]labelled, len(p.lanes))
+	snaps := make([]NamedSnapshot, len(p.lanes))
 	for i, l := range p.lanes {
-		snaps[i] = labelled{lane: l.Name, snap: p.queues[i].Snapshot()}
+		snaps[i] = NamedSnapshot{Name: l.Name, Snap: p.queues[i].Snapshot()}
 	}
-	writeFamilies(w, snaps)
+	WriteSnapshots(w, snaps...)
 }

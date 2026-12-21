@@ -467,6 +467,19 @@ func lanesExposition(p *mergeq.Partitioned, g *mergeq.Integrator) func(io.Writer
 	}
 }
 
+// variantsExposition renders every shadow variant's snapshot on one endpoint,
+// each family stated once with the variant name as the lane label, mirroring
+// lanesExposition for queues that run side by side without a partition.
+func variantsExposition(queues []*mergeq.Queue, vs []variant) func(io.Writer) {
+	return func(w io.Writer) {
+		snaps := make([]mergeq.NamedSnapshot, len(queues))
+		for i, q := range queues {
+			snaps[i] = mergeq.NamedSnapshot{Name: vs[i].name, Snap: q.Snapshot()}
+		}
+		mergeq.WriteSnapshots(w, snaps...)
+	}
+}
+
 func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("queue run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -611,16 +624,21 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	src := shadow.NewSource(f, defaultCacheTTL)
 	src.HeadChecks = split(*headChecks)
 	var wg sync.WaitGroup
-	for _, v := range vs {
+	queues := make([]*mergeq.Queue, len(vs))
+	for i, v := range vs {
 		sf := shadow.New(src, shadow.Config{CIWall: *ciWall, FailRate: v.failRate})
 		rec := obs.NewRecorder(sf, w, v.name)
 		q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: v.b, Depth: v.d, MaxWait: qf.maxWait,
 			RefPrefix: qf.prefix, Now: time.Now})
+		queues[i] = q
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			loop(ctx, q, rec, qf.poll, stderr)
 		}()
+	}
+	if qf.metricsAddr != "" {
+		serveMetrics(ctx, qf.metricsAddr, variantsExposition(queues, vs), stderr)
 	}
 	wg.Wait()
 	return 0
