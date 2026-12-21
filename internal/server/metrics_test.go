@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
@@ -592,7 +593,59 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 	assertValidExposition(t, body)
 }
 
-// TestInstrumentLogLine covers the request log line: every line carries a
+// enrichFailAdapter wraps the fixture adapter with a merged PR list that
+// fails with the configured error, so a panel refresh drops its enrichment.
+type enrichFailAdapter struct {
+	*testutil.FakeAdapter
+	err error
+}
+
+func (a enrichFailAdapter) MergedPRs(context.Context, ci.Query) ([]ci.MergedPR, error) {
+	return nil, a.err
+}
+
+// TestMetricsExportsPanelEnrichErrors covers the scrapeable signal for a
+// degraded enrichment: a panel whose merged PR list keeps failing (here a
+// stub, like a token without merge read scope) still computes and serves
+// fresh, while the dropped lookup is counted in /metrics under the repo and
+// source labels. The repo label is guarded like the other panel families,
+// and the source label is the closed set the app package defines; a source
+// that never failed adds no series.
+func TestMetricsExportsPanelEnrichErrors(t *testing.T) {
+	t.Setenv("BUZZSAW_CAPACITY_DISABLED", "1")
+	t.Setenv(app.HiveURLEnv, "")
+	fx := testutil.Fixture()
+	b := Backend{Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+		if s.Repo != "o/enrichserve" {
+			return panel.Panel{}, os.ErrNotExist
+		}
+		s.Adapter, s.NoCache = enrichFailAdapter{FakeAdapter: fx, err: errors.New("merged list down")}, true
+		return app.Panel(ctx, s, time.Now().UTC(), o)
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/enrichserve", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=j/nope", nil))
+	body := waitForMetrics(h, `buzzsaw_panel_enrich_failures_total{repo="o/enrichserve",source="merged_prs"}`)
+	m := regexp.MustCompile(`(?m)^buzzsaw_panel_enrich_failures_total\{repo="o/enrichserve",source="merged_prs"\} (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("enrichment failure series missing:\n%s", body)
+	}
+	if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
+		t.Errorf("enrichment failures = %s, want at least 1", m[1])
+	}
+	// The panel itself stays fresh: an enrichment failure must not fail the
+	// refresh or flip /readyz.
+	if !strings.Contains(body, `buzzsaw_panel_state{repo="o/enrichserve"} 1`) {
+		t.Errorf("panel not fresh despite an enrichment-only failure:\n%s", body)
+	}
+	if strings.Contains(body, `buzzsaw_panel_enrich_failures_total{repo="j/nope"`) {
+		t.Errorf("never-computed repo added a series:\n%s", body)
+	}
+	assertValidExposition(t, body)
+}
+
 // severity, failures carry the repo query value (quoted) and the measured
 // duration, so a slow 502 is told apart from a fast one; successes are
 // logged only past slowRequestThreshold unless the level is raised to debug.
