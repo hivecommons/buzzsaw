@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -65,18 +66,20 @@ type Recorder struct {
 	ErrLog func(format string, args ...any)
 
 	mu        sync.Mutex
-	enc       *json.Encoder
+	w         io.Writer
 	seen      map[int]bool
 	builds    map[string]*build // by sha
 	byRef     map[string]string // ref name to sha
-	errCount  uint64            // event writes that failed
 	lastErrAt time.Time         // last failure reported through ErrLog
+
+	errCount atomic.Uint64 // event writes that failed
 }
 
 // NewRecorder logs to w. Writers shared by several recorders must be safe for
-// concurrent use; each Encode is one Write call.
+// concurrent use; each event is one Write call, and a failed write does not
+// stop later events from being attempted.
 func NewRecorder(f forge.Forge, w io.Writer, variant string) *Recorder {
-	return &Recorder{Forge: f, Variant: variant, Now: time.Now, enc: json.NewEncoder(w),
+	return &Recorder{Forge: f, Variant: variant, Now: time.Now, w: w,
 		seen: map[int]bool{}, builds: map[string]*build{}, byRef: map[string]string{}}
 }
 
@@ -90,17 +93,21 @@ func (r *Recorder) Log(e Event) {
 // EventLogErrors returns how many event writes have failed since the recorder
 // was created. The queue keeps mutating while the log fails, so a non-zero
 // count means the run's audit trail has a hole in it.
-func (r *Recorder) EventLogErrors() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.errCount
-}
+func (r *Recorder) EventLogErrors() uint64 { return r.errCount.Load() }
 
 func (r *Recorder) emit(e Event) {
 	e.T = r.Now().UTC()
 	e.Variant = r.Variant
-	if err := r.enc.Encode(e); err != nil {
-		r.errCount++
+	// Marshal and write each event on its own rather than through a
+	// json.Encoder: an Encoder keeps the first write error and returns it
+	// from every later Encode without calling the writer again, so one
+	// transient failure would end the event log for the rest of the run.
+	line, err := json.Marshal(e)
+	if err == nil {
+		_, err = r.w.Write(append(line, '\n'))
+	}
+	if err != nil {
+		r.errCount.Add(1)
 		now := r.Now()
 		if r.ErrLog != nil && (r.lastErrAt.IsZero() || !now.Before(r.lastErrAt.Add(eventErrEvery))) {
 			r.lastErrAt = now

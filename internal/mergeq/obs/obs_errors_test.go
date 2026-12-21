@@ -1,7 +1,7 @@
 package obs
 
 import (
-	"context"
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,6 +60,42 @@ func TestRecorderCountsEventLogWriteErrors(t *testing.T) {
 	}
 }
 
+// A failed write must not end the log: once the writer recovers, later events
+// are written again (a json.Encoder would keep returning the first error).
+func TestRecorderEventLogRecoversAfterWriteError(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	f := fake.New("main", func() time.Time { return now }, 10*time.Minute)
+	w := &flakyWriter{fail: true}
+	rec := NewRecorder(f, w, "v")
+	rec.Now = func() time.Time { return now }
+	rec.Log(Event{Ev: EvStats, Detail: "lost"})
+	w.fail = false
+	rec.Log(Event{Ev: EvStats, Detail: "kept"})
+	if got := rec.EventLogErrors(); got != 1 {
+		t.Fatalf("EventLogErrors() = %d, want 1", got)
+	}
+	evs, err := Read(&w.buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Detail != "kept" {
+		t.Fatalf("the event after the failure must be written, got %+v", evs)
+	}
+}
+
+// flakyWriter fails every write while fail is set and buffers the rest.
+type flakyWriter struct {
+	fail bool
+	buf  bytes.Buffer
+}
+
+func (w *flakyWriter) Write(p []byte) (int, error) {
+	if w.fail {
+		return 0, errors.New("disk full")
+	}
+	return w.buf.Write(p)
+}
+
 func TestRecorderEventLogErrorRateLimit(t *testing.T) {
 	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -96,11 +132,7 @@ func TestEventLogErrorsInSnapshot(t *testing.T) {
 		f.AddPR(i, "main", map[string]string{fmt.Sprintf("f%d", i): "x"}, 0)
 		f.Enqueue(i)
 	}
-	for end := now.Add(30 * time.Minute); now.Before(end); now = now.Add(30 * time.Second) {
-		if err := q.Tick(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickFor(t, q, &now, 30*time.Minute)
 	if w.writes == 0 {
 		t.Fatal("the queue must have attempted event writes")
 	}
