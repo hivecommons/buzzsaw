@@ -63,6 +63,10 @@ Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assum
 
 Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0 and v0.4.0 (notes in `docs/release-notes-v0.3.md` and `docs/release-notes-v0.4.md`). The Tekton adapter is still planned. See `docs/`.
 
+## Deploy
+
+To run `serve` for a Hive dashboard panel without building locally, use the published image `ghcr.io/hivecommons/buzzsaw` (built by the image workflow on every push to `main` as `sha-<short>`, and on `v*` tags; `linux/amd64` only). The Kubernetes manifest [`deploy/buzzsaw-serve.yaml`](deploy/buzzsaw-serve.yaml) applies a Deployment and Service for that image. Its header comment carries the setup steps: create the `buzzsaw-github` token secret (read access to Actions on the target repo), then apply the manifest into the hive's namespace. Point the hive at the service with `HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088`.
+
 ## More documentation
 
 - [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.
