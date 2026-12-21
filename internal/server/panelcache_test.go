@@ -1,0 +1,183 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diagnose"
+	"github.com/hivecommons/buzzsaw/internal/panel"
+)
+
+func TestPanelCacheServesWarmingThenCached(t *testing.T) {
+	release := make(chan struct{})
+	var calls, quick atomic.Int32
+	b := Backend{Panel: func(ctx context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+		calls.Add(1)
+		if s.JobBudget != nil && *s.JobBudget == 0 {
+			quick.Add(1)
+			return panel.Panel{Repo: s.Repo, MergedPRs: 3}, nil
+		}
+		<-release
+		return panel.Panel{Repo: s.Repo, MergedPRs: 5}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	get := func() panel.Panel {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+		var p panel.Panel
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != 200 {
+			t.Fatalf("code=%d err=%v body=%s", rec.Code, err, rec.Body.String())
+		}
+		return p
+	}
+	if p := get(); p.State != "warming" {
+		t.Fatalf("first request state=%q, want warming", p.State)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var p panel.Panel
+	for p = get(); p.State == "warming" && time.Now().Before(deadline); p = get() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p.State != "fresh" || p.Phase != "quick" || p.MergedPRs != 3 || !p.Refreshing || p.ComputedAt == nil {
+		t.Fatalf("quick pass not served while deepening: %+v", p)
+	}
+	close(release)
+	for p = get(); p.Phase != "full" && time.Now().Before(deadline); p = get() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if p.Phase != "full" || p.MergedPRs != 5 || p.Refreshing || calls.Load() != 2 || quick.Load() != 1 {
+		t.Fatalf("full pass: %+v calls=%d", p, calls.Load())
+	}
+}
+
+// failingPanelServer serves a panel cache whose every refresh fails with err.
+func failingPanelServer(calls *atomic.Int32, err error) (http.Handler, context.CancelFunc) {
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		calls.Add(1)
+		return panel.Panel{}, err
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	return New(b, WithPanelCache(ctx, time.Hour)), cancel
+}
+
+func TestPanelCacheDoesNotRetryFailedRefreshPerRequest(t *testing.T) {
+	var calls atomic.Int32
+	h, cancel := failingPanelServer(&calls, os.ErrDeadlineExceeded)
+	defer cancel()
+	for i := 0; i < 20; i++ {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("backend called %d times, want 1", got)
+	}
+}
+
+func TestPanelCacheReady(t *testing.T) {
+	const interval = time.Minute
+	now := time.Now()
+	fresh := &panelEntry{p: &panel.Panel{}, computedAt: now}
+	old := &panelEntry{p: &panel.Panel{}, computedAt: now.Add(-(staleAfterIntervals + 1) * interval)}
+	failing := &panelEntry{p: &panel.Panel{}, computedAt: now, lastErr: "401 bad credentials", lastTry: now}
+	warming := &panelEntry{}
+	warmFail := &panelEntry{lastErr: "403 rate limit exceeded", lastTry: now.Add(-time.Second)}
+	tests := []struct {
+		name    string
+		entries map[string]*panelEntry
+		ready   bool
+	}{
+		{"no panels requested", nil, true},
+		{"one fresh", map[string]*panelEntry{"a": fresh}, true},
+		{"warming", map[string]*panelEntry{"a": warming}, true},
+		{"fresh beside stale", map[string]*panelEntry{"a": fresh, "b": old, "c": failing}, true},
+		{"too old", map[string]*panelEntry{"a": old}, false},
+		{"last refresh failed", map[string]*panelEntry{"a": failing}, false},
+		{"first refresh failed only", map[string]*panelEntry{"a": warmFail}, true},
+		{"bogus repos only", map[string]*panelEntry{"a": warmFail, "b": warmFail}, true},
+		{"bogus repo beside stale", map[string]*panelEntry{"a": warmFail, "b": failing, "c": old}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &panelCache{interval: interval, entries: tt.entries}
+			if ok := c.ready(); ok != tt.ready {
+				t.Fatalf("ready() = %v; want %v", ok, tt.ready)
+			}
+		})
+	}
+}
+
+func TestReadyzFailsWhenEveryPanelIsStale(t *testing.T) {
+	const refresh = 20 * time.Millisecond
+	var broken atomic.Bool
+	var computed atomic.Int32
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		if broken.Load() {
+			return panel.Panel{}, os.ErrPermission
+		}
+		computed.Add(1)
+		return panel.Panel{}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, refresh))
+	readyz := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		return rec
+	}
+	if rec := readyz(); rec.Code != http.StatusOK {
+		t.Fatalf("before any panel request: code=%d, want 200", rec.Code)
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	deadline := time.Now().Add(5 * time.Second)
+	for computed.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if computed.Load() == 0 {
+		t.Fatal("panel never computed")
+	}
+	broken.Store(true)
+	rec := readyz()
+	for rec.Code == http.StatusOK && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		rec = readyz()
+	}
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not ready") {
+		t.Fatalf("code=%d body=%q, want 503 not ready", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), os.ErrPermission.Error()) {
+		t.Fatalf("body=%q leaks the upstream error", rec.Body.String())
+	}
+	live := httptest.NewRecorder()
+	h.ServeHTTP(live, httptest.NewRequest("GET", "/healthz", nil))
+	if live.Code != http.StatusOK {
+		t.Fatalf("/healthz code=%d, liveness must stay 200", live.Code)
+	}
+}
+
+func TestReadyzIgnoresPanelsThatNeverComputed(t *testing.T) {
+	var calls atomic.Int32
+	h, cancel := failingPanelServer(&calls, os.ErrNotExist)
+	defer cancel()
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=nobody/nothing", nil))
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%q, a never-computed panel must not flip readiness", rec.Code, rec.Body.String())
+	}
+}
