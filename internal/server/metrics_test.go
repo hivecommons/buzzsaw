@@ -24,6 +24,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panel"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
@@ -768,4 +769,75 @@ func captureLog(t *testing.T) func() string {
 	logger = oplog.New(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }), oplog.Level())
 	t.Cleanup(func() { logger = oplog.Default() })
 	return func() string { mu.Lock(); defer mu.Unlock(); return buf.String() }
+}
+
+// TestPanelRefreshWorkerPanicIsCountedWithRefreshError covers the gap the
+// refresh goroutine's own recover cannot close: a panic on a worker-pool
+// goroutine inside the panel computation used to kill the whole serve
+// process, with nothing in the refresh counters, the log or /readyz, and
+// the counters resetting on the restart. The worker pool now converts the
+// panic into the computation's error path, so the refresh fails and is
+// counted in buzzsaw_panel_refresh_errors_total, the panic itself is
+// counted in the label-free buzzsaw_panel_refresh_panics_total and logged
+// at error level, and /readyz reports the entry failing; the test
+// completing is the process surviving. The quick pass computes cleanly so
+// the entry counts, then the full pass panics on one diagnose worker, whose
+// PR file read panics the way a decoding bug on an externally sourced
+// payload would.
+func TestPanelRefreshWorkerPanicIsCountedWithRefreshError(t *testing.T) {
+	t.Setenv("BUZZSAW_CAPACITY_DISABLED", "1")
+	panics.Reset()
+	logged := captureLog(t)
+	workers, restore := testutil.CaptureLog()
+	t.Cleanup(restore)
+	b := Backend{Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+		ad := testutil.Fixture()
+		// No PR is numbered 0, so the quick pass reads a healthy adapter.
+		if s.JobBudget == nil || *s.JobBudget != 0 {
+			ad.PanicFiles = map[int]bool{1: true}
+		}
+		s.Adapter, s.NoCache = ad, true
+		return app.Panel(ctx, s, time.Now().UTC(), o)
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=acme/widgets", nil))
+	wantErr := `buzzsaw_panel_refresh_errors_total{repo="acme/widgets"} 1`
+	if body := waitForMetrics(h, wantErr); !strings.Contains(body, wantErr) {
+		t.Errorf("metrics missing %q:\n%s", wantErr, body)
+	} else {
+		assertValidExposition(t, body)
+	}
+	// The panic counter is label-free and sums the panics package's
+	// process-wide count, so parse it rather than matching fixed text.
+	body := waitForMetrics(h, "buzzsaw_panel_refresh_panics_total ")
+	m := regexp.MustCompile(`(?m)^buzzsaw_panel_refresh_panics_total (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no panics_total series in:\n%s", body)
+	}
+	if n, _ := strconv.ParseUint(m[1], 10, 64); n < 1 {
+		t.Errorf("buzzsaw_panel_refresh_panics_total = %s, want at least 1", m[1])
+	}
+	// The only counted entry failed its refresh, so readiness degrades.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/readyz = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+	// The panel reports the failure cause, and the worker's panic line is
+	// logged at error level on the process-wide operational log.
+	var p panel.Panel
+	if err := json.Unmarshal([]byte(getFrom(h, "/v1/panel?repo=acme/widgets")), &p); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.LastError, "worker panicked (files for PR 1)") {
+		t.Errorf("last_error = %q, want the worker panic", p.LastError)
+	}
+	if !strings.Contains(workers.String(), `level=ERROR msg="worker panicked" site="files for PR 1"`) {
+		t.Errorf("log missing the worker panic line:\n%s", workers.String())
+	}
+	if log := logged(); !strings.Contains(log, `level=ERROR msg="panel refresh failed" repo=acme/widgets phase=full`) {
+		t.Errorf("log missing the failed refresh line:\n%s", log)
+	}
 }

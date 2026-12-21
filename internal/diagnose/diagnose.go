@@ -15,6 +15,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/heads"
 	"github.com/hivecommons/buzzsaw/internal/measure"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 	"github.com/hivecommons/buzzsaw/internal/waste"
@@ -314,12 +315,16 @@ func docOnlyHeads(ctx context.Context, ad ci.Adapter, runs []ci.Run, opts Option
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, fileWorkers)
 	var firstErr error
-	for _, n := range mergedNums {
+	// panicked holds each worker's recovered panic, folded into firstErr
+	// after Wait: a panicking worker must not kill the process.
+	panicked := make([]error, len(mergedNums))
+	for i, n := range mergedNums {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer panics.Recover(&panicked[i], fmt.Sprintf("files for PR %d", n))
 			files, err := ad.PullRequestFiles(ctx, n)
 			mu.Lock()
 			defer mu.Unlock()
@@ -340,6 +345,7 @@ func docOnlyHeads(ctx context.Context, ad ci.Adapter, runs []ci.Run, opts Option
 		}()
 	}
 	wg.Wait()
+	firstErr = panics.First(firstErr, panicked...)
 	// Restrict headPR to PRs that were analysed.
 	analysed := map[int]bool{}
 	for _, n := range mergedNums {

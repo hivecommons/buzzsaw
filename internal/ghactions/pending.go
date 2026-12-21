@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 )
 
 const (
@@ -69,6 +70,9 @@ func (a *Adapter) PendingRuns(ctx context.Context, budget int) ([]ci.Run, ci.Pen
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			// A panic on this worker would kill the process; turn it into
+			// this pool's error path instead, like the ListRuns workers do.
+			defer panics.Recover(&errs[i], fmt.Sprintf("jobs for pending run %d", raw[i].ID))
 			var jobs []apiJob
 			for page := 1; page <= maxJobPages; page++ {
 				var d struct {

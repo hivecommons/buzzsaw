@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 )
 
 const (
@@ -137,6 +138,10 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			// Recover is per-goroutine and this worker is not the goroutine
+			// the caller guards, so a panic here would kill the process.
+			// Turn it into this pool's error path instead.
+			defer panics.Recover(&errs[i], fmt.Sprintf("jobs for run %d", runs[i].ID))
 			jobs, ok := a.cachedJobs(runs[i].ID)
 			if !ok {
 				if spent.Add(1) > budget {
