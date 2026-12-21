@@ -78,7 +78,7 @@ Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under
   - `review_gate_errors_total` (counter): rounds where the review gate could not be read and branch updates were not held.
   - `killed` (gauge): the kill switch at the last round.
   - `last_round_success_seconds` (gauge, measured at exposition): seconds since the last round that collected and applied without error; it grows from start, so a stalled or thrashing loop is distinguishable from a productive one from outside the process.
-- `--events FILE` appends the governor's history as JSON lines in the queue's event schema (`internal/mergeq/obs`, variant `loop`): one `round` event per round and one `action` event per apply result, so the history survives the process the way the queue's does. `-` writes to stdout.
+- `--events FILE` appends the governor's history as JSON lines in the queue's event schema (`internal/mergeq/obs`, variant `loop`): one `round` event per round and one `action` event per apply result, so the history survives the process the way the queue's does. `-` writes to stdout. The file is bounded like the queue's: it rotates at 512 MiB (two old files kept), the same defaults `buzzsaw queue run` ships.
 
 `buzzsaw unstick --apply --loop` takes the same two flags with the same shape, prefixed `buzzsaw_unstick_` (it reads no review gate, so there is no review-gate family, and its action label set is the executor's: `merge`, `rerun-failed`, `update-branch`).
 

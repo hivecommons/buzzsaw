@@ -155,13 +155,14 @@ type watchEvents struct {
 }
 
 // openWatchEvents opens the event log at path. An empty path records nothing;
-// '-' writes to stdout, matching the queue's -events flag.
+// '-' writes to stdout, matching the queue's -events flag. The log rotates at
+// the queue's default size cap, so the history is bounded the same way.
 func openWatchEvents(path, variant string, stdout io.Writer) (*watchEvents, func(), error) {
 	var w io.Writer = io.Discard
 	closeFn := func() {}
 	if path != "" {
 		var err error
-		w, closeFn, err = openEvents(path, stdout)
+		w, closeFn, err = openEvents(path, stdout, defaultEventsRotateBytes, defaultEventsRotateKeep)
 		if err != nil {
 			return nil, nil, err
 		}

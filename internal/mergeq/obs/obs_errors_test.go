@@ -128,10 +128,7 @@ func TestEventLogErrorsInSnapshot(t *testing.T) {
 	rec := NewRecorder(f, w, "v")
 	rec.Now = clock
 	q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 3, Depth: 2, MaxWait: time.Minute, Now: clock})
-	for i := 1; i <= 2; i++ {
-		f.AddPR(i, "main", map[string]string{fmt.Sprintf("f%d", i): "x"}, 0)
-		f.Enqueue(i)
-	}
+	enqueueTwo(f)
 	tickFor(t, q, &now, 30*time.Minute)
 	if w.writes == 0 {
 		t.Fatal("the queue must have attempted event writes")

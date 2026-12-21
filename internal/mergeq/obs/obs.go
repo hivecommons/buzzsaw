@@ -84,7 +84,9 @@ type Recorder struct {
 	byRef     map[string]string // ref name to sha
 	lastErrAt time.Time         // last failure reported through ErrLog
 
-	errCount atomic.Uint64 // event writes that failed
+	errCount   atomic.Uint64 // event writes that failed
+	eventCount atomic.Uint64 // event writes that succeeded
+	byteCount  atomic.Uint64 // bytes of those successful writes
 }
 
 // NewRecorder logs to w. Writers shared by several recorders must be safe for
@@ -107,6 +109,14 @@ func (r *Recorder) Log(e Event) {
 // count means the run's audit trail has a hole in it.
 func (r *Recorder) EventLogErrors() uint64 { return r.errCount.Load() }
 
+// EventLogWrites returns how many events have been written since the recorder
+// was created, so the audit trail's growth rate is visible from a scrape.
+func (r *Recorder) EventLogWrites() uint64 { return r.eventCount.Load() }
+
+// EventLogBytes returns the bytes those writes carried (measured), so an
+// operator can size the volume the log lives on.
+func (r *Recorder) EventLogBytes() uint64 { return r.byteCount.Load() }
+
 func (r *Recorder) emit(e Event) {
 	e.T = r.Now().UTC()
 	e.Variant = r.Variant
@@ -115,8 +125,9 @@ func (r *Recorder) emit(e Event) {
 	// from every later Encode without calling the writer again, so one
 	// transient failure would end the event log for the rest of the run.
 	line, err := json.Marshal(e)
+	var n int
 	if err == nil {
-		_, err = r.w.Write(append(line, '\n'))
+		n, err = r.w.Write(append(line, '\n'))
 	}
 	if err != nil {
 		r.errCount.Add(1)
@@ -125,7 +136,10 @@ func (r *Recorder) emit(e Event) {
 			r.lastErrAt = now
 			r.ErrLog("%s events: %v", r.Variant, err)
 		}
+		return
 	}
+	r.eventCount.Add(1)
+	r.byteCount.Add(uint64(n))
 }
 
 func (r *Recorder) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {

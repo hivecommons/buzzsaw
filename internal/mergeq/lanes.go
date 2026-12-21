@@ -35,6 +35,36 @@ type laneForge struct {
 	route Router
 }
 
+// EventLogErrors, EventLogWrites and EventLogBytes forward the wrapped forge's
+// event-log counters, so a lane's Snapshot still reports them: embedding the
+// forge.Forge interface alone would hide the optional reporter interfaces.
+// A wrapped forge without an event log reports zero.
+func (l laneForge) EventLogErrors() uint64 {
+	if r, ok := l.Forge.(forge.EventErrorReporter); ok {
+		return r.EventLogErrors()
+	}
+	return 0
+}
+
+func (l laneForge) EventLogWrites() uint64 {
+	w, _ := l.eventLogStats()
+	return w
+}
+
+func (l laneForge) EventLogBytes() uint64 {
+	_, b := l.eventLogStats()
+	return b
+}
+
+// eventLogStats returns the wrapped forge's event-log writes and bytes, or
+// zeros when it has no event log.
+func (l laneForge) eventLogStats() (writes, bytes uint64) {
+	if r, ok := l.Forge.(forge.EventStatsReporter); ok {
+		return r.EventLogWrites(), r.EventLogBytes()
+	}
+	return 0, 0
+}
+
 func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error) {
 	all, err := l.Forge.ListQueued(ctx, l.base)
 	if err != nil {

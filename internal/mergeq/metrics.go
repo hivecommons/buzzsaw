@@ -54,6 +54,12 @@ type Snapshot struct {
 	// so a non-zero count means the run's audit trail has a hole in it and
 	// queue report under-reports the run.
 	EventLogErrors uint64
+
+	// Events and bytes successfully written to that event log (measured, zero
+	// for an undecorated forge), so the audit trail's growth rate is visible
+	// from a scrape and an operator can size the volume it lives on.
+	EventLogWrites uint64
+	EventLogBytes  uint64
 }
 
 // Snapshot returns the current metrics.
@@ -86,6 +92,9 @@ func (q *Queue) Snapshot() Snapshot {
 	}
 	if er, ok := q.f.(forge.EventErrorReporter); ok {
 		s.EventLogErrors = er.EventLogErrors()
+	}
+	if es, ok := q.f.(forge.EventStatsReporter); ok {
+		s.EventLogWrites, s.EventLogBytes = es.EventLogWrites(), es.EventLogBytes()
 	}
 	return s
 }
@@ -122,6 +131,8 @@ var families = []family{
 	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
+	{"events_total", "counter", "Events written to the event log (measured).", func(s Snapshot) float64 { return float64(s.EventLogWrites) }},
+	{"event_log_bytes_total", "counter", "Bytes written to the event log (measured), so its growth rate is visible from a scrape.", func(s Snapshot) float64 { return float64(s.EventLogBytes) }},
 	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
 	{"land_comment_errors_total", "counter", "Merge notice comments on landed PRs that failed to post; the merge stands but the PR carries no trace of it.", func(s Snapshot) float64 { return float64(s.Stats.LandCommentErrors) }},
 	{"last_tick_success_seconds", "gauge", lastTickSuccessHelp, func(s Snapshot) float64 { return s.SinceLastTickSuccess.Seconds() }},

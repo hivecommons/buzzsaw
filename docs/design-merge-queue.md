@@ -185,7 +185,13 @@ a wait longer than 30 seconds logs one line naming the wait and the reset time.
 Event log health: `buzzsaw_queue_event_log_errors_total` counts per lane the writes to the `-events` log that failed
 (disk full, volume unmounted). The queue keeps mutating while the log fails, so a non-zero count means the run's audit
 trail has a hole in it and `queue report` under-reports the run; the first failure is also logged to stderr, at most once
-a minute, naming the variant and the error.
+a minute, naming the variant and the error. The log's growth is counted too: `buzzsaw_queue_events_total` and
+`buzzsaw_queue_event_log_bytes_total` (measured) report per lane the events and bytes written, so an operator can read
+the audit trail's growth rate from a scrape and size the volume it lives on. The file itself is bounded: once it reaches
+`-events-rotate-bytes` (default 512 MiB, 0 never rotates) it is renamed `FILE-TIMESTAMP` and writing continues in a
+fresh file, keeping at most `-events-rotate-keep` old files (default 2, oldest deleted beyond that). `queue report`
+reads the current file; a rotated file can be fed to it by hand. The loop and unstick event histories rotate at the
+same defaults.
 Landing notices: a queue landing is a fast-forward of the base branch, not a PR merge, so the "Merged by buzzsaw queue
 in <sha>." comment is the only trace the queue leaves on the PR. When posting that one comment fails (forge hiccup,
 permissions change, rate limit) the merge stands, and the failure is no longer silent:
@@ -244,7 +250,7 @@ buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -bas
 * `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
 * with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and lane branches reach the trunk only with `-integrate`.
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head: `-admit-labels` (all required), `-admit-any-labels` (any one suffices) and `-hold-labels`, or `-label-profile hive`, which maps the Hive stage labels (`stage/010-actionable` or `stage/020-claimed` admit; `needs-human`, `stage/045-needs-decision` and `do-not-merge/hold` hold) so a shadow run on a Hive repository admits the PRs Hive itself would. Explicit label flags override the profile's values. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. `-metrics-addr` serves every variant's snapshot on one endpoint, the variant name as the `lane` label, so tick health is scrapeable during a long comparison run. Not modelled: conflicts between members, real CI flakiness, and reviewers.
-* Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, result, land, eject, cancel). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
+* Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, conflict, result, land, eject, cancel, moved, stats, comment). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 
 ### Unattended auth (GitHub App)
 

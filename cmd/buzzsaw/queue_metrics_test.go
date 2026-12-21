@@ -34,8 +34,9 @@ func newSyncBuffer() *syncBuffer {
 
 func (s *syncBuffer) String() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
+	out := s.b.String()
+	s.mu.Unlock()
+	return out
 }
 
 // A listener that cannot bind at start is retried, so metrics come up once
