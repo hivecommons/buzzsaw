@@ -17,6 +17,16 @@ Thanks for helping cut CI minutes.
 - Estimates must be labeled `estimate` and measurements `measured` in all output.
 - Do not use em or en dashes in code, docs or commit messages.
 
+## Changelog fragments
+
+Each user-visible change gets one changelog fragment in `changelog.d/`. Changes that users or operators cannot see do not get one.
+
+- File name: `<category>-<slug>.md`. The categories in use are `added`, `changed` and `fixed`. The slug is lowercase words joined by hyphens, for example `fixed-history-write-errors.md`.
+- Body: prose in the style of the existing fragments. Start with the component the change affects in backticks and a colon (for example ``serve`: `` or ``queue shadow`: ``). Say what changed and why, and name new flags, environment variables and metrics exactly as they appear in the code.
+- Add the fragment in the same pull request as the change.
+
+`buzzsaw unstick` classifies a missing or misnamed fragment as an `own-trivial` fault (see `docs/unstick.md`).
+
 ## Duplication check
 
 `make lint` runs the pinned `dupl` tool on Go files, including tests, with a
