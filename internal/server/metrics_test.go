@@ -557,3 +557,32 @@ func TestInstrumentLogLine(t *testing.T) {
 		})
 	}
 }
+
+// TestInstrumentPanic covers a handler panic: net/http would recover it and
+// drop the connection, so instrument must count it as a 500, log it, and
+// re-panic so the connection is still aborted.
+func TestInstrumentPanic(t *testing.T) {
+	defer logger.SetOutput(os.Stderr)
+	var buf strings.Builder
+	logger.SetOutput(&buf)
+	st := &reqStats{}
+	h := instrument(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}), st)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("panic was swallowed, want it re-raised")
+			}
+		}()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	}()
+	var out strings.Builder
+	st.write(&out)
+	if want := `buzzsaw_http_requests_total{route="unmatched",code="500"} 1`; !strings.Contains(out.String(), want) {
+		t.Errorf("metrics missing %q:\n%s", want, out.String())
+	}
+	if want := `status=500`; !strings.Contains(buf.String(), want) || !strings.Contains(buf.String(), `panic="boom"`) {
+		t.Errorf("log %q missing status and panic value", buf.String())
+	}
+}
