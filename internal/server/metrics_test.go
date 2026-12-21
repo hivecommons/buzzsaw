@@ -209,7 +209,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" status=400`} {
+	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" repo="" status=400 duration=`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log missing %q:\n%s", want, buf.String())
 		}
@@ -500,4 +500,21 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 		t.Errorf("never-computed repo added a series:\n%s", body)
 	}
 	assertValidExposition(t, body)
+}
+
+func TestErrorLogCarriesRepoAndDuration(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	logger.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	defer logger.SetOutput(os.Stderr)
+	h := instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}), &reqStats{})
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+	mu.Lock()
+	defer mu.Unlock()
+	re := regexp.MustCompile(`GET "/v1/panel" repo="o/r" status=502 duration=\S+`)
+	if !re.MatchString(buf.String()) {
+		t.Errorf("log line missing repo and duration:\n%s", buf.String())
+	}
 }

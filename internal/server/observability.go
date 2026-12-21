@@ -178,9 +178,10 @@ func instrument(next http.Handler, st *reqStats) http.Handler {
 		if route == "" {
 			route = unmatchedRoute
 		}
-		st.observe(route, rec.code, time.Since(start))
+		elapsed := time.Since(start)
+		st.observe(route, rec.code, elapsed)
 		if rec.code >= 300 {
-			logger.Printf("%s %q status=%d", r.Method, r.URL.Path, rec.code)
+			logger.Printf("%s %q repo=%q status=%d duration=%s", r.Method, r.URL.Path, r.URL.Query().Get("repo"), rec.code, elapsed.Round(time.Millisecond))
 		}
 	})
 }
