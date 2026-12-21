@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/oplog"
@@ -92,6 +93,32 @@ func (b *Budget) Get() (remaining int, reset time.Time, known bool) {
 // NewClient builds reads and writes; serve exposes it at /metrics.
 var DefaultBudget = &Budget{}
 
+// Retries is the GitHub retry accounting as cumulatively observed: how many
+// transport errors and upstream 5xx responses clients have retried. Like the
+// core budget, the counters belong to the process, not to any one client, so
+// clients built by NewClient share DefaultRetries; tests isolate with a
+// private Retries.
+type Retries struct {
+	transport atomic.Uint64
+	upstream  atomic.Uint64
+}
+
+// ObserveTransportError counts one retried transport-level failure.
+func (r *Retries) ObserveTransportError() { r.transport.Add(1) }
+
+// ObserveUpstreamError counts one retried upstream 5xx response.
+func (r *Retries) ObserveUpstreamError() { r.upstream.Add(1) }
+
+// Snapshot returns the cumulative counts of transport-error and upstream-5xx
+// retries.
+func (r *Retries) Snapshot() (transport, upstream uint64) {
+	return r.transport.Load(), r.upstream.Load()
+}
+
+// DefaultRetries is the process-wide GitHub retry accounting every client
+// NewClient builds counts into; serve exposes it at /metrics.
+var DefaultRetries = &Retries{}
+
 // Client is a minimal authenticated GitHub REST client with retry and
 // rate-limit handling.
 type Client struct {
@@ -107,9 +134,15 @@ type Client struct {
 	// Logf reports rate-limit waits longer than waitLogThreshold; tests may
 	// replace or silence it.
 	Logf func(format string, args ...any)
+	// Debugf logs each retried transport error or upstream 5xx response, so
+	// raising BUZZSAW_LOG_LEVEL=debug names the degradation as it happens;
+	// tests may replace or silence it.
+	Debugf func(format string, args ...any)
 
 	// budget is the shared rate-limit view this client reads and writes.
 	budget *Budget
+	// retries is the shared retry accounting this client counts into.
+	retries *Retries
 }
 
 // RateLimit returns the core rate-limit budget this client shares: the
@@ -166,6 +199,17 @@ func (c *Client) logWait(reason string, wait time.Duration, reset time.Time) {
 	c.Logf("%s: waiting %s, rate limit resets at %s", reason, wait.Round(time.Second), reset.UTC().Format(time.RFC3339))
 }
 
+// logRetry reports one retried attempt at debug verbosity, naming the path,
+// the failure and the backoff, so raising BUZZSAW_LOG_LEVEL=debug shows an
+// upstream degradation as it happens instead of only as slow requests or
+// 502s. The retry is always counted regardless of the log level.
+func (c *Client) logRetry(path string, attempt int, cause string) {
+	if c.Debugf == nil {
+		return
+	}
+	c.Debugf("github %s: attempt %d of %d failed: %s; retrying in %s", path, attempt+1, maxAttempts, cause, backoff(attempt))
+}
+
 func (c *Client) observe(resp *http.Response) {
 	// Search and other resources have their own small budgets; tracking them
 	// here would make every core call wait for a reset it does not need.
@@ -182,7 +226,7 @@ func (c *Client) observe(resp *http.Response) {
 
 // NewClient builds a client for api.github.com.
 func NewClient(token string) *Client {
-	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: oplog.Warnf, budget: DefaultBudget}
+	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: oplog.Warnf, Debugf: oplog.Debugf, budget: DefaultBudget, retries: DefaultRetries}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -216,6 +260,8 @@ func (c *Client) Get(ctx context.Context, path string, v any) error {
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
 			lastErr = err
+			c.retries.ObserveTransportError()
+			c.logRetry(path, attempt, err.Error())
 			if serr := c.Sleep(ctx, backoff(attempt)); serr != nil {
 				return serr
 			}
@@ -246,6 +292,8 @@ func (c *Client) Get(ctx context.Context, path string, v any) error {
 			}
 		case resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("github %s: %d", path, resp.StatusCode)
+			c.retries.ObserveUpstreamError()
+			c.logRetry(path, attempt, resp.Status)
 			if serr := c.Sleep(ctx, backoff(attempt)); serr != nil {
 				return serr
 			}

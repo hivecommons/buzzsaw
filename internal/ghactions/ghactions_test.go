@@ -71,8 +71,10 @@ func newTestClient(srv *httptest.Server, slept *[]time.Duration) *Client {
 	c.BaseURL = srv.URL
 	c.Sleep = func(_ context.Context, d time.Duration) error { *slept = append(*slept, d); return nil }
 	c.Now = func() time.Time { return time.Unix(1000, 0) }
-	c.budget = &Budget{} // keep the shared process budget out of test state
+	c.budget = &Budget{}   // keep the shared process budget out of test state
+	c.retries = &Retries{} // keep the shared process retry counters out of test state
 	c.Logf = func(string, ...any) {}
+	c.Debugf = func(string, ...any) {}
 	return c
 }
 
@@ -351,6 +353,67 @@ func respRateLimited(reset string, code int) func(http.ResponseWriter) {
 
 func respRetryAfter(secs string, code int) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) { w.Header().Set("Retry-After", secs); w.WriteHeader(code) }
+}
+
+// TestClientCountsAndLogsRetries covers the retry accounting: every retried
+// transport error and upstream 5xx response is counted (label-free, for the
+// serve /metrics exposition) and logged at debug verbosity naming the path
+// and the failure, while a rate-limit wait counts as neither because the
+// rate-budget series already covers it.
+func TestClientCountsAndLogsRetries(t *testing.T) {
+	tests := []struct {
+		name          string
+		responses     []func(w http.ResponseWriter)
+		closeServer   bool // transport errors: the server is gone before the first call
+		wantErr       bool
+		wantTransport uint64
+		wantUpstream  uint64
+		wantLog       string // empty means no debug line is wanted
+	}{
+		{"one 5xx then ok", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) { w.WriteHeader(502) },
+			respOK}, false, false, 0, 1, "github x: attempt 1 of 5 failed: 502 Bad Gateway; retrying in 1s"},
+		{"two 5xx then ok", []func(w http.ResponseWriter){
+			func(w http.ResponseWriter) { w.WriteHeader(500) },
+			func(w http.ResponseWriter) { w.WriteHeader(503) },
+			respOK}, false, false, 0, 2, "attempt 2 of 5 failed: 503"},
+		{"transport errors exhaust the attempts", []func(w http.ResponseWriter){respOK}, true, true, maxAttempts, 0, "attempt 5 of 5 failed"},
+		{"rate limit wait counts as neither", []func(w http.ResponseWriter){
+			respRateLimited("1030", 403),
+			respOK}, false, false, 0, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := responseServer(tc.responses, nil)
+			if tc.closeServer {
+				srv.Close()
+			} else {
+				defer srv.Close()
+			}
+			var slept []time.Duration
+			c := newTestClient(srv, &slept)
+			var logs []string
+			c.Debugf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+			var out struct{ OK bool }
+			err := c.Get(context.Background(), "x", &out)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
+			}
+			transport, upstream := c.retries.Snapshot()
+			if transport != tc.wantTransport || upstream != tc.wantUpstream {
+				t.Fatalf("retries = transport %d upstream %d, want %d/%d", transport, upstream, tc.wantTransport, tc.wantUpstream)
+			}
+			if tc.wantLog == "" {
+				if len(logs) != 0 {
+					t.Fatalf("debug logs = %v, want silence", logs)
+				}
+				return
+			}
+			if len(logs) == 0 || !strings.Contains(logs[len(logs)-1], tc.wantLog) {
+				t.Fatalf("debug logs = %v, want a line containing %q", logs, tc.wantLog)
+			}
+		})
+	}
 }
 
 func TestClientLogsLongRateLimitWaits(t *testing.T) {
