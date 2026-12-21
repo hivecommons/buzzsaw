@@ -7,13 +7,14 @@ package history
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
 const (
@@ -131,7 +132,7 @@ func MaxBucketsFromEnv() int {
 
 // discardLogf reports store files Open had to discard, so silent data loss
 // stays visible; tests may redirect it.
-var discardLogf = log.Printf
+var discardLogf = oplog.Errorf
 
 // Open loads the store at path (empty path: memory only). An unreadable file
 // starts an empty series rather than failing the panel, and discarding a file

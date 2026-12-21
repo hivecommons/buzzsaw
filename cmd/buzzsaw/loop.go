@@ -126,7 +126,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 			watchlog.metrics.reviewGateError()
 		}
 		if *apply && rep.ReviewGate == bzloop.ReviewGateError {
-			newLogger(stderr).Printf("loop: review gate unreadable, branch updates are not held: %s", rep.ReviewGateError)
+			newLogger(stderr).Warn("review gate unreadable, branch updates are not held", "error", rep.ReviewGateError)
 		}
 		more := len(rep.Plan.Steps) > 1
 		var aerr error

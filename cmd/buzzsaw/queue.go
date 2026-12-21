@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +28,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/shadow"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/procmetrics"
 )
 
@@ -59,9 +60,10 @@ const (
 	defaultEventsRotateKeep        = 2
 )
 
-// newLogger timestamps lines written to stderr, matching the forge adapter's
-// log.Printf output.
-func newLogger(stderr io.Writer) *log.Logger { return log.New(stderr, "", log.LstdFlags) }
+// newLogger returns the operational logger on stderr: leveled key=value
+// lines at the level BUZZSAW_LOG_LEVEL names (info by default), so a queue
+// run's failures carry a severity and its verbosity is a tunable.
+func newLogger(stderr io.Writer) *slog.Logger { return oplog.New(stderr, oplog.Level()) }
 
 func runQueue(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -230,7 +232,7 @@ func (q *queueFlags) options(dry bool) forges.Options {
 	}
 	return forges.Options{Forge: q.forgeName, Repo: q.repo, APIURL: q.apiURL, Token: os.Getenv(env), DryRun: dry,
 		Labels:          q.labels,
-		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: log.Printf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
+		ExcludeBranches: split(q.exclude), AllowForks: q.allowForks, Log: oplog.Warnf, ListCacheTTL: q.listCache, GitMerge: q.gitMerge}
 }
 
 // queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
@@ -295,7 +297,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 			if err == nil || errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
 				return
 			}
-			logger.Printf("metrics: %v; retrying in %s", err, backoff)
+			logger.Warn("metrics listener failed; retrying", "error", err, "backoff", backoff)
 			select {
 			case <-ctx.Done():
 				return
@@ -474,13 +476,14 @@ func openEvents(path string, stdout io.Writer, maxBytes int64, keep int) (io.Wri
 }
 
 // wireRecorderLogs sends a recorder's rate-limited event write failure lines
-// and its merge notice failures to stderr, the same sink tick errors use, so
-// an unwritable event log (disk full, volume unmounted) or a PR merged
-// without its notice is visible even without scraping metrics. Notice lines
-// go through the timestamped logger, matching the tick error lines.
+// and its merge notice failures to stderr through the leveled logger, the
+// same sink and severity tick errors use, so an unwritable event log (disk
+// full, volume unmounted) or a PR merged without its notice is visible even
+// without scraping metrics.
 func wireRecorderLogs(rec *obs.Recorder, stderr io.Writer) {
-	rec.ErrLog = func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
-	rec.CommentErrLog = newLogger(stderr).Printf
+	logger := newLogger(stderr)
+	rec.ErrLog = func(format string, args ...any) { logger.Error(fmt.Sprintf(format, args...)) }
+	rec.CommentErrLog = func(format string, args ...any) { logger.Error(fmt.Sprintf(format, args...)) }
 }
 
 // loop ticks q until ctx ends. Transient errors are logged with a timestamp,
@@ -490,7 +493,7 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 	nextStats := time.Time{}
 	for {
 		if err := q.Tick(ctx); err != nil && ctx.Err() == nil {
-			logger.Printf("%s tick: %v", rec.Variant, err)
+			logger.Error("tick failed", "variant", rec.Variant, "error", err)
 		}
 		if now := time.Now(); !now.Before(nextStats) {
 			s := q.Stats()
@@ -514,7 +517,7 @@ func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration
 	logger := newLogger(stderr)
 	for {
 		if err := g.Tick(ctx); err != nil && ctx.Err() == nil {
-			logger.Printf("integrate tick: %v", err)
+			logger.Error("integrate tick failed", "error", err)
 		}
 		select {
 		case <-ctx.Done():

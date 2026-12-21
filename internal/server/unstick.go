@@ -144,7 +144,7 @@ func (c *memo[Q, R]) lead(ctx context.Context, q Q, f *flight[R], compute func(c
 		}
 		c.mu.Unlock()
 		if d := time.Since(f.start); d > slowCompute {
-			logger.Printf("slow compute for %v took %s", q, d.Round(time.Second))
+			logger.Warn("slow compute", "query", q, "duration", d.Round(time.Second))
 		}
 		close(f.done)
 	}()

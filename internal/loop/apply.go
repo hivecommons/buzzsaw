@@ -44,7 +44,7 @@ func applyOne(ctx context.Context, h Host, cfg Config, rep *Report, st *State, a
 	warn := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		res.Warnings = append(res.Warnings, msg)
-		cfg.Log.Printf("loop: pr %d %s: %s", a.PR, a.Action, msg)
+		cfg.Log("loop: pr %d %s: %s", a.PR, a.Action, msg)
 	}
 	if !cfg.allowed(a.Action) {
 		res.Status, res.Detail = unstick.StatusSkipped, "action is not in the loop allowlist"

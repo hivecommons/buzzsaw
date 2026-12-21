@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
 // Cache stores immutable API results (jobs of completed runs, closed PRs).
@@ -320,7 +321,7 @@ var cacheSaveLog struct {
 }
 
 // cacheLogf logs cache failures; tests may redirect it.
-var cacheLogf = log.Printf
+var cacheLogf = oplog.Errorf
 
 // logCacheSaveFailure reports a cache write failure at most once per
 // saveFailLogInterval, so the failure is visible without flooding.

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"log"
 	"os"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 )
 
@@ -44,7 +44,7 @@ func (s Source) capacityManager() *capacity.Manager {
 	if m, ok := capacityManagers[key]; ok {
 		return m
 	}
-	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: log.Printf}
+	m := &capacity.Manager{Cfg: cfg, Repo: s.Repo, StatePath: path, Log: oplog.Infof, LogWarn: oplog.Warnf, LogErr: oplog.Errorf}
 	if cfg.FileIssues {
 		m.Forge = capacityForge(cfg)
 	}
@@ -93,7 +93,7 @@ func (s Source) withCapacity(ctx context.Context, pn *panel.Panel, ad ci.Adapter
 		if r, i, err := ps.PendingRuns(ctx, m.Cfg.JobBudget); err == nil {
 			pending, info = r, &i
 		} else {
-			m.Logf("live queue read failed, queue counts unknown: %v", err)
+			m.Warnf("live queue read failed, queue counts unknown: %v", err)
 		}
 	}
 	o := capacity.Observe(runs, pending, info, since, now, m.Cfg)

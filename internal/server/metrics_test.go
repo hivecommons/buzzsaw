@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
@@ -181,8 +183,8 @@ func assertValidExposition(t *testing.T, body string) {
 func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	var buf strings.Builder
 	var mu sync.Mutex
-	logger.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
-	defer logger.SetOutput(os.Stderr)
+	logger = oplog.New(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }), oplog.Level())
+	defer func() { logger = oplog.Default() }()
 	// The quick pass succeeds so the repo computes once and is exposed; the
 	// full pass then fails, which records exactly one refresh error and marks
 	// the panel stale. A repo that never computed emits no series.
@@ -209,7 +211,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, want := range []string{"panel refresh failed repo=o/r", `GET "/v1/measure" repo="" status=400 duration=`} {
+	for _, want := range []string{`level=ERROR msg="panel refresh failed" repo=o/r`, `level=WARN msg=request method=GET path=/v1/measure repo="" status=400`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log missing %q:\n%s", want, buf.String())
 		}
@@ -516,29 +518,37 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 	assertValidExposition(t, body)
 }
 
-// TestInstrumentLogLine covers the request log line: failures carry the repo
-// query value (quoted) and the measured duration, so a slow 502 is told apart
-// from a fast one; successes are logged only past slowRequestThreshold.
+// TestInstrumentLogLine covers the request log line: every line carries a
+// severity, failures carry the repo query value (quoted) and the measured
+// duration, so a slow 502 is told apart from a fast one; successes are
+// logged only past slowRequestThreshold unless the level is raised to debug.
 func TestInstrumentLogLine(t *testing.T) {
 	defer func(d time.Duration) { slowRequestThreshold = d }(slowRequestThreshold)
-	defer logger.SetOutput(os.Stderr)
+	defer func() { logger = oplog.Default() }()
 	tests := []struct {
 		name      string
 		target    string
 		code      int
 		threshold time.Duration
+		debug     bool   // log at debug verbosity instead of the default
 		want      string // empty means no log line
 	}{
-		{"error carries repo and duration", "/v1/panel?repo=o/r", http.StatusBadGateway, time.Hour, `GET "/v1/panel" repo="o/r" status=502 duration=`},
-		{"repo value is quoted", "/v1/panel?repo=a%22b%0Ac", http.StatusBadRequest, time.Hour, `repo="a\"b\nc" status=400`},
-		{"no repo on route without one", "/nope", http.StatusNotFound, time.Hour, `GET "/nope" repo="" status=404 duration=`},
-		{"fast success not logged", "/v1/panel?repo=o/r", http.StatusOK, time.Hour, ""},
-		{"slow success logged", "/v1/panel?repo=o/r", http.StatusOK, 0, `GET "/v1/panel" repo="o/r" status=200 duration=`},
+		{"server error is error severity", "/v1/panel?repo=o/r", http.StatusBadGateway, time.Hour, false, `level=ERROR msg=request method=GET path=/v1/panel repo=o/r status=502 duration=`},
+		{"client error is warn severity", "/v1/panel?repo=o/r", http.StatusBadRequest, time.Hour, false, `level=WARN msg=request method=GET path=/v1/panel repo=o/r status=400 duration=`},
+		{"repo value is quoted", "/v1/panel?repo=a%22b%0Ac", http.StatusBadRequest, time.Hour, false, `repo="a\"b\nc" status=400`},
+		{"no repo on route without one", "/nope", http.StatusNotFound, time.Hour, false, `level=WARN msg=request method=GET path=/nope repo="" status=404 duration=`},
+		{"fast success not logged", "/v1/panel?repo=o/r", http.StatusOK, time.Hour, false, ""},
+		{"fast success logged at debug", "/v1/panel?repo=o/r", http.StatusOK, time.Hour, true, `level=DEBUG msg=request method=GET path=/v1/panel repo=o/r status=200 duration=`},
+		{"slow success logged", "/v1/panel?repo=o/r", http.StatusOK, 0, false, `level=WARN msg=request method=GET path=/v1/panel repo=o/r status=200 duration=`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf strings.Builder
-			logger.SetOutput(&buf)
+			lvl := slog.LevelInfo
+			if tc.debug {
+				lvl = slog.LevelDebug
+			}
+			logger = oplog.New(&buf, lvl)
 			slowRequestThreshold = tc.threshold
 			h := instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.code)
@@ -562,9 +572,9 @@ func TestInstrumentLogLine(t *testing.T) {
 // drop the connection, so instrument must count it as a 500, log it, and
 // re-panic so the connection is still aborted.
 func TestInstrumentPanic(t *testing.T) {
-	defer logger.SetOutput(os.Stderr)
 	var buf strings.Builder
-	logger.SetOutput(&buf)
+	logger = oplog.New(&buf, slog.LevelInfo)
+	defer func() { logger = oplog.Default() }()
 	st := &reqStats{}
 	h := instrument(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
@@ -582,7 +592,7 @@ func TestInstrumentPanic(t *testing.T) {
 	if want := `buzzsaw_http_requests_total{route="unmatched",code="500"} 1`; !strings.Contains(out.String(), want) {
 		t.Errorf("metrics missing %q:\n%s", want, out.String())
 	}
-	if want := `status=500`; !strings.Contains(buf.String(), want) || !strings.Contains(buf.String(), `panic="boom"`) {
+	if want := `status=500`; !strings.Contains(buf.String(), want) || !strings.Contains(buf.String(), `panic=boom`) {
 		t.Errorf("log %q missing status and panic value", buf.String())
 	}
 }

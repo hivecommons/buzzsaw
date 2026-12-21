@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"testing"
@@ -359,7 +358,7 @@ func TestReadmitSideEffectFailures(t *testing.T) {
 			ejected(h, st, "h1", "h1", -time.Hour) // green again, past the cool-down
 			var logbuf bytes.Buffer
 			cfg := testCfg(t, &now)
-			cfg.Log = log.New(&logbuf, "", 0)
+			cfg.Log = func(format string, args ...any) { fmt.Fprintf(&logbuf, format, args...) }
 			res := step(t, h, cfg, st).Applied[0]
 			if res.Action != ActReadmit || res.Status != unstick.StatusApplied {
 				t.Fatalf("result = %s/%s, want readmit/applied (%+v)", res.Action, res.Status, res)
