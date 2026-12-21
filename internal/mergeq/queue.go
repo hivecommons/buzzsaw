@@ -95,10 +95,11 @@ type Stats struct {
 	KnownBadEjected int // PRs ejected without a build: same head already failed alone
 	CleanupErrors   int // temp branch deletes that failed while rolling back a build start
 
-	ReviewWaits      int           // PRs whose review wait ended (head became review ready)
-	ReviewWaitTotal  time.Duration // sum of those waits
-	ReviewGateErrors int           // ticks where the review gate could not be read
-	TickErrors       int           // ticks that returned an error (forge, auth or network failure)
+	ReviewWaits       int           // PRs whose review wait ended (head became review ready)
+	ReviewWaitTotal   time.Duration // sum of those waits
+	ReviewGateErrors  int           // ticks where the review gate could not be read
+	TickErrors        int           // ticks that returned an error (forge, auth or network failure)
+	LandCommentErrors int           // landed PRs whose merge notice comment failed to post (the merge stands)
 }
 
 // reviewWait tracks how long one head has waited for its reviews.
@@ -350,12 +351,17 @@ func (q *Queue) invalidateFrom(ctx context.Context, i int) error {
 }
 
 // land fast-forwards a green batch, tells its PRs and removes its branch.
+// A notice that fails to post does not roll the landing back: the base branch
+// already moved, so the failure is only counted in Stats.LandCommentErrors
+// and recorded by the forge decorator's event log.
 func (q *Queue) land(ctx context.Context, b *batch, byNum map[int]forge.PR) error {
 	if err := q.f.FastForward(ctx, q.cfg.Base, b.sha); err != nil {
 		return err
 	}
 	for _, m := range b.members {
-		_ = q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha)))
+		if err := q.f.Comment(ctx, m.Number, fmt.Sprintf("Merged by buzzsaw queue in %s.", short(b.sha))); err != nil {
+			q.stats.LandCommentErrors++
+		}
 		delete(byNum, m.Number)
 	}
 	q.stats.Landed += len(b.members)

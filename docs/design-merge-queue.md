@@ -186,6 +186,12 @@ Event log health: `buzzsaw_queue_event_log_errors_total` counts per lane the wri
 (disk full, volume unmounted). The queue keeps mutating while the log fails, so a non-zero count means the run's audit
 trail has a hole in it and `queue report` under-reports the run; the first failure is also logged to stderr, at most once
 a minute, naming the variant and the error.
+Landing notices: a queue landing is a fast-forward of the base branch, not a PR merge, so the "Merged by buzzsaw queue
+in <sha>." comment is the only trace the queue leaves on the PR. When posting that one comment fails (forge hiccup,
+permissions change, rate limit) the merge stands, and the failure is no longer silent:
+`buzzsaw_queue_land_comment_errors_total` counts it per lane, the event log records a `comment` event per notice with
+the outcome (ok false and the error for a lost one), `queue report` folds lost notices into its "Comments lost" column,
+and one timestamped stderr line names the variant, the PR and the error, like a tick error.
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
 (fake and GitHub) has leftovers from a crashed run deleted; the integration lane runs the same sweep under its own

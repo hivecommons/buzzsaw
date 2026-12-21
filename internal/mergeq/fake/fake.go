@@ -48,6 +48,10 @@ type Forge struct {
 	builds  int
 	// Fail is consulted for every tested tree; default is FailMarker detection.
 	Fail func(files map[string]string) bool
+	// CommentErr, when set before the queue runs, is returned by Comment
+	// instead of recording the comment: the shape of a forge that cannot post
+	// the merge notice (permissions change, rate limit).
+	CommentErr error
 }
 
 // New returns a forge whose base branch holds one empty commit.
@@ -402,6 +406,9 @@ func (f *Forge) ListRefs(_ context.Context, prefix string) ([]string, error) {
 }
 
 func (f *Forge) Comment(_ context.Context, number int, body string) error {
+	if f.CommentErr != nil {
+		return f.CommentErr
+	}
 	f.set(number, func(p *pr) { p.comments = append(p.comments, body) })
 	return nil
 }
