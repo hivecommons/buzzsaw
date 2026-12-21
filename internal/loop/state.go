@@ -14,6 +14,15 @@ const (
 	stateVersion  = 1
 	stateFileMode = 0o600
 	stateDirMode  = 0o755
+
+	// PRRetention is how long the state keeps a PR that is no longer open
+	// before its guard entry is dropped.
+	PRRetention = 30 * 24 * time.Hour
+	// LedgerRetention is how long a ledger entry stays creditable. It is
+	// longer than the scoreboard's merged-PR window, so ageing never costs a
+	// credit; MaxLedger caps the count as a second bound.
+	LedgerRetention = 90 * 24 * time.Hour
+	MaxLedger       = 5000
 )
 
 // PRState is what the loop remembers about one PR between runs. It exists so
@@ -42,7 +51,7 @@ type PRState struct {
 type State struct {
 	Version int              `json:"version"`
 	PRs     map[int]*PRState `json:"prs"`
-	// Ledger is append-only: one entry per applied rerun-failed or
+	// Ledger is append-only between prunes: one entry per applied rerun-failed or
 	// update-branch, so later merges can be credited to unstick.
 	Ledger []LedgerEntry `json:"ledger,omitempty"`
 }
@@ -68,6 +77,38 @@ func (s *State) pr(n int) *PRState {
 		s.PRs[n] = p
 	}
 	return p
+}
+
+// Prune bounds the state. A PR entry is dropped once the PR is absent from
+// open and its last recorded activity is older than PRRetention, so a PR that
+// merges, or briefly drops out of the list, keeps its guards for the window.
+// Ledger entries older than LedgerRetention are dropped, and only the newest
+// MaxLedger are kept.
+func (s *State) Prune(open map[int]bool, now time.Time) {
+	for n, p := range s.PRs {
+		if open[n] {
+			continue
+		}
+		last := p.AdmitAt
+		for _, t := range []time.Time{p.EjectAt, p.TouchedAt} {
+			if t.After(last) {
+				last = t
+			}
+		}
+		if now.Sub(last) > PRRetention {
+			delete(s.PRs, n)
+		}
+	}
+	keep := s.Ledger[:0]
+	for _, e := range s.Ledger {
+		if now.Sub(e.At) <= LedgerRetention {
+			keep = append(keep, e)
+		}
+	}
+	if len(keep) > MaxLedger {
+		keep = keep[len(keep)-MaxLedger:]
+	}
+	s.Ledger = keep
 }
 
 // Clone copies the state so a dry run can observe without changing it.

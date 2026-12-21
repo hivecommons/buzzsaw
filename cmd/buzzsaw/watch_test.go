@@ -101,6 +101,27 @@ func TestWatchMetricsExposition(t *testing.T) {
 				`buzzsaw_loop_actions_applied_total{action="park"} 1`,
 			},
 		},
+		{
+			name:       "recorded state size is exposed",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.recordState(12, 5, 2048)
+			},
+			want: []string{
+				"buzzsaw_loop_state_entries 12",
+				"buzzsaw_loop_state_ledger_entries 5",
+				"buzzsaw_loop_state_file_bytes 2048",
+			},
+		},
+		{
+			name:    "no state gauges until a size is recorded",
+			prefix:  "buzzsaw_unstick_",
+			actions: []string{"merge"},
+			record:  func(m *watchMetrics) {},
+			notWant: []string{"state_entries", "state_file_bytes"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

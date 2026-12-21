@@ -139,6 +139,11 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
+		var size int64
+		if fi, err := os.Stat(path); err == nil {
+			size = fi.Size()
+		}
+		watchlog.metrics.recordState(len(st.PRs), len(st.Ledger), size)
 		if err := writeJSON(stdout, rep); err != nil {
 			watchlog.round(rep.Applied, false)
 			fmt.Fprintln(stderr, "loop:", err)

@@ -268,9 +268,14 @@ func Collect(ctx context.Context, h Host, cfg Config, st *State) (Report, error)
 		return rep, err
 	}
 	labels := map[int][]string{}
+	open := map[int]bool{}
 	for _, p := range memo.prs {
 		labels[p.Number] = p.Labels
+		open[p.Number] = true
 	}
+	// The report copied the ledger above, so pruning here bounds what is
+	// saved without changing this round's report.
+	st.Prune(open, cfg.Now())
 	d := decider{cfg: cfg, st: st, now: cfg.Now()}
 	rep.ReviewGate = ReviewGateNone
 	if cfg.Review != nil {
