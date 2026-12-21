@@ -276,4 +276,25 @@ func (f *Forge) Dequeue(_ context.Context, n int, _ string) error {
 	return nil
 }
 
+// RateBudget and RetryStats forward the source forge's readings. A shadow run
+// spends the same token and adapter the live queue does, and the queue probes
+// these optional interfaces through whatever it holds, decorator included, so
+// a virtual forge that hid them would drop the series from a shadow scrape.
+// Unknown and zero when the source reports none.
+func (f *Forge) RateBudget() (forge.RateBudget, bool) {
+	if r, ok := f.src.in.(forge.RateReporter); ok {
+		return r.RateBudget()
+	}
+	return forge.RateBudget{}, false
+}
+
+func (f *Forge) RetryStats() forge.RetryStats {
+	if r, ok := f.src.in.(forge.RetryReporter); ok {
+		return r.RetryStats()
+	}
+	return forge.RetryStats{}
+}
+
 var _ forge.Forge = (*Forge)(nil)
+var _ forge.RateReporter = (*Forge)(nil)
+var _ forge.RetryReporter = (*Forge)(nil)

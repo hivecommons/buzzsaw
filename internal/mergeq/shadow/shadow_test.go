@@ -94,3 +94,39 @@ func TestShadowInjectedFailureBisects(t *testing.T) {
 		t.Fatalf("every PR is red: want 0 landed, 6 ejected, bisects, got %+v", s)
 	}
 }
+
+// ratedReader reports a request budget the way the github adapter does.
+type ratedReader struct {
+	*reader
+	budget forge.RateBudget
+	known  bool
+}
+
+func (r *ratedReader) RateBudget() (forge.RateBudget, bool) { return r.budget, r.known }
+
+// The queue exposition probes the budget through forge.RateReporter on
+// whatever forge it holds, decorator included, so the virtual forge must
+// forward the source's reading rather than hide it.
+func TestShadowForwardsSourceRateBudget(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	plain := &reader{Forge: fake.New(base, func() time.Time { return now }, ciWall), gone: map[int]bool{}}
+	rated := &ratedReader{reader: plain, known: true,
+		budget: forge.RateBudget{Remaining: 4223, Reset: now.Add(10 * time.Minute)}}
+	cases := []struct {
+		name      string
+		src       Reader
+		want      forge.RateBudget
+		wantKnown bool
+	}{
+		{name: "source reports no budget", src: plain},
+		{name: "source reports its budget", src: rated, want: rated.budget, wantKnown: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, known := New(NewSource(tc.src, 0), Config{CIWall: ciWall}).RateBudget()
+			if known != tc.wantKnown || b != tc.want {
+				t.Fatalf("budget = %+v known=%v, want %+v known=%v", b, known, tc.want, tc.wantKnown)
+			}
+		})
+	}
+}
