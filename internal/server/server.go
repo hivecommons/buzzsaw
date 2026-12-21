@@ -99,6 +99,7 @@ func New(b Backend, opts ...Option) http.Handler {
 		uc.write(w, "unstick")
 		lc.write(w, "loop")
 		writeRateBudget(w)
+		writeGithubRetries(w)
 		writeCacheStats(w)
 		procmetrics.Write(w)
 		if pc == nil {

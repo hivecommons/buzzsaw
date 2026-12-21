@@ -24,6 +24,10 @@ var logger = oplog.Default()
 // exposes; tests may redirect it.
 var rateBudget = ghactions.DefaultBudget
 
+// githubRetries is the process-wide GitHub retry accounting /metrics exposes;
+// tests may redirect it.
+var githubRetries = ghactions.DefaultRetries
+
 // unmatchedRoute labels requests that matched no registered pattern (the mux
 // itself answers 404, 405 or a redirect). The raw path is never a label
 // value, so the route label set stays bounded to the registered patterns
@@ -118,6 +122,24 @@ func writeRateBudget(w io.Writer) {
 	fmt.Fprintln(w, "# HELP buzzsaw_github_rate_reset_seconds Seconds until the GitHub core rate-limit budget resets (measured at exposition).")
 	fmt.Fprintln(w, "# TYPE buzzsaw_github_rate_reset_seconds gauge")
 	fmt.Fprintf(w, "buzzsaw_github_rate_reset_seconds %d\n", max(int64(time.Until(reset).Seconds()), 0))
+}
+
+// writeGithubRetries emits the label-free GitHub retry counters: transport
+// errors and upstream 5xx responses retried by any client in this process,
+// so an upstream degradation is visible in a scrape before it surfaces as
+// slow requests or 502s. Nothing is emitted until a retry has happened, so
+// an absent series means "never retried", not "counter at zero".
+func writeGithubRetries(w io.Writer) {
+	transport, upstream := githubRetries.Snapshot()
+	if transport == 0 && upstream == 0 {
+		return
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_github_transport_retries_total GitHub client retries caused by transport errors (connection failures, timeouts).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_github_transport_retries_total counter")
+	fmt.Fprintf(w, "buzzsaw_github_transport_retries_total %d\n", transport)
+	fmt.Fprintln(w, "# HELP buzzsaw_github_upstream_retries_total GitHub client retries caused by upstream 5xx responses.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_github_upstream_retries_total counter")
+	fmt.Fprintf(w, "buzzsaw_github_upstream_retries_total %d\n", upstream)
 }
 
 // writeCacheStats emits the disk cache family: hit and miss counters per

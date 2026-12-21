@@ -421,6 +421,43 @@ func TestMetricsGitHubRateBudget(t *testing.T) {
 	assertValidExposition(t, body)
 }
 
+// TestMetricsExportsGithubRetries covers the scrapeable signal for an
+// upstream GitHub degradation: every transport error and 5xx response the
+// client retried is counted as a label-free counter, so a 5xx storm or a
+// network partition is visible in a scrape before it surfaces as slow
+// requests or 502s. The series stay absent until a retry has happened, so
+// an absent family means "never retried", not "counter at zero".
+func TestMetricsExportsGithubRetries(t *testing.T) {
+	old := githubRetries
+	githubRetries = &ghactions.Retries{}
+	defer func() { githubRetries = old }()
+	h := New(Backend{})
+	scrape := func() string { return scrapeMetrics(h) }
+	if body := scrape(); strings.Contains(body, "buzzsaw_github_transport_retries_total") || strings.Contains(body, "buzzsaw_github_upstream_retries_total") {
+		t.Fatalf("retry series emitted before any retry:\n%s", body)
+	}
+	githubRetries.ObserveTransportError()
+	githubRetries.ObserveUpstreamError()
+	githubRetries.ObserveUpstreamError()
+	body := scrape()
+	for _, series := range []struct {
+		name string
+		want string
+	}{
+		{"buzzsaw_github_transport_retries_total", "1"},
+		{"buzzsaw_github_upstream_retries_total", "2"},
+	} {
+		m := regexp.MustCompile(`(?m)^` + series.name + ` (\d+)$`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("%s series missing:\n%s", series.name, body)
+		}
+		if m[1] != series.want {
+			t.Errorf("%s = %s, want %s", series.name, m[1], series.want)
+		}
+	}
+	assertValidExposition(t, body)
+}
+
 // TestMetricsExportsDiskCacheStats covers the /metrics wiring: once a disk
 // cache has been used, the hit and miss counters appear per surface (a
 // closed label set) together with the label-free entry and byte gauges, in
