@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,10 +46,11 @@ const defaultDirCacheMax = 4096
 // endpoints are unauthenticated and accept any OWNER/REPO, so the cap bounds
 // how many entries one caller can leave on the cache volume.
 func DirCacheMax() int {
-	if n, err := strconv.Atoi(os.Getenv(DirCacheMaxEnv)); err == nil && n > 0 {
-		return n
+	n, err := strconv.Atoi(os.Getenv(DirCacheMaxEnv))
+	if err != nil || n <= 0 {
+		n = defaultDirCacheMax
 	}
-	return defaultDirCacheMax
+	return n
 }
 
 // DirCache caches JSON files in a local directory. The entries are capped
@@ -228,7 +230,7 @@ func (c DirCache) track(overwritten bool) {
 func (c DirCache) evictLocked(d *cacheDir, max int) {
 	ents := scanCacheDir(c.Dir)
 	if len(ents) > max {
-		sort.Slice(ents, func(i, j int) bool { return ents[i].mod.Before(ents[j].mod) })
+		slices.SortFunc(ents, func(a, b cacheEntry) int { return a.mod.Compare(b.mod) })
 		for _, e := range ents[:len(ents)-max] {
 			os.Remove(filepath.Join(c.Dir, e.name))
 		}

@@ -383,11 +383,7 @@ func TestMetricsGitHubRateBudget(t *testing.T) {
 	rateBudget = &ghactions.Budget{}
 	defer func() { rateBudget = old }()
 	h := New(Backend{})
-	scrape := func() string {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-		return rec.Body.String()
-	}
+	scrape := func() string { return scrapeMetrics(h) }
 	if body := scrape(); strings.Contains(body, "buzzsaw_github_rate_") {
 		t.Fatalf("rate-limit series emitted before any observation:\n%s", body)
 	}
@@ -413,11 +409,7 @@ func TestMetricsGitHubRateBudget(t *testing.T) {
 // series values are parsed and compared, not matched exactly.
 func TestMetricsExportsDiskCacheStats(t *testing.T) {
 	h := New(fakeBackend(t))
-	scrape := func() string {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-		return rec.Body.String()
-	}
+	scrape := func() string { return scrapeMetrics(h) }
 	c := ghactions.DirCache{Dir: t.TempDir()}
 	var v struct{ N int }
 	if c.Load("jobs/o/r/123", &v) {
@@ -453,4 +445,11 @@ func TestMetricsExportsDiskCacheStats(t *testing.T) {
 		}
 	}
 	assertValidExposition(t, body)
+}
+
+// scrapeMetrics returns the body of a GET /metrics against h.
+func scrapeMetrics(h http.Handler) string {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	return rec.Body.String()
 }
