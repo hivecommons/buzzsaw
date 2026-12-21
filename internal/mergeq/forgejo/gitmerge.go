@@ -39,14 +39,18 @@ func (f *Forge) gitRepo(ctx context.Context) (string, error) {
 	if f.gitDir != "" {
 		return f.gitDir, nil
 	}
-	dir := f.c.GitDir
+	dir, owned := f.c.GitDir, false
 	if dir == "" {
 		d, err := os.MkdirTemp("", gitScratchDi)
 		if err != nil {
 			return "", err
 		}
-		dir = d
+		dir, owned = d, true
+		if f.c.Log != nil {
+			f.c.Log("git-merge: scratch repository at %s (removed on shutdown)", dir)
+		}
 	}
+	trackScratch(dir, owned)
 	for _, args := range [][]string{{"init", "--bare", "-q", dir}, {"--git-dir=" + dir, "config", "gc.auto", "0"}} {
 		if _, _, err := f.git(ctx, "", args...); err != nil {
 			return "", err
