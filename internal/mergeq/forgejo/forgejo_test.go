@@ -735,3 +735,49 @@ func TestScratchBranchesAreCleanedUp(t *testing.T) {
 	}
 	var _ forge.Forge = e.fj
 }
+
+// Both hosts send X-RateLimit-Remaining and X-RateLimit-Reset when their rate
+// limiting is configured; a host without it sends no headers and the budget
+// must stay unknown so the queue omits the series instead of reading zero.
+func TestRateBudgetIsReadFromRateLimitHeaders(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    string
+		headers bool
+	}{
+		{name: "forgejo reports the advertised budget", kind: "forgejo", headers: true},
+		{name: "gitea reports the advertised budget", kind: "gitea", headers: true},
+		{name: "host without rate limiting leaves the budget unknown", kind: "forgejo", headers: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.headers {
+					w.Header().Set("X-RateLimit-Remaining", "42")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+				}
+				_, _ = w.Write([]byte(`{"commit":{"id":"abc"}}`))
+			}))
+			defer srv.Close()
+			fj := forgejo.New(forgejo.Config{Kind: tc.kind, BaseURL: srv.URL + "/api/v1", Repo: "o/r", Token: "tok"})
+			if _, known := fj.RateBudget(); known {
+				t.Fatal("budget must be unknown before any response")
+			}
+			tip, err := fj.BaseTip(context.Background(), "main")
+			if err != nil || tip != "abc" {
+				t.Fatalf("tip = %q, err = %v", tip, err)
+			}
+			b, known := fj.RateBudget()
+			if !tc.headers {
+				if known {
+					t.Fatal("budget must stay unknown without the headers")
+				}
+				return
+			}
+			if !known || b.Remaining != 42 || !b.Reset.Equal(reset) {
+				t.Fatalf("budget = %+v, known = %v, want remaining 42 resetting at %v", b, known, reset)
+			}
+		})
+	}
+}
