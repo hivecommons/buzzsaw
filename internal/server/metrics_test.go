@@ -349,6 +349,20 @@ func TestMetricsExportsMemoEntryCounts(t *testing.T) {
 	assertValidExposition(t, body)
 }
 
+// TestMetricsExportsRuntimeAndBuildGauges covers the /metrics wiring: the
+// runtime and build family shared with every other exposition is served
+// next to the domain gauges, so goroutine and heap growth, uptime and the
+// running build are scrapeable from serve.
+func TestMetricsExportsRuntimeAndBuildGauges(t *testing.T) {
+	body := getFrom(New(fakeBackend(t)), "/metrics")
+	for _, family := range []string{"buzzsaw_go_goroutines", "buzzsaw_go_heap_alloc_bytes", "buzzsaw_process_uptime_seconds", "buzzsaw_build_info"} {
+		if !strings.Contains(body, "# TYPE "+family+" gauge\n") {
+			t.Errorf("runtime family %s missing:\n%s", family, body)
+		}
+	}
+	assertValidExposition(t, body)
+}
+
 // waitForMetrics polls /metrics until it contains want or five seconds pass,
 // and returns the last body read.
 func waitForMetrics(h http.Handler, want string) string {
