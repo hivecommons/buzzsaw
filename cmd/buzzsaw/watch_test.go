@@ -1,0 +1,329 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	bzloop "github.com/hivecommons/buzzsaw/internal/loop"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
+	"github.com/hivecommons/buzzsaw/internal/unstick"
+)
+
+// fixedWatchClock returns a clock pinned to start that tests can advance.
+func fixedWatchClock(start time.Time) (func() time.Time, func(time.Duration)) {
+	current := start
+	return func() time.Time { return current }, func(d time.Duration) { current = current.Add(d) }
+}
+
+// mixedRound is one round of apply results shared by the metrics and events
+// tests: an applied admission with a side-effect warning and a failed comment.
+func mixedRound() []unstick.ApplyResult {
+	return []unstick.ApplyResult{
+		{PR: 1, Action: "admit", Status: unstick.StatusApplied, Warnings: []string{"removing buzzsaw/needs-author label: 404"}},
+		{PR: 2, Action: "comment", Status: unstick.StatusError, Detail: "403"},
+	}
+}
+
+// TestWatchMetricsExposition records rounds the way loop and unstick do and
+// checks the exposition: counters by action, the closed label set, the
+// review-gate family only where a gate exists, and the last-success age as a
+// liveness signal.
+func TestWatchMetricsExposition(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		prefix     string
+		actions    []string
+		reviewGate bool
+		record     func(m *watchMetrics)
+		want       []string
+		notWant    []string
+	}{
+		{
+			name:       "loop families after a productive and a failed round",
+			prefix:     "buzzsaw_loop_",
+			actions:    bzloop.DefaultAllow,
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.round(mixedRound(), false, true)
+				m.reviewGateError()
+				m.round(nil, true, false)
+				m.reviewGateError()
+			},
+			want: []string{
+				"buzzsaw_loop_rounds_total 2",
+				`buzzsaw_loop_actions_applied_total{action="admit"} 1`,
+				`buzzsaw_loop_action_failures_total{action="comment"} 1`,
+				`buzzsaw_loop_action_warnings_total{action="admit"} 1`,
+				// the closed action set is stated even at zero, so scrapes stay stable
+				`buzzsaw_loop_actions_applied_total{action="park"} 0`,
+				`buzzsaw_loop_actions_applied_total{action="readmit"} 0`,
+				"buzzsaw_loop_review_gate_errors_total 2",
+				"buzzsaw_loop_killed 1",
+				// the successful round was 90s before the failed one
+				"buzzsaw_loop_last_round_success_seconds 90",
+			},
+		},
+		{
+			name:    "unstick has no review-gate family",
+			prefix:  "buzzsaw_unstick_",
+			actions: []string{unstick.ActMerge, unstick.ActRerunFailed, unstick.ActUpdateBranch},
+			record: func(m *watchMetrics) {
+				m.round([]unstick.ApplyResult{{PR: 3, Action: unstick.ActRerunFailed, Status: unstick.StatusApplied}}, false, true)
+			},
+			want: []string{
+				"buzzsaw_unstick_rounds_total 1",
+				`buzzsaw_unstick_actions_applied_total{action="rerun-failed"} 1`,
+				`buzzsaw_unstick_actions_applied_total{action="merge"} 0`,
+				"buzzsaw_unstick_killed 0",
+			},
+			notWant: []string{"review_gate_errors_total"},
+		},
+		{
+			name:       "an action outside the closed list is still labeled",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.round([]unstick.ApplyResult{{PR: 4, Action: "park", Status: unstick.StatusApplied}}, false, true)
+			},
+			want: []string{
+				`buzzsaw_loop_actions_applied_total{action="admit"} 0`,
+				`buzzsaw_loop_actions_applied_total{action="park"} 1`,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newWatchMetrics(tc.prefix, tc.actions, tc.reviewGate)
+			clock, advance := fixedWatchClock(start)
+			m.now = clock
+			m.lastOK = start
+			tc.record(m)
+			advance(90 * time.Second)
+			var b strings.Builder
+			m.writePrometheus(&b)
+			got := b.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w+"\n") {
+					t.Errorf("missing %q in exposition:\n%s", w, got)
+				}
+			}
+			for _, w := range tc.notWant {
+				if strings.Contains(got, w) {
+					t.Errorf("unexpected %q in exposition:\n%s", w, got)
+				}
+			}
+			// each family is stated exactly once, the shape the Prometheus text parser accepts
+			for _, fam := range []string{"rounds_total", "actions_applied_total", "action_failures_total",
+				"action_warnings_total", "killed", "last_round_success_seconds"} {
+				if n := strings.Count(got, "# HELP "+tc.prefix+fam); n != 1 {
+					t.Errorf("# HELP %s%s stated %d times, want 1:\n%s", tc.prefix, fam, n, got)
+				}
+			}
+		})
+	}
+}
+
+// TestWatchEventsRound checks the event log: one round event plus one event
+// per apply result, in the queue's event schema so obs.Read parses it.
+func TestWatchEventsRound(t *testing.T) {
+	cases := []struct {
+		name    string
+		results []unstick.ApplyResult
+		killed  bool
+		ok      bool
+	}{
+		{
+			name:    "applied with a warning, failed, and a killed round",
+			results: mixedRound(),
+			killed:  true,
+			ok:      false,
+		},
+		{
+			name:    "round that failed before apply",
+			results: nil,
+			ok:      false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			e, closeFn, err := openWatchEvents(path, "loop", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixed := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+			e.now = func() time.Time { return fixed }
+			e.round(tc.results, tc.killed, tc.ok)
+			closeFn()
+
+			fh, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fh.Close()
+			evs, err := obs.Read(fh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1 + len(tc.results)
+			if len(evs) != want {
+				t.Fatalf("got %d events, want %d: %+v", len(evs), want, evs)
+			}
+			round := evs[0]
+			if round.Ev != evRound || round.Variant != "loop" || round.T != fixed || round.OK != tc.ok {
+				t.Errorf("round event = %+v", round)
+			}
+			if !strings.Contains(round.Detail, fmt.Sprintf("applied=%d", len(tc.results))) {
+				t.Errorf("round detail = %q", round.Detail)
+			}
+			for i, r := range tc.results {
+				ev := evs[i+1]
+				if ev.Ev != evAction || ev.PR != r.PR || ev.Variant != "loop" {
+					t.Errorf("action event %d = %+v, want pr %d", i+1, ev, r.PR)
+				}
+				if ev.OK != (r.Status == unstick.StatusApplied) {
+					t.Errorf("action event %d ok = %v for status %s", i+1, ev.OK, r.Status)
+				}
+				if !strings.Contains(ev.Detail, r.Action+" "+r.Status) {
+					t.Errorf("action event %d detail = %q, want it to name %s %s", i+1, ev.Detail, r.Action, r.Status)
+				}
+			}
+		})
+	}
+}
+
+// loopGitHub serves two green, unqueued PRs over the REST paths the loop
+// reads, and accepts every write without changing what it serves, so a
+// --watch run keeps planning the same two admissions each round.
+type loopGitHub struct{}
+
+func (loopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-RateLimit-Remaining", "4000")
+	if r.Method != http.MethodGet {
+		w.Write([]byte(`[]`))
+		return
+	}
+	pr := func(n int, head string) string {
+		return fmt.Sprintf(`{"number":%d,"title":"pr %d","state":"open","user":{"login":"dev","type":"User"},`+
+			`"labels":[],"head":{"sha":%q,"repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}},"mergeable_state":"clean"}`, n, n, head)
+	}
+	switch p := strings.TrimPrefix(r.URL.Path, "/repos/o/r"); {
+	case p == "/git/ref/heads/main":
+		io.WriteString(w, `{"object":{"sha":"base0"}}`)
+	case p == "/pulls":
+		io.WriteString(w, "["+pr(1, "h1")+","+pr(2, "h2")+"]")
+	case p == "/pulls/1":
+		io.WriteString(w, pr(1, "h1"))
+	case p == "/pulls/2":
+		io.WriteString(w, pr(2, "h2"))
+	case strings.HasPrefix(p, "/commits/"):
+		// one check-runs and one status read per head, all green
+		if strings.HasSuffix(p, "/check-runs") {
+			io.WriteString(w, `{"check_runs":[
+				{"name":"build","status":"completed","conclusion":"success","details_url":""},
+				{"name":"test","status":"completed","conclusion":"success","details_url":""},
+				{"name":"lint","status":"completed","conclusion":"success","details_url":""},
+				{"name":"PR Type","status":"completed","conclusion":"success","details_url":""}]}`)
+		} else {
+			io.WriteString(w, `{"statuses":[]}`)
+		}
+	default:
+		io.WriteString(w, `[]`)
+	}
+}
+
+// TestRunLoopServesMetricsAndEvents runs the watch loop against a fake GitHub
+// with -metrics-addr and -events, scrapes the endpoint mid-run, then engages
+// the kill switch and checks the event log the run leaves behind.
+func TestRunLoopServesMetricsAndEvents(t *testing.T) {
+	dir := t.TempDir()
+	killFile := filepath.Join(dir, "kill")
+	t.Setenv(bzloop.KillFileEnv, killFile)
+	// ghforge refuses to open without a token; the fake GitHub never checks it.
+	t.Setenv("GH_TOKEN", "test-token")
+
+	ts := httptest.NewServer(loopGitHub{})
+	defer ts.Close()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen: %v", err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+
+	events := filepath.Join(dir, "events.jsonl")
+	stderr := newSyncBuffer()
+	done := make(chan int, 1)
+	go func() {
+		done <- runLoop([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+			"-apply", "-watch", "-batch", "1", "-interval", "1s", "-no-cache",
+			"-state", filepath.Join(dir, "state.json"), "-metrics-addr", addr, "-events", events},
+			io.Discard, stderr)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	scrape := func() string {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	applied := regexp.MustCompile(`buzzsaw_loop_actions_applied_total\{action="admit"\} ([1-9]\d*)`)
+	var body string
+	for {
+		body = scrape()
+		if applied.FindStringSubmatch(body) != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metrics endpoint never showed an applied admission; last body:\n%s\nstderr:\n%s", body, stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
+		t.Errorf("missing rounds_total family in:\n%s", body)
+	}
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 7 {
+		t.Errorf("loop families stated %d times, want 7:\n%s", n, body)
+	}
+	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
+		t.Errorf("kill switch reported engaged in:\n%s", body)
+	}
+
+	// the kill switch ends the run, so the test leaves no goroutine behind
+	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("watch run did not stop after the kill switch; stderr:\n%s", stderr.String())
+	}
+
+	b, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(b)
+	if !strings.Contains(log, `"ev":"round"`) || !strings.Contains(log, `"ev":"action"`) {
+		t.Errorf("event log is missing round or action events:\n%s", log)
+	}
+	if !strings.Contains(log, `"variant":"loop"`) {
+		t.Errorf("event log is missing the loop variant:\n%s", log)
+	}
+}

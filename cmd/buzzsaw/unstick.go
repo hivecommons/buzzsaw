@@ -16,6 +16,10 @@ import (
 // maxLoopRounds bounds --loop so a persistently failing action cannot spin forever.
 const maxLoopRounds = 100
 
+// unstickMetricsPrefix names unstick's watch metric families, the way the
+// loop's are prefixed buzzsaw_loop_.
+const unstickMetricsPrefix = "buzzsaw_unstick_"
+
 func runUnstick(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("unstick", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -32,6 +36,8 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
 	loop := fs.Bool("loop", false, "with --apply: repeat every interval until nothing is actionable or the kill switch engages")
+	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics on this address while unstick runs (for example :9103)")
+	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	format := fs.String("format", unstick.FormatJSON, "output format: "+strings.Join(unstick.Formats(), " or ")+" (markdown is the weekly dry-run report)")
 	if err := fs.Parse(args); err != nil {
@@ -74,9 +80,25 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	// The watch log gives --loop the same health signal buzzsaw loop --watch
+	// has: metrics on -metrics-addr and, with -events, a JSON-lines history.
+	// unstick reads no review gate, so the exposition has no review-gate
+	// family and its action label set is the executor's closed action list.
+	evlog, closeEvents, err := openWatchEvents(*eventsFile, "unstick", stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "unstick:", err)
+		return 1
+	}
+	defer closeEvents()
+	watchlog := newWatchLog(newWatchMetrics(unstickMetricsPrefix,
+		[]string{unstick.ActMerge, unstick.ActRerunFailed, unstick.ActUpdateBranch}, false), evlog, unstick.Killed)
+	if *metricsAddr != "" {
+		serveMetrics(ctx, *metricsAddr, watchlog.metrics.writePrometheus, stderr)
+	}
 	for round := 1; ; round++ {
 		rep, err := unstick.Collect(ctx, f, cfg)
 		if err != nil {
+			watchlog.round(rep.Applied, false)
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
@@ -86,13 +108,16 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 			aerr = unstick.Apply(ctx, f, cfg, &rep)
 		}
 		if err := writeUnstick(stdout, *format, rep); err != nil {
+			watchlog.round(rep.Applied, false)
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
 		if aerr != nil {
+			watchlog.round(rep.Applied, false)
 			fmt.Fprintln(stderr, "unstick:", aerr)
 			return 1
 		}
+		watchlog.round(rep.Applied, true)
 		if !*loop || !more || round >= maxLoopRounds {
 			return 0
 		}

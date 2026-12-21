@@ -67,6 +67,21 @@ The cool-down applies to an unchanged head. A new head from the author skips it,
 
 Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under the user cache directory). Per PR it keeps re-admit count, last admit time, ejection head and time, touch head and time, comment keys, the parked flag and the append-only ledger. Only `--apply` saves it.
 
+## Observability
+
+`--watch --apply` with the default interval can run for hours, and the per-round JSON report on stdout is a snapshot: nothing aggregates rounds over time. Two flags close that gap, both reusing the queue's machinery:
+
+- `--metrics-addr ADDR` serves Prometheus metrics at `/metrics` while the loop runs (the same helper `buzzsaw queue` uses, retried with backoff when the port is busy). The exposition is prefixed `buzzsaw_loop_`:
+  - `rounds_total` (counter): rounds completed, including failed ones.
+  - `actions_applied_total{action}` and `action_failures_total{action}` (counters): apply results by action. The label set is the closed action list (`admit`, `readmit`, `rerun-failed`, `update-branch`, `comment`, `park`), stated once with zeros so scrapes stay stable.
+  - `action_warnings_total{action}` (counter): side-effect failures on applied actions, the failures the round report records as warnings.
+  - `review_gate_errors_total` (counter): rounds where the review gate could not be read and branch updates were not held.
+  - `killed` (gauge): the kill switch at the last round.
+  - `last_round_success_seconds` (gauge, measured at exposition): seconds since the last round that collected and applied without error; it grows from start, so a stalled or thrashing loop is distinguishable from a productive one from outside the process.
+- `--events FILE` appends the governor's history as JSON lines in the queue's event schema (`internal/mergeq/obs`, variant `loop`): one `round` event per round and one `action` event per apply result, so the history survives the process the way the queue's does. `-` writes to stdout.
+
+`buzzsaw unstick --apply --loop` takes the same two flags with the same shape, prefixed `buzzsaw_unstick_` (it reads no review gate, so there is no review-gate family, and its action label set is the executor's: `merge`, `rerun-failed`, `update-branch`).
+
 ## GET /v1/loop
 
 `buzzsaw serve` exposes `GET /v1/loop` for the panel. It is always a dry run and read only, and returns 501 when no backend is configured. It accepts the same query parameters as `GET /v1/unstick` and returns `LoopReport` (see `docs/openapi.json`):
