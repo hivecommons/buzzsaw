@@ -14,33 +14,73 @@ import (
 // logger is the operational log for the server; tests may redirect it.
 var logger = log.New(os.Stderr, "buzzsaw: ", log.LstdFlags)
 
-// reqStats counts HTTP responses by status code for /metrics.
-type reqStats struct {
-	mu    sync.Mutex
+// unmatchedRoute labels requests that matched no registered pattern (the mux
+// itself answers 404, 405 or a redirect). The raw path is never a label
+// value, so the route label set stays bounded to the registered patterns
+// plus this one even though the /v1 endpoints are unauthenticated.
+const unmatchedRoute = "unmatched"
+
+// routeStats holds one route's response counts and cumulative duration.
+type routeStats struct {
 	codes map[int]uint64
+	count uint64
+	sum   float64 // seconds
 }
 
-func (s *reqStats) inc(code int) {
+// reqStats counts HTTP responses by route and status code and accumulates
+// the request duration per route, for /metrics. The route is the registered
+// mux pattern, so the label set is a fixed set of strings.
+type reqStats struct {
+	mu     sync.Mutex
+	routes map[string]*routeStats
+}
+
+// observe records one served response under route.
+func (s *reqStats) observe(route string, code int, d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.codes == nil {
-		s.codes = map[int]uint64{}
+	if s.routes == nil {
+		s.routes = map[string]*routeStats{}
 	}
-	s.codes[code]++
+	rs := s.routes[route]
+	if rs == nil {
+		rs = &routeStats{codes: map[int]uint64{}}
+		s.routes[route] = rs
+	}
+	rs.codes[code]++
+	rs.count++
+	rs.sum += d.Seconds()
 }
 
 func (s *reqStats) write(w io.Writer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprintln(w, "# HELP buzzsaw_http_requests_total HTTP responses by status code.")
-	fmt.Fprintln(w, "# TYPE buzzsaw_http_requests_total counter")
-	codes := make([]int, 0, len(s.codes))
-	for c := range s.codes {
-		codes = append(codes, c)
+	routes := make([]string, 0, len(s.routes))
+	for route := range s.routes {
+		routes = append(routes, route)
 	}
-	sort.Ints(codes)
-	for _, c := range codes {
-		fmt.Fprintf(w, "buzzsaw_http_requests_total{code=\"%d\"} %d\n", c, s.codes[c])
+	sort.Strings(routes)
+	fmt.Fprintln(w, "# HELP buzzsaw_http_requests_total HTTP responses by route and status code.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_http_requests_total counter")
+	for _, route := range routes {
+		rs := s.routes[route]
+		codes := make([]int, 0, len(rs.codes))
+		for c := range rs.codes {
+			codes = append(codes, c)
+		}
+		sort.Ints(codes)
+		for _, c := range codes {
+			fmt.Fprintf(w, "buzzsaw_http_requests_total{route=%q,code=\"%d\"} %d\n", route, c, rs.codes[c])
+		}
+	}
+	// A summary-style count and sum, with no quantiles: enough to derive the
+	// average latency and the total time spent per endpoint.
+	fmt.Fprintln(w, "# HELP buzzsaw_http_request_duration_seconds Cumulative time spent serving HTTP requests by route.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_http_request_duration_seconds summary")
+	for _, route := range routes {
+		rs := s.routes[route]
+		fmt.Fprintf(w, "buzzsaw_http_request_duration_seconds_count{route=%q} %d\n", route, rs.count)
+		fmt.Fprintf(w, "buzzsaw_http_request_duration_seconds_sum{route=%q} %g\n", route, rs.sum)
 	}
 }
 
@@ -54,12 +94,19 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-// instrument counts every response and logs those with status >= 300.
+// instrument counts every response by route and status, records the request
+// duration, and logs those with status >= 300. The mux sets r.Pattern on the
+// request it dispatches, so it is readable here once the handler returns.
 func instrument(next http.Handler, st *reqStats) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		start := time.Now()
 		next.ServeHTTP(rec, r)
-		st.inc(rec.code)
+		route := r.Pattern
+		if route == "" {
+			route = unmatchedRoute
+		}
+		st.observe(route, rec.code, time.Since(start))
 		if rec.code >= 300 {
 			logger.Printf("%s %q status=%d", r.Method, r.URL.Path, rec.code)
 		}

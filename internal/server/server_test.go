@@ -345,6 +345,48 @@ func TestMetricsExpositionValidAcrossPanels(t *testing.T) {
 	}
 }
 
+// TestMetricsCountsByRouteAndDuration covers the per-route signal: the route
+// label is the registered mux pattern (never the raw path, so junk paths
+// cannot grow the exposition), requests the mux itself rejects with 404 or
+// 405 match no pattern and land under "unmatched", and every route carries
+// a summary-style cumulative count and sum of the request duration.
+func TestMetricsCountsByRouteAndDuration(t *testing.T) {
+	h := New(fakeBackend(t))
+	get := func(method, u string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, u, nil))
+	}
+	get(http.MethodGet, "/v1/size")
+	get(http.MethodGet, "/v1/size?batch=abc") // 400 from the same pattern
+	get(http.MethodGet, "/v1/measure?repo=acme/widgets")
+	get(http.MethodGet, "/no/such/path") // 404, no pattern
+	get(http.MethodPost, "/v1/size")     // 405, no pattern
+	body := getFrom(h, "/metrics")
+	for _, want := range []string{
+		`buzzsaw_http_requests_total{route="GET /v1/size",code="200"} 1`,
+		`buzzsaw_http_requests_total{route="GET /v1/size",code="400"} 1`,
+		`buzzsaw_http_requests_total{route="GET /v1/measure",code="200"} 1`,
+		`buzzsaw_http_requests_total{route="unmatched",code="404"} 1`,
+		`buzzsaw_http_requests_total{route="unmatched",code="405"} 1`,
+		`buzzsaw_http_request_duration_seconds_count{route="GET /v1/size"} 2`,
+		`buzzsaw_http_request_duration_seconds_sum{route="GET /v1/size"}`,
+		`buzzsaw_http_request_duration_seconds_count{route="GET /v1/measure"} 1`,
+		`buzzsaw_http_request_duration_seconds_count{route="unmatched"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q:\n%s", want, body)
+		}
+	}
+	// No series may carry a label set beyond the registered patterns.
+	for _, forbidden := range []string{`route="/no/such/path"`, `route="/v1/size?batch=abc"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("raw path leaked into a route label (%s):\n%s", forbidden, body)
+		}
+	}
+	assertValidExposition(t, body)
+}
+
 // assertValidExposition checks the two rules the Prometheus text format
 // enforces and /metrics must keep: exactly one HELP and one TYPE line per
 // metric family, and exactly one sample per metric and label set.
@@ -570,7 +612,7 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 	for _, want := range []string{
 		`buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`,
 		`buzzsaw_panel_state{repo="o/r"} 2`,
-		`buzzsaw_http_requests_total{code="400"} 1`,
+		`buzzsaw_http_requests_total{route="GET /v1/measure",code="400"} 1`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics missing %q:\n%s", want, body)
