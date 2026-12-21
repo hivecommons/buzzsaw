@@ -364,7 +364,15 @@ func respond(w http.ResponseWriter, v any, err error) {
 	enc.Encode(v)
 }
 
+// fail writes err as the JSON response body and stashes it on the response
+// recorder, so instrument logs the cause next to the status code: the body is
+// gone the moment the caller's client disconnects, and without this a 502
+// from a spent rate limit, a revoked token or a vanished repository is
+// indistinguishable from the log alone.
 func fail(w http.ResponseWriter, code int, err error) {
+	if rec, ok := w.(*statusRecorder); ok {
+		rec.err = err
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
