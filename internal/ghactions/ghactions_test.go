@@ -100,21 +100,13 @@ func TestClientRetries(t *testing.T) {
 			func(w http.ResponseWriter) { w.WriteHeader(502) },
 			respOK}, false, baseBackoff},
 		{"primary rate limit waits until reset", []func(http.ResponseWriter){
-			func(w http.ResponseWriter) {
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				w.Header().Set("X-RateLimit-Reset", "1030")
-				w.WriteHeader(403)
-			},
+			respRateLimited("1030", 403),
 			respOK}, false, 30*time.Second + rateLimitSlack},
 		{"retry-after", []func(http.ResponseWriter){
 			respRetryAfter("5", 429),
 			respOK}, false, 5*time.Second + rateLimitSlack},
 		{"plain 403 fails fast", []func(http.ResponseWriter){func(w http.ResponseWriter) { w.WriteHeader(403) }}, true, 0},
-		{"reset too far away", []func(http.ResponseWriter){func(w http.ResponseWriter) {
-			w.Header().Set("X-RateLimit-Remaining", "0")
-			w.Header().Set("X-RateLimit-Reset", "999999")
-			w.WriteHeader(403)
-		}}, true, 0},
+		{"reset too far away", []func(http.ResponseWriter){respRateLimited("999999", 403)}, true, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,6 +341,14 @@ func TestClientSharesRateBudget(t *testing.T) {
 // below it.
 func respOK(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }
 
+func respRateLimited(reset string, code int) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", reset)
+		w.WriteHeader(code)
+	}
+}
+
 func respRetryAfter(secs string, code int) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) { w.Header().Set("Retry-After", secs); w.WriteHeader(code) }
 }
@@ -362,11 +362,7 @@ func TestClientLogsLongRateLimitWaits(t *testing.T) {
 		wantLog   string // empty means no line is wanted
 	}{
 		{"429 with distant reset logs wait and reset time", []func(w http.ResponseWriter){
-			func(w http.ResponseWriter) {
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				w.Header().Set("X-RateLimit-Reset", "1040")
-				w.WriteHeader(429)
-			},
+			respRateLimited("1040", 429),
 			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
 		}, 0, 1, "github rate limited: waiting 41s, rate limit resets at 1970-01-01T00:17:20Z"},
 		{"long retry-after without a reset logs the wait only", []func(w http.ResponseWriter){
