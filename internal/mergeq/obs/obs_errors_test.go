@@ -146,3 +146,42 @@ func TestEventLogErrorsInSnapshot(t *testing.T) {
 		t.Fatalf("missing %q in\n%s", want, sb.String())
 	}
 }
+
+func TestRecorderCountsEventLogWrites(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		ok         int // writes that succeed before the writer fails
+		logs       int
+		wantEvents uint64
+	}{
+		{"all written", 3, 3, 3},
+		{"failed writes are not counted", 1, 3, 1},
+		{"none", 0, 0, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fake.New("main", func() time.Time { return now }, 10*time.Minute)
+			var buf bytes.Buffer
+			var w interface{ Write([]byte) (int, error) } = &buf
+			if tc.ok < tc.logs {
+				w = &errWriter{ok: tc.ok, err: errors.New("disk full")}
+			}
+			rec := NewRecorder(f, w, "v")
+			rec.Now = func() time.Time { return now }
+			for i := 0; i < tc.logs; i++ {
+				rec.Log(Event{Ev: EvStats})
+			}
+			events, nbytes := rec.EventLogWrites()
+			if events != tc.wantEvents {
+				t.Fatalf("events = %d, want %d", events, tc.wantEvents)
+			}
+			if tc.ok >= tc.logs && nbytes != uint64(buf.Len()) {
+				t.Fatalf("bytes = %d, want %d", nbytes, buf.Len())
+			}
+			if tc.wantEvents == 0 && nbytes != 0 {
+				t.Fatalf("bytes = %d, want 0", nbytes)
+			}
+		})
+	}
+}

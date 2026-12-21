@@ -54,6 +54,9 @@ type Snapshot struct {
 	// so a non-zero count means the run's audit trail has a hole in it and
 	// queue report under-reports the run.
 	EventLogErrors uint64
+
+	// Events and bytes the recorder wrote to the event log successfully.
+	EventLogEvents, EventLogBytes uint64
 }
 
 // Snapshot returns the current metrics.
@@ -86,6 +89,9 @@ func (q *Queue) Snapshot() Snapshot {
 	}
 	if er, ok := q.f.(forge.EventErrorReporter); ok {
 		s.EventLogErrors = er.EventLogErrors()
+	}
+	if er, ok := q.f.(forge.EventStatsReporter); ok {
+		s.EventLogEvents, s.EventLogBytes = er.EventLogWrites()
 	}
 	return s
 }
@@ -122,6 +128,8 @@ var families = []family{
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
 	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
+	{"events_total", "counter", "Events written to the event log (measured).", func(s Snapshot) float64 { return float64(s.EventLogEvents) }},
+	{"event_log_bytes_total", "counter", "Bytes written to the event log (measured), the audit trail's growth rate.", func(s Snapshot) float64 { return float64(s.EventLogBytes) }},
 	{"last_tick_success_seconds", "gauge", lastTickSuccessHelp, func(s Snapshot) float64 { return s.SinceLastTickSuccess.Seconds() }},
 }
 

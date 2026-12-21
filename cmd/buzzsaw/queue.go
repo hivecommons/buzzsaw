@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,14 +39,18 @@ Run "buzzsaw queue <sub> -h" for flags.
 `
 
 const (
-	defaultPoll          = 30 * time.Second
-	defaultMaxWait       = 2 * time.Minute
-	defaultCIWall        = 12 * time.Minute
-	defaultCIMinutes     = 135.0
-	statsEvery           = time.Minute
-	defaultCacheTTL      = 20 * time.Second
-	variantFields        = 3
-	metricsHeaderTimeout = 5 * time.Second
+	defaultPoll      = 30 * time.Second
+	defaultMaxWait   = 2 * time.Minute
+	defaultCIWall    = 12 * time.Minute
+	defaultCIMinutes = 135.0
+	statsEvery       = time.Minute
+	// defaultEventsMaxBytes is the size at which the -events file is rotated;
+	// defaultEventsKeep is how many rotated files are kept next to it.
+	defaultEventsMaxBytes = 512 << 20
+	defaultEventsKeep     = 5
+	defaultCacheTTL       = 20 * time.Second
+	variantFields         = 3
+	metricsHeaderTimeout  = 5 * time.Second
 	// metricsRetryMin and metricsRetryMax bound the backoff between attempts
 	// to bind the metrics listener when it fails (for example, port in use).
 	metricsRetryMin = time.Second
@@ -84,6 +90,8 @@ type queueFlags struct {
 	appID, appInstall                                                                      int64
 	batch, depth, minBatch, lanes, fanout, maxBisect, isoSlots                             int
 	poll, maxWait, duration, listCache                                                     time.Duration
+	eventsMaxBytes                                                                         int64
+	eventsKeep                                                                             int
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
@@ -95,6 +103,8 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&q.listCache, "list-cache", 0, "Forgejo/Gitea only: share one open pull request list between lanes for this long (0 lists once per lane tick)")
 	fs.BoolVar(&q.gitMerge, "git-merge", false, "Forgejo/Gitea only: build each batch with the git binary and push it (needs push access) instead of one scratch pull request per member; falls back to pull requests on git errors")
 	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
+	fs.Int64Var(&q.eventsMaxBytes, "events-max-bytes", defaultEventsMaxBytes, "rotate the -events file to <file>-<timestamp> when a write would pass this size (0 never rotates)")
+	fs.IntVar(&q.eventsKeep, "events-keep", defaultEventsKeep, "rotated -events files to keep (older ones are deleted)")
 	fs.StringVar(&q.label, "label", "queue", "admission label")
 	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label and -admit-any-labels)")
 	fs.StringVar(&q.admitAny, "admit-any-labels", "", "comma list; a PR is admitted when it has any one of them (replaces -label)")
@@ -343,15 +353,62 @@ func (q *queueFlags) githubAdapter() (*github.Forge, error) {
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
+
+	// Set only for a rotating file: the open file, its path, the size at
+	// which it is swapped for a fresh one and how many old files are kept.
+	f    *os.File
+	path string
+	max  int64
+	keep int
+	size int64
+	now  func() time.Time
 }
 
 func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.w.Write(p)
+	if l.f != nil && l.max > 0 && l.size > 0 && l.size+int64(len(p)) > l.max {
+		if err := l.rotate(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := l.w.Write(p)
+	l.size += int64(n)
+	return n, err
+}
+
+// rotate renames the full file to <path>-<timestamp>, continues in a fresh
+// one and deletes rotated files beyond keep. On failure the old file stays
+// open and the write fails, which the recorder counts.
+func (l *lockedWriter) rotate() error {
+	rotated := l.path + "-" + l.now().UTC().Format("20060102T150405.000000000Z")
+	if err := os.Rename(l.path, rotated); err != nil {
+		return err
+	}
+	nf, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		// Put the file back so later writes still land somewhere.
+		_ = os.Rename(rotated, l.path)
+		return err
+	}
+	l.f.Close()
+	l.f, l.w, l.size = nf, nf, 0
+	if old, err := filepath.Glob(l.path + "-*"); err == nil && len(old) > l.keep {
+		sort.Strings(old) // timestamps sort oldest first
+		for _, name := range old[:len(old)-l.keep] {
+			_ = os.Remove(name)
+		}
+	}
+	return nil
 }
 
 func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
+	return openRotatingEvents(path, stdout, 0, 0)
+}
+
+// openRotatingEvents is openEvents with size rotation: a file over maxBytes
+// (0 disables) is renamed aside and keep rotated files are retained.
+func openRotatingEvents(path string, stdout io.Writer, maxBytes int64, keep int) (io.Writer, func(), error) {
 	if path == "-" {
 		return &lockedWriter{w: stdout}, func() {}, nil
 	}
@@ -359,7 +416,16 @@ func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &lockedWriter{w: f}, func() { f.Close() }, nil
+	var size int64
+	if st, err := f.Stat(); err == nil {
+		size = st.Size()
+	}
+	lw := &lockedWriter{w: f, f: f, path: path, max: maxBytes, keep: max(keep, 0), size: size, now: time.Now}
+	return lw, func() {
+		lw.mu.Lock()
+		defer lw.mu.Unlock()
+		lw.f.Close()
+	}, nil
 }
 
 // wireEventErrLog sends a recorder's rate-limited event write failure lines
@@ -512,7 +578,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
 	}
-	w, closeFn, err := openEvents(qf.events, stdout)
+	w, closeFn, err := openRotatingEvents(qf.events, stdout, qf.eventsMaxBytes, qf.eventsKeep)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 1
@@ -623,7 +689,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 2
 	}
-	w, closeFn, err := openEvents(qf.events, stdout)
+	w, closeFn, err := openRotatingEvents(qf.events, stdout, qf.eventsMaxBytes, qf.eventsKeep)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 1

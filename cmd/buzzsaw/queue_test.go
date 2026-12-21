@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -193,5 +195,52 @@ func TestCheckLaneBases(t *testing.T) {
 	f.CreateRef("main-lane-1", root)
 	if err := checkLaneBases(context.Background(), f, "main", laneDefs("main", 2)); err != nil {
 		t.Fatalf("existing lane branches must pass: %v", err)
+	}
+}
+
+func TestOpenRotatingEvents(t *testing.T) {
+	const line = "0123456789\n" // 11 bytes
+	tests := []struct {
+		name      string
+		maxBytes  int64
+		keep      int
+		writes    int
+		wantFiles int // rotated files left next to the current one
+	}{
+		{"rotation disabled", 0, 2, 10, 0},
+		{"rotates once", 25, 2, 3, 1},
+		{"keeps only the newest", 12, 2, 6, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			w, closeFn, err := openRotatingEvents(path, io.Discard, tc.maxBytes, tc.keep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeFn()
+			lw := w.(*lockedWriter)
+			tick := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+			lw.now = func() time.Time { tick = tick.Add(time.Second); return tick }
+			for i := 0; i < tc.writes; i++ {
+				if _, err := w.Write([]byte(line)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, _ := filepath.Glob(path + "-*")
+			if len(old) != tc.wantFiles {
+				t.Fatalf("rotated files = %d (%v), want %d", len(old), old, tc.wantFiles)
+			}
+			cur, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.maxBytes > 0 && int64(len(cur)) > tc.maxBytes {
+				t.Fatalf("current file is %d bytes, want at most %d", len(cur), tc.maxBytes)
+			}
+			if len(cur) == 0 {
+				t.Fatal("appends must continue in the current file")
+			}
+		})
 	}
 }
