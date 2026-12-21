@@ -47,13 +47,18 @@ type ratedForge struct {
 	known  bool
 }
 
+// knownBudgetForge reports 4223 calls left, resetting ten minutes from now.
+func knownBudgetForge(c *clock) ratedForge {
+	return ratedForge{Forge: fake.New(base, c.now, ciDelay), known: true,
+		budget: forge.RateBudget{Remaining: 4223, Reset: time.Now().Add(10 * time.Minute)}}
+}
+
 func (r ratedForge) RateBudget() (forge.RateBudget, bool) { return r.budget, r.known }
 
 // The budget belongs to the shared token, so its series carry no lane label.
 func TestAdapterRateBudgetIsExposedLabelFree(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
-	f := ratedForge{Forge: fake.New(base, c.now, ciDelay), known: true,
-		budget: forge.RateBudget{Remaining: 4223, Reset: time.Now().Add(10 * time.Minute)}}
+	f := knownBudgetForge(c)
 	out := exposition(f, c)
 	if !strings.Contains(out, "buzzsaw_queue_forge_rate_remaining 4223\n") {
 		t.Fatalf("missing label-free remaining gauge in\n%s", out)
@@ -115,8 +120,7 @@ func TestAdapterReadingsSurviveTheRecorder(t *testing.T) {
 			want: []string{"buzzsaw_queue_forge_not_found_retries_total 7\n",
 				"buzzsaw_queue_forge_not_found_exhausted_total 2\n"}},
 		{name: "rate budget reaches the scrape",
-			f: ratedForge{Forge: fake.New(base, c.now, ciDelay), known: true,
-				budget: forge.RateBudget{Remaining: 4223, Reset: time.Now().Add(10 * time.Minute)}},
+			f:    knownBudgetForge(c),
 			want: []string{"buzzsaw_queue_forge_rate_remaining 4223\n"}},
 		{name: "wrapped budget stays omitted until known",
 			f:      ratedForge{Forge: fake.New(base, c.now, ciDelay)},
