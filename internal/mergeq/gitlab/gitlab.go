@@ -22,7 +22,9 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -66,6 +68,11 @@ type Config struct {
 type Forge struct {
 	c   Config
 	api restclient.Client
+
+	mu             sync.Mutex
+	remaining      int
+	remainingKnown bool
+	reset          time.Time
 }
 
 // New fills defaults.
@@ -82,8 +89,37 @@ func New(c Config) *Forge {
 	if c.Token != "" {
 		cl.HeaderName, cl.HeaderVal = "PRIVATE-TOKEN", c.Token
 	}
-	return &Forge{c: c, api: cl}
+	f := &Forge{c: c}
+	cl.OnResponse = f.noteRateLimit
+	f.api = cl
+	return f
 }
+
+// noteRateLimit records the budget GitLab advertises in its RateLimit-Remaining
+// and RateLimit-Reset (epoch seconds) headers.
+func (f *Forge) noteRateLimit(resp *http.Response) {
+	n, err := strconv.Atoi(resp.Header.Get("RateLimit-Remaining"))
+	if err != nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.remaining, f.remainingKnown = n, true
+	if reset, err := strconv.ParseInt(resp.Header.Get("RateLimit-Reset"), 10, 64); err == nil {
+		f.reset = time.Unix(reset, 0)
+	}
+}
+
+// RateBudget implements forge.RateReporter: the request budget GitLab
+// advertised on the latest response, and when its window resets. Known is
+// false until a response has carried the rate-limit headers.
+func (f *Forge) RateBudget() (forge.RateBudget, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return forge.RateBudget{Remaining: f.remaining, Reset: f.reset}, f.remainingKnown
+}
+
+var _ forge.RateReporter = (*Forge)(nil)
 
 func (f *Forge) Kind() string { return "gitlab" }
 
