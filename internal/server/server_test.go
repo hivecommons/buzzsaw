@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -261,5 +262,38 @@ func wantBadRequests(t *testing.T, base, path string) {
 			t.Errorf("%s: status %d, want 400", u, resp.StatusCode)
 		}
 		resp.Body.Close()
+	}
+}
+
+func TestParseRepos(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{"", nil, false},
+		{"o/r", []string{"o/r"}, false},
+		{" o/r , a/b,", []string{"o/r", "a/b"}, false},
+		{"o/r,nope", nil, true},
+		{"../x", nil, true},
+	}
+	for _, tt := range tests {
+		got, err := ParseRepos(tt.in)
+		if (err != nil) != tt.wantErr || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("ParseRepos(%q) = %v, %v; want %v, err %v", tt.in, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+// TestConfiguredKeyMatchesPlainRequest keeps the pinned entry's key equal to
+// the key a plain /v1/panel?repo=REPO request computes, so such a request
+// shares the pinned entry instead of adding a second one.
+func TestConfiguredKeyMatchesPlainRequest(t *testing.T) {
+	src, err := sourceFrom(url.Values{"repo": {"o/r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := configuredKey("o/r"), panelKey(src, diagnose.Options{}); got != want {
+		t.Fatalf("configuredKey = %q; want %q", got, want)
 	}
 }
