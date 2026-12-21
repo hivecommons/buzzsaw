@@ -501,3 +501,13 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 	}
 	assertValidExposition(t, body)
 }
+
+func TestMetricsProcessSeries(t *testing.T) {
+	body := scrapeMetrics(New(Backend{}))
+	for _, name := range []string{"buzzsaw_go_goroutines", "buzzsaw_go_heap_alloc_bytes", "buzzsaw_process_uptime_seconds", "buzzsaw_build_info"} {
+		if !strings.Contains(body, "# TYPE "+name+" gauge") {
+			t.Errorf("%s missing:\n%s", name, body)
+		}
+	}
+	assertValidExposition(t, body)
+}

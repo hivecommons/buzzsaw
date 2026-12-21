@@ -71,6 +71,9 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 			if !strings.Contains(string(body), "buzzsaw_queue_up 1") {
 				t.Fatalf("body %q", body)
 			}
+			if !strings.Contains(string(body), "buzzsaw_build_info{") {
+				t.Fatalf("no runtime/build gauges in %q", body)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

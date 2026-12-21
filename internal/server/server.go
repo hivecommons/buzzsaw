@@ -17,6 +17,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/panel"
+	"github.com/hivecommons/buzzsaw/internal/procmetrics"
 	"github.com/hivecommons/buzzsaw/internal/size"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
@@ -95,6 +96,7 @@ func New(b Backend, opts ...Option) http.Handler {
 		lc.write(w, "loop")
 		writeRateBudget(w)
 		writeCacheStats(w)
+		procmetrics.Write(w)
 		if pc == nil {
 			return
 		}
