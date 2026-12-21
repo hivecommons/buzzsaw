@@ -50,6 +50,9 @@ type Client struct {
 	HeaderVal  string
 	DryRun     bool
 	HTTP       *http.Client
+	// OnResponse, when set, sees the status line and headers of every
+	// response, so an adapter can read rate-limit headers.
+	OnResponse func(*http.Response)
 }
 
 // Do sends one request under BaseURL and decodes a JSON response into out.
@@ -85,6 +88,9 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (int,
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if c.OnResponse != nil {
+		c.OnResponse(resp)
+	}
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		return resp.StatusCode, newAPIError(resp.StatusCode, body)

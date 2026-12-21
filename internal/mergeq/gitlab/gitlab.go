@@ -66,6 +66,8 @@ type Config struct {
 type Forge struct {
 	c   Config
 	api restclient.Client
+
+	rate *forge.RateTracker
 }
 
 // New fills defaults.
@@ -82,8 +84,16 @@ func New(c Config) *Forge {
 	if c.Token != "" {
 		cl.HeaderName, cl.HeaderVal = "PRIVATE-TOKEN", c.Token
 	}
-	return &Forge{c: c, api: cl}
+	rate := forge.NewRateTracker("RateLimit-Remaining", "RateLimit-Reset")
+	cl.OnResponse = rate.Note
+	return &Forge{c: c, api: cl, rate: rate}
 }
+
+// RateBudget implements forge.RateReporter: the budget GitLab advertised in its
+// RateLimit-Remaining and RateLimit-Reset headers on the latest response.
+func (f *Forge) RateBudget() (forge.RateBudget, bool) { return f.rate.Budget() }
+
+var _ forge.RateReporter = (*Forge)(nil)
 
 func (f *Forge) Kind() string { return "gitlab" }
 
