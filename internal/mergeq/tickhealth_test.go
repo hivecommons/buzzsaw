@@ -139,3 +139,28 @@ func TestTickErrorsIgnoreCancellation(t *testing.T) {
 		t.Fatalf("tick errors %d after a cancelled tick, want 0", n)
 	}
 }
+
+// Every counter the integration lane keeps in memory reaches the exposition,
+// so a scrape can tell a lane landing tips from one that is dead but not
+// erroring.
+func TestIntegratorStatsExposed(t *testing.T) {
+	s := mergeq.IntegratorSnapshot{Stats: mergeq.IntegratorStats{
+		Integrations: 3, Builds: 2, Conflicts: 1, Failures: 4, OrphansRemoved: 5, CleanupErrors: 6,
+	}}
+	var sb strings.Builder
+	s.WritePrometheus(&sb)
+	out := sb.String()
+	for _, want := range []string{
+		"# TYPE buzzsaw_queue_integrate_integrations_total counter\n",
+		"buzzsaw_queue_integrate_integrations_total 3\n",
+		"buzzsaw_queue_integrate_builds_total 2\n",
+		"buzzsaw_queue_integrate_conflicts_total 1\n",
+		"buzzsaw_queue_integrate_failures_total 4\n",
+		"buzzsaw_queue_integrate_orphans_removed_total 5\n",
+		"buzzsaw_queue_integrate_cleanup_errors_total 6\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("exposition missing %q:\n%s", want, out)
+		}
+	}
+}

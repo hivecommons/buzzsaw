@@ -58,9 +58,33 @@ func (g *Integrator) Snapshot() IntegratorSnapshot {
 	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now())}
 }
 
-// WritePrometheus writes the integration lane's tick health in the Prometheus
-// text format, under names that do not collide with the per-lane families.
+// integratorFamily is one counter family of the integration lane exposition.
+type integratorFamily struct {
+	name string
+	help string
+	val  func(IntegratorStats) int
+}
+
+// integratorFamilies lists the integration lane's counters in exposition
+// order. Everything the lane counts in memory is exposed here, so a scrape can
+// tell a lane that is landing tips from one that is dead but not erroring.
+var integratorFamilies = []integratorFamily{
+	{"integrations_total", "Lane tips landed on the trunk.", func(st IntegratorStats) int { return st.Integrations }},
+	{"builds_total", "Integration builds started.", func(st IntegratorStats) int { return st.Builds }},
+	{"conflicts_total", "Lane tips that could not merge onto the trunk.", func(st IntegratorStats) int { return st.Conflicts }},
+	{"failures_total", "Integration builds that went red.", func(st IntegratorStats) int { return st.Failures }},
+	{"orphans_removed_total", "Integration branches from an earlier run deleted at start.", func(st IntegratorStats) int { return st.OrphansRemoved }},
+	{"cleanup_errors_total", "Integration branch deletes that failed while rolling back a build start; the ref stays until the next restart.", func(st IntegratorStats) int { return st.CleanupErrors }},
+}
+
+// WritePrometheus writes the integration lane's counters and tick health in
+// the Prometheus text format, under names that do not collide with the
+// per-lane families.
 func (s IntegratorSnapshot) WritePrometheus(w io.Writer) {
+	for _, f := range integratorFamilies {
+		fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_%s %s\n# TYPE buzzsaw_queue_integrate_%s counter\nbuzzsaw_queue_integrate_%s %d\n",
+			f.name, f.help, f.name, f.name, f.val(s.Stats))
+	}
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_tick_errors_total %s\n# TYPE buzzsaw_queue_integrate_tick_errors_total counter\nbuzzsaw_queue_integrate_tick_errors_total %d\n",
 		tickErrorsHelp, s.TickErrors)
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_last_tick_success_seconds %s\n# TYPE buzzsaw_queue_integrate_last_tick_success_seconds gauge\nbuzzsaw_queue_integrate_last_tick_success_seconds %g\n",
