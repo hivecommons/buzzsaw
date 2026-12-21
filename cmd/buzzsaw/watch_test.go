@@ -319,8 +319,8 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 7 {
-		t.Errorf("loop families stated %d times, want 7:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 10 {
+		t.Errorf("loop families stated %d times, want 10:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
