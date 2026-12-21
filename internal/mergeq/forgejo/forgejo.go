@@ -90,6 +90,7 @@ type Forge struct {
 	c     Config
 	api   restclient.Client
 	stats counters
+	rate  *forge.RateTracker
 
 	snapMu sync.Mutex
 	snap   []pullJSON
@@ -131,8 +132,18 @@ func New(c Config) *Forge {
 	if c.Token != "" {
 		cl.HeaderName, cl.HeaderVal = "Authorization", "token "+c.Token
 	}
-	return &Forge{c: c, api: cl}
+	rate := forge.NewRateTracker("X-RateLimit-Remaining", "X-RateLimit-Reset")
+	cl.OnResponse = rate.Note
+	return &Forge{c: c, api: cl, rate: rate}
 }
+
+// RateBudget implements forge.RateReporter: the budget the host advertised in
+// its X-RateLimit-Remaining and X-RateLimit-Reset headers on the latest
+// response. A host with rate limiting disabled sends no headers, so the budget
+// stays unknown and the queue omits the series.
+func (f *Forge) RateBudget() (forge.RateBudget, bool) { return f.rate.Budget() }
+
+var _ forge.RateReporter = (*Forge)(nil)
 
 func (f *Forge) Kind() string { return f.c.Kind }
 
