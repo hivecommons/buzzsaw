@@ -82,6 +82,8 @@ Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under
 
 `buzzsaw unstick --apply --loop` takes the same two flags with the same shape, prefixed `buzzsaw_unstick_` (it reads no review gate, so there is no review-gate family, and its action label set is the executor's: `merge`, `rerun-failed`, `update-branch`).
 
+Both expositions also carry the Go runtime and build gauges every buzzsaw `/metrics` endpoint shares (see the README): `buzzsaw_go_goroutines`, `buzzsaw_go_heap_alloc_bytes`, `buzzsaw_process_uptime_seconds` and `buzzsaw_build_info{version}`, label-free except the closed one-value version label and measured at exposition, so process health and the running build are scrapeable from a watch loop the way they are from serve.
+
 ## GET /v1/loop
 
 `buzzsaw serve` exposes `GET /v1/loop` for the panel. It is always a dry run and read only, and returns 501 when no backend is configured. It accepts the same query parameters as `GET /v1/unstick` and returns `LoopReport` (see `docs/openapi.json`):

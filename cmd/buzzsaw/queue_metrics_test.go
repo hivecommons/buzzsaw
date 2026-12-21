@@ -82,6 +82,41 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 
 var timestamped = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
 
+// serveMetrics prefixes every exposition with the shared runtime and build
+// gauges, so a queue, shadow, loop or unstick endpoint answers the process
+// health questions serve answers: goroutine and heap growth before an OOM
+// kill, uptime, and which build is serving.
+func TestServeMetricsCarriesRuntimeAndBuildGauges(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen: %v", err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, io.Discard)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			for _, family := range []string{"buzzsaw_go_goroutines", "buzzsaw_go_heap_alloc_bytes", "buzzsaw_process_uptime_seconds", "buzzsaw_build_info"} {
+				if !strings.Contains(string(body), "# TYPE "+family+" gauge\n") {
+					t.Errorf("runtime family %s missing:\n%s", family, body)
+				}
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metrics endpoint never answered: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // failingAPI answers every request with a 500, the shape of a shadow run
 // whose token was revoked: ticks error and the metrics endpoint must answer
 // anyway, because that is the only place tick_errors_total shows.

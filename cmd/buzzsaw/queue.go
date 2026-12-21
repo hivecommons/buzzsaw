@@ -25,6 +25,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/shadow"
+	"github.com/hivecommons/buzzsaw/internal/procmetrics"
 )
 
 const queueUsage = `Usage:
@@ -265,6 +266,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		procmetrics.Write(w)
 		write(w)
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
