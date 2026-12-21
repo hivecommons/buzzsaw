@@ -98,17 +98,17 @@ func TestClientRetries(t *testing.T) {
 	}{
 		{"server error then ok", []func(http.ResponseWriter){
 			func(w http.ResponseWriter) { w.WriteHeader(502) },
-			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }}, false, baseBackoff},
+			respOK}, false, baseBackoff},
 		{"primary rate limit waits until reset", []func(http.ResponseWriter){
 			func(w http.ResponseWriter) {
 				w.Header().Set("X-RateLimit-Remaining", "0")
 				w.Header().Set("X-RateLimit-Reset", "1030")
 				w.WriteHeader(403)
 			},
-			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }}, false, 30*time.Second + rateLimitSlack},
+			respOK}, false, 30*time.Second + rateLimitSlack},
 		{"retry-after", []func(http.ResponseWriter){
-			func(w http.ResponseWriter) { w.Header().Set("Retry-After", "5"); w.WriteHeader(429) },
-			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }}, false, 5*time.Second + rateLimitSlack},
+			respRetryAfter("5", 429),
+			respOK}, false, 5*time.Second + rateLimitSlack},
 		{"plain 403 fails fast", []func(http.ResponseWriter){func(w http.ResponseWriter) { w.WriteHeader(403) }}, true, 0},
 		{"reset too far away", []func(http.ResponseWriter){func(w http.ResponseWriter) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -347,6 +347,12 @@ func TestClientSharesRateBudget(t *testing.T) {
 // TestClientLogsLongRateLimitWaits covers the one log line a wait above
 // waitLogThreshold produces on the throttle and the 429 path, and the silence
 // below it.
+func respOK(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) }
+
+func respRetryAfter(secs string, code int) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) { w.Header().Set("Retry-After", secs); w.WriteHeader(code) }
+}
+
 func TestClientLogsLongRateLimitWaits(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -364,12 +370,12 @@ func TestClientLogsLongRateLimitWaits(t *testing.T) {
 			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
 		}, 0, 1, "github rate limited: waiting 41s, rate limit resets at 1970-01-01T00:17:20Z"},
 		{"long retry-after without a reset logs the wait only", []func(w http.ResponseWriter){
-			func(w http.ResponseWriter) { w.Header().Set("Retry-After", "60"); w.WriteHeader(429) },
-			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
+			respRetryAfter("60", 429),
+			respOK,
 		}, 0, 1, "github rate limited: waiting 1m1s"},
 		{"short retry-after stays silent", []func(w http.ResponseWriter){
-			func(w http.ResponseWriter) { w.Header().Set("Retry-After", "5"); w.WriteHeader(429) },
-			func(w http.ResponseWriter) { fmt.Fprint(w, `{"ok":true}`) },
+			respRetryAfter("5", 429),
+			respOK,
 		}, 0, 1, ""},
 		{"throttle on a low budget logs the wait", []func(w http.ResponseWriter){
 			func(w http.ResponseWriter) {
