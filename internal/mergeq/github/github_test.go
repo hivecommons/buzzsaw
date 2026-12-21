@@ -269,29 +269,6 @@ func TestRateLimitWaitsForReset(t *testing.T) {
 	}
 }
 
-// The budget the adapter parses off every response must be readable, not
-// discarded: the queue exposition and the unstick gate both depend on it.
-func TestRateBudgetReportedFromHeaders(t *testing.T) {
-	reset := time.Now().Add(90 * time.Minute).Truncate(time.Second)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-RateLimit-Remaining", "4223")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
-		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
-	}))
-	defer srv.Close()
-	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
-	if _, known := g.RateBudget(); known {
-		t.Fatal("budget must be unknown before any response")
-	}
-	if _, err := g.BaseTip(context.Background(), "main"); err != nil {
-		t.Fatal(err)
-	}
-	b, known := g.RateBudget()
-	if !known || b.Remaining != 4223 || !b.Reset.Equal(reset) {
-		t.Fatalf("budget = %+v known=%v, want remaining 4223 and reset %v", b, known, reset)
-	}
-}
-
 // A wait long enough to look like a stall is announced before it blocks, so
 // an operator can tell a spent budget from an unreachable host; short waits
 // are normal pacing and log nothing. The context cuts each wait short; the

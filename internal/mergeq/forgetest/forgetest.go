@@ -9,7 +9,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -273,4 +275,35 @@ func LiveCall(t *testing.T, method, full, hdrName, hdrVal string, in, out any) i
 		t.Fatalf("%s %s: HTTP %d: %s", method, full, resp.StatusCode, body)
 	}
 	return resp.StatusCode
+}
+
+// RateBudgetFromHeaders checks the contract every forge.RateReporter shares:
+// the budget is unknown before any response, and afterwards it is the one the
+// host advertised in remainingHeader and resetHeader. open wires an adapter
+// to the test host; BaseTip is the one request it makes.
+func RateBudgetFromHeaders(t *testing.T, remainingHeader, resetHeader, body string,
+	open func(baseURL string) forge.Forge) {
+	t.Helper()
+	reset := time.Now().Add(time.Minute).Truncate(time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(remainingHeader, "1987")
+		w.Header().Set(resetHeader, strconv.FormatInt(reset.Unix(), 10))
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	f := open(srv.URL)
+	rep, ok := f.(forge.RateReporter)
+	if !ok {
+		t.Fatalf("%T does not implement forge.RateReporter", f)
+	}
+	if _, known := rep.RateBudget(); known {
+		t.Fatal("budget must be unknown before any response")
+	}
+	if _, err := f.BaseTip(context.Background(), "main"); err != nil {
+		t.Fatal(err)
+	}
+	b, known := rep.RateBudget()
+	if !known || b.Remaining != 1987 || !b.Reset.Equal(reset) {
+		t.Fatalf("budget = %+v known=%v, want remaining 1987 and reset %v", b, known, reset)
+	}
 }

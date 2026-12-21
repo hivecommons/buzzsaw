@@ -81,12 +81,10 @@ var ErrDryRun = errors.New("github: dry run, write refused")
 
 // Forge is the GitHub adapter.
 type Forge struct {
-	c              Config
-	mu             sync.Mutex
-	until          time.Time // do not call the API before this: the rate limit is spent
-	remaining      int       // last X-RateLimit-Remaining seen, valid when remainingKnown
-	reset          time.Time // last X-RateLimit-Reset seen, valid when remainingKnown
-	remainingKnown bool
+	c     Config
+	mu    sync.Mutex
+	until time.Time          // do not call the API before this: the rate limit is spent
+	rate  *forge.RateTracker // last X-RateLimit-Remaining and -Reset seen
 }
 
 // New fills defaults.
@@ -110,7 +108,7 @@ func New(c Config) *Forge {
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: httpTimeout}
 	}
-	return &Forge{c: c}
+	return &Forge{c: c, rate: forge.NewRateTracker("X-RateLimit-Remaining", "X-RateLimit-Reset")}
 }
 
 func (g *Forge) Kind() string { return "github" }
@@ -163,7 +161,7 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	g.noteRateLimit(resp, body)
-	g.noteRemaining(resp)
+	g.rate.Note(resp)
 	if resp.StatusCode >= 300 {
 		msg := string(body)
 		if len(msg) > maxErrBody {
@@ -217,34 +215,15 @@ func (g *Forge) noteRateLimit(resp *http.Response, body []byte) {
 	g.mu.Unlock()
 }
 
-func (g *Forge) noteRemaining(resp *http.Response) {
-	n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
-	if err != nil {
-		return
-	}
-	g.mu.Lock()
-	g.remaining, g.remainingKnown = n, true
-	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-		g.reset = time.Unix(reset, 0)
-	}
-	g.mu.Unlock()
-}
-
 // RateRemaining is the request budget GitHub reported on the latest response.
 func (g *Forge) RateRemaining() (int, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.remaining, g.remainingKnown
+	b, known := g.rate.Budget()
+	return b.Remaining, known
 }
 
-// RateBudget implements forge.RateReporter: the request budget GitHub
-// advertised on the latest response, and when its window resets. Known is
-// false until a response has carried the rate-limit headers.
-func (g *Forge) RateBudget() (forge.RateBudget, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return forge.RateBudget{Remaining: g.remaining, Reset: g.reset}, g.remainingKnown
-}
+// RateBudget implements forge.RateReporter: the budget GitHub advertised in its
+// X-RateLimit-Remaining and X-RateLimit-Reset headers on the latest response.
+func (g *Forge) RateBudget() (forge.RateBudget, bool) { return g.rate.Budget() }
 
 // Request is one REST call under /repos/OWNER/REPO, sharing the adapter's auth,
 // dry-run guard and rate-limit handling. It returns the HTTP status.
