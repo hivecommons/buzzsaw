@@ -41,6 +41,13 @@ type Snapshot struct {
 	// forge that reports none).
 	ForgeRetries forge.RetryStats
 	HasRetries   bool
+
+	// ForgeRate is the adapter's request budget, also shared by every lane
+	// (zero for a forge that reports none). HasRate is false until a
+	// response has carried the budget headers, so the series stays omitted
+	// rather than reading zero.
+	ForgeRate forge.RateBudget
+	HasRate   bool
 }
 
 // Snapshot returns the current metrics.
@@ -67,6 +74,9 @@ func (q *Queue) Snapshot() Snapshot {
 	s.ReviewNext = append([]int(nil), q.rv.next...)
 	if r, ok := q.f.(forge.RetryReporter); ok {
 		s.ForgeRetries, s.HasRetries = r.RetryStats(), true
+	}
+	if r, ok := q.f.(forge.RateReporter); ok {
+		s.ForgeRate, s.HasRate = r.RateBudget()
 	}
 	return s
 }
@@ -120,18 +130,35 @@ var forgeFamilies = []family{
 	{"forge_reused_pulls_total", "counter", "Scratch pull requests found already open and merged instead of recreated.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Reused) }},
 }
 
+// rateFamilies are the adapter's request budget, adapter-wide like the retry
+// counters and likewise written once without a lane label. They are omitted
+// until a response has carried the budget headers, so an absent series means
+// "never observed", not "budget spent".
+var rateFamilies = []family{
+	{"forge_rate_remaining", "gauge", "Requests left in the forge token budget (measured from response headers).", func(s Snapshot) float64 { return float64(s.ForgeRate.Remaining) }},
+	{"forge_rate_reset_seconds", "gauge", "Seconds until the forge token budget resets (measured at exposition).", func(s Snapshot) float64 { return max(time.Until(s.ForgeRate.Reset).Seconds(), 0) }},
+}
+
+// writeOnce states each adapter-wide family once and writes one sample from
+// the first snapshot that carries the reading, so those series need no lane
+// label: every lane shares one adapter.
+func writeOnce(w io.Writer, snaps []labelled, has func(Snapshot) bool, fams []family) {
+	for _, s := range snaps {
+		if !has(s.snap) {
+			continue
+		}
+		for _, f := range fams {
+			fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\nbuzzsaw_queue_%s %g\n", f.name, f.help, f.name, f.kind, f.name, f.val(s.snap))
+		}
+		return
+	}
+}
+
 // writeFamilies states each metric family once and writes one sample per
 // snapshot, so several queues can share one endpoint.
 func writeFamilies(w io.Writer, snaps []labelled) {
-	for _, s := range snaps {
-		if !s.snap.HasRetries {
-			continue
-		}
-		for _, f := range forgeFamilies {
-			fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\nbuzzsaw_queue_%s %g\n", f.name, f.help, f.name, f.kind, f.name, f.val(s.snap))
-		}
-		break
-	}
+	writeOnce(w, snaps, func(s Snapshot) bool { return s.HasRetries }, forgeFamilies)
+	writeOnce(w, snaps, func(s Snapshot) bool { return s.HasRate }, rateFamilies)
 	for _, f := range families {
 		fmt.Fprintf(w, "# HELP buzzsaw_queue_%s %s\n# TYPE buzzsaw_queue_%s %s\n", f.name, f.help, f.name, f.kind)
 		for _, s := range snaps {

@@ -119,6 +119,28 @@ type RetryReporter interface {
 	RetryStats() RetryStats
 }
 
+// RateBudget is the request budget a host advertised on its latest response.
+type RateBudget struct {
+	Remaining int       // requests left before the window resets
+	Reset     time.Time // when the window resets; the zero time when unknown
+}
+
+// RateReporter is optional: an adapter that spends a shared request budget
+// reports how much is left and when it resets. Known is false until a
+// response has carried the budget headers, so a caller can tell "never
+// observed" from "budget spent".
+type RateReporter interface {
+	RateBudget() (RateBudget, bool)
+}
+
+// Logf writes one adapter diagnostic through log when it is set, so adapters
+// share the nil check instead of each carrying a copy of it.
+func Logf(log func(format string, args ...any), format string, args ...any) {
+	if log != nil {
+		log(format, args...)
+	}
+}
+
 // FileLister is optional: a forge that can list the files a PR changes lets
 // path and CODEOWNERS routers place PRs in lanes.
 type FileLister interface {

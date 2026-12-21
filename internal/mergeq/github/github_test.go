@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -265,6 +266,77 @@ func TestRateLimitWaitsForReset(t *testing.T) {
 	}
 	if time.Since(start) < 500*time.Millisecond {
 		t.Fatal("second call must wait for the reset instead of hitting the API")
+	}
+}
+
+// The budget the adapter parses off every response must be readable, not
+// discarded: the queue exposition and the unstick gate both depend on it.
+func TestRateBudgetReportedFromHeaders(t *testing.T) {
+	reset := time.Now().Add(90 * time.Minute).Truncate(time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "4223")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	if _, known := g.RateBudget(); known {
+		t.Fatal("budget must be unknown before any response")
+	}
+	if _, err := g.BaseTip(context.Background(), "main"); err != nil {
+		t.Fatal(err)
+	}
+	b, known := g.RateBudget()
+	if !known || b.Remaining != 4223 || !b.Reset.Equal(reset) {
+		t.Fatalf("budget = %+v known=%v, want remaining 4223 and reset %v", b, known, reset)
+	}
+}
+
+// A wait long enough to look like a stall is announced before it blocks, so
+// an operator can tell a spent budget from an unreachable host; short waits
+// are normal pacing and log nothing. The context cuts each wait short; the
+// line, if any, is written when the wait begins.
+func TestRateLimitWaitLogging(t *testing.T) {
+	cases := []struct {
+		name     string
+		resetIn  time.Duration
+		wantLine bool
+	}{
+		{name: "wait above threshold logs one line", resetIn: time.Minute, wantLine: true},
+		{name: "short wait is normal pacing and logs nothing", resetIn: time.Second, wantLine: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []string
+			reset := time.Now().Add(tc.resetIn)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix()+1, 10))
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer srv.Close()
+			g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", Log: func(format string, args ...any) {
+				lines = append(lines, fmt.Sprintf(format, args...))
+			}})
+			if _, err := g.BaseTip(context.Background(), "main"); err == nil {
+				t.Fatal("first call is rate limited")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			if _, err := g.BaseTip(ctx, "main"); err == nil {
+				t.Fatal("second call must wait for the reset")
+			}
+			if !tc.wantLine {
+				if len(lines) != 0 {
+					t.Fatalf("short wait logged %q, want nothing", lines)
+				}
+				return
+			}
+			wantReset := time.Unix(reset.Unix()+1, 0).Add(2 * time.Second).Format(time.RFC3339)
+			if len(lines) != 1 || !strings.Contains(lines[0], "rate budget spent") || !strings.Contains(lines[0], wantReset) {
+				t.Fatalf("logged %q, want one line naming the wait and the reset at %s", lines, wantReset)
+			}
+		})
 	}
 }
 
