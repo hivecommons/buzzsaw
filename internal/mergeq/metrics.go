@@ -123,6 +123,7 @@ var families = []family{
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
 	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
+	{"land_comment_errors_total", "counter", "Merge notice comments on landed PRs that failed to post; the merge stands but the PR carries no trace of it.", func(s Snapshot) float64 { return float64(s.Stats.LandCommentErrors) }},
 	{"last_tick_success_seconds", "gauge", lastTickSuccessHelp, func(s Snapshot) float64 { return s.SinceLastTickSuccess.Seconds() }},
 }
 

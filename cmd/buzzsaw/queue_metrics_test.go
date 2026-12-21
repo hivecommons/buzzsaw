@@ -217,3 +217,32 @@ func TestLoopLogsTimestampedTickErrors(t *testing.T) {
 		t.Fatal("tick errors were not counted")
 	}
 }
+
+// A merge notice that fails to post is logged to stderr with a timestamp,
+// like a tick error, so a PR merged without the only trace the queue leaves
+// on it is visible without scraping metrics.
+func TestLoopLogsTimestampedCommentFailures(t *testing.T) {
+	f := fake.New("main", time.Now, 0)
+	f.CommentErr = errors.New("403 Resource not accessible by integration")
+	rec := obs.NewRecorder(f, io.Discard, "live")
+	q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 1, Depth: 1, MaxWait: time.Minute})
+	f.AddPR(1, "main", map[string]string{"f": "x"}, 0)
+	f.Enqueue(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	stderr := newSyncBuffer()
+	wireRecorderLogs(rec, stderr)
+	loop(ctx, q, rec, 10*time.Millisecond, stderr)
+
+	if !f.Merged(1, "main") {
+		t.Fatal("the PR must land: a failed notice must not roll back the merge")
+	}
+	out := stderr.String()
+	line := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} live merge notice on PR #1: 403 Resource not accessible by integration$`)
+	if !line.MatchString(out) {
+		t.Fatalf("want a timestamped merge notice failure line, got %q", out)
+	}
+	if n := q.Stats().LandCommentErrors; n != 1 {
+		t.Fatalf("LandCommentErrors = %d, want 1", n)
+	}
+}
