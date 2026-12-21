@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/history"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/stats"
@@ -34,7 +34,7 @@ var (
 )
 
 // historyLogf logs history store write failures; tests may redirect it.
-var historyLogf = log.Printf
+var historyLogf = oplog.Errorf
 
 // noteHistoryError records one failed history store write for the source's
 // repo: the panel keeps serving without its trend series, so the failure must

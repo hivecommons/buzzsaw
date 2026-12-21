@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
 // API is the GitHub REST surface the adapter needs. Tests use a fake.
@@ -181,7 +182,7 @@ func (c *Client) observe(resp *http.Response) {
 
 // NewClient builds a client for api.github.com.
 func NewClient(token string) *Client {
-	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: log.Printf, budget: DefaultBudget}
+	return &Client{BaseURL: defaultBaseURL, Token: token, HTTP: &http.Client{Timeout: requestTimeout}, Sleep: sleepCtx, Now: time.Now, RateFloor: rateFloor(), Logf: oplog.Warnf, budget: DefaultBudget}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

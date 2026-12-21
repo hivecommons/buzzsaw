@@ -38,6 +38,11 @@ spec:
                 secretKeyRef:
                   name: buzzsaw-github
                   key: token
+            # Operational log verbosity: debug, info (the default), warn or
+            # error. debug also logs one line per served request; the level
+            # tags every line so a log pipeline can route on severity.
+            # - name: BUZZSAW_LOG_LEVEL
+            #   value: info
           ports:
             - name: http
               containerPort: 8088

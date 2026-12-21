@@ -235,14 +235,14 @@ func Serve(ctx context.Context, addr string, h http.Handler) error {
 	go func() { errc <- srv.ListenAndServe() }()
 	select {
 	case err := <-errc:
-		logger.Printf("listen failed: %v", err)
+		logger.Error("listen failed", "error", err)
 		return err
 	case <-ctx.Done():
 		sctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 		err := srv.Shutdown(sctx)
 		if err != nil {
-			logger.Printf("shutdown failed: %v", err)
+			logger.Error("shutdown failed", "error", err)
 		}
 		return err
 	}

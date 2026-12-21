@@ -1,21 +1,23 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
-// logger is the operational log for the server; tests may redirect it.
-var logger = log.New(os.Stderr, "buzzsaw: ", log.LstdFlags)
+// logger is the operational log for the server: leveled (severity on every
+// line, verbosity from BUZZSAW_LOG_LEVEL); tests may redirect it.
+var logger = oplog.Default()
 
 // rateBudget is the process-wide GitHub core rate-limit budget /metrics
 // exposes; tests may redirect it.
@@ -181,10 +183,26 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// requestSeverity classifies one served response: 5xx are errors, anything
+// else at or above 300 and slow successes are degraded-but-serving (warn),
+// and every other success is logged only at debug verbosity, so raising
+// BUZZSAW_LOG_LEVEL=debug shows the per-request lines without editing code.
+func requestSeverity(code int, elapsed time.Duration) slog.Level {
+	switch {
+	case code >= 500:
+		return slog.LevelError
+	case code >= 300, elapsed >= slowRequestThreshold:
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
+}
+
 // instrument counts every response by route and status, records the request
-// duration, and logs those with status >= 300 or slower than
-// slowRequestThreshold, with the repo query value and the measured duration. The mux sets r.Pattern on the
-// request it dispatches, so it is readable here once the handler returns.
+// duration, and logs the request with the repo query value and the measured
+// duration. Errors (5xx), other non-2xx and slow successes are logged at the
+// default verbosity; every response is logged at debug. The mux sets
+// r.Pattern on the request it dispatches, so it is readable here once the
+// handler returns.
 func instrument(next http.Handler, st *reqStats) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
@@ -206,17 +224,17 @@ func instrument(next http.Handler, st *reqStats) http.Handler {
 			}
 			elapsed := time.Since(start)
 			st.observe(route, code, elapsed)
-			if panicked != nil || code >= 300 || elapsed >= slowRequestThreshold {
-				// repo is quoted so anything a caller puts in the unauthenticated
-				// query parameter stays on one bounded field; it is empty on
-				// routes that take no repo.
-				line := fmt.Sprintf("%s %q repo=%q status=%d duration=%s",
-					r.Method, r.URL.Path, r.URL.Query().Get("repo"), code, elapsed.Round(logDurationPrecision))
-				if panicked != nil {
-					line += fmt.Sprintf(" panic=%q", fmt.Sprint(panicked))
-				}
-				logger.Print(line)
+			// repo is quoted so anything a caller puts in the unauthenticated
+			// query parameter stays on one bounded field; it is empty on routes
+			// that take no repo.
+			level := requestSeverity(code, elapsed)
+			attrs := []any{"method", r.Method, "path", r.URL.Path, "repo", r.URL.Query().Get("repo"),
+				"status", code, "duration", elapsed.Round(logDurationPrecision)}
+			if panicked != nil {
+				level = slog.LevelError
+				attrs = append(attrs, "panic", fmt.Sprint(panicked))
 			}
+			logger.Log(context.Background(), level, "request", attrs...)
 			if panicked != nil {
 				panic(panicked)
 			}

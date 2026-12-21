@@ -44,7 +44,7 @@ Filing is off by default. The detector still runs, the panel reports `dry_run: t
 
 ## Logging and metrics
 
-Every capacity action and failure logs one line to the server's stderr (the standard library logger), prefixed with the watched repo, so an operator watching the container sees them without fetching the panel JSON:
+Every capacity action and failure logs one line to the server's stderr (the leveled operational logger, `BUZZSAW_LOG_LEVEL` for verbosity), prefixed with the watched repo, so an operator watching the container sees them without fetching the panel JSON:
 
 - each action outcome (`dry run: would ...`, `opened`, `adopted existing issue`, `commented on`, `recovered, closed ...`, `recovered with no open issue`)
 - each failed write (`capacity open failed: ...` and the same for comment and recover)

@@ -53,7 +53,7 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, stderr)
 
 	deadline := time.Now().Add(5 * metricsRetryMin)
-	for !strings.Contains(stderr.String(), "retrying in") {
+	for !strings.Contains(stderr.String(), "retrying") {
 		if time.Now().After(deadline) {
 			t.Fatalf("no retry logged; stderr %q", stderr.String())
 		}
@@ -81,7 +81,9 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 	}
 }
 
-var timestamped = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
+// timestamped matches one leveled operational log line: the slog text
+// handler stamps every line with an RFC 3339 time and a severity.
+var timestamped = regexp.MustCompile(`(?m)^time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}) level=(DEBUG|INFO|WARN|ERROR) `)
 
 // serveMetrics prefixes every exposition with the shared runtime and build
 // gauges, so a queue, shadow, loop or unstick endpoint answers the process
@@ -210,9 +212,9 @@ func TestLoopLogsTimestampedTickErrors(t *testing.T) {
 	loop(ctx, q, rec, 10*time.Millisecond, stderr)
 
 	out := stderr.String()
-	line := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} live tick: 401 Bad credentials$`)
+	line := regexp.MustCompile(`(?m)^time=\S+ level=ERROR msg="tick failed" variant=live error="401 Bad credentials"$`)
 	if !line.MatchString(out) {
-		t.Fatalf("want a timestamped tick error line, got %q", out)
+		t.Fatalf("want a leveled timestamped tick error line, got %q", out)
 	}
 	if n := q.Stats().TickErrors; n == 0 {
 		t.Fatal("tick errors were not counted")
@@ -239,9 +241,9 @@ func TestLoopLogsTimestampedCommentFailures(t *testing.T) {
 		t.Fatal("the PR must land: a failed notice must not roll back the merge")
 	}
 	out := stderr.String()
-	line := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} live merge notice on PR #1: 403 Resource not accessible by integration$`)
+	line := regexp.MustCompile(`(?m)^time=\S+ level=ERROR msg="live merge notice on PR #1: 403 Resource not accessible by integration"$`)
 	if !line.MatchString(out) {
-		t.Fatalf("want a timestamped merge notice failure line, got %q", out)
+		t.Fatalf("want a leveled timestamped merge notice failure line, got %q", out)
 	}
 	if n := q.Stats().LandCommentErrors; n != 1 {
 		t.Fatalf("LandCommentErrors = %d, want 1", n)

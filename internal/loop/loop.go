@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"slices"
 	"sort"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
@@ -118,10 +118,10 @@ type Config struct {
 	// Allow lists the actions apply may execute; empty means DefaultAllow.
 	Allow []string
 	Now   func() time.Time
-	// Log receives one timestamped line per apply side effect that fails
-	// without undoing the primary action; nil means stderr, matching the
-	// queue's logger.
-	Log *log.Logger
+	// Log receives one line per apply side effect that fails without undoing
+	// the primary action; nil means stderr through the process's leveled
+	// operational logger, matching the queue's logger.
+	Log func(format string, args ...any)
 	// Review, when set, tells the loop which heads have reviews done or in
 	// flight, so it does not push a branch update that would supersede them.
 	// A read failure fails open, as without a gate, but is recorded in the
@@ -146,7 +146,7 @@ func (c *Config) fill() {
 		c.Now = func() time.Time { return time.Now().UTC() }
 	}
 	if c.Log == nil {
-		c.Log = log.New(os.Stderr, "", log.LstdFlags)
+		c.Log = oplog.Errorf
 	}
 	c.Labels = c.Labels.WithDefaults()
 	c.Unstick.Repo, c.Unstick.Base, c.Unstick.Rules = c.Repo, c.Base, c.Rules
