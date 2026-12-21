@@ -614,7 +614,7 @@ func tick(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, logger *slog.
 func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration, stderr io.Writer) {
 	logger := newLogger(stderr)
 	for {
-		if err := g.Tick(ctx); err != nil && ctx.Err() == nil {
+		if err := integrateTick(ctx, g, logger); err != nil && ctx.Err() == nil {
 			logger.Error("integrate tick failed", "error", err)
 		}
 		select {
@@ -623,6 +623,22 @@ func integrateLoop(ctx context.Context, g *mergeq.Integrator, poll time.Duration
 		case <-time.After(poll):
 		}
 	}
+}
+
+// integrateTick runs one integration lane tick. A panic on this goroutine
+// would kill the whole process, taking every lane and the -metrics-addr
+// endpoint with it, so it is recovered here, logged with its stack, counted
+// in integrate_tick_panics_total, and returned as an error the loop retries
+// like any transient tick failure.
+func integrateTick(ctx context.Context, g *mergeq.Integrator, logger *slog.Logger) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("integrate tick panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			g.RecordTickPanic()
+			err = fmt.Errorf("integrate tick panicked: %v", r)
+		}
+	}()
+	return g.Tick(ctx)
 }
 
 func withDuration(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

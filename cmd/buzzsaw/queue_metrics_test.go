@@ -286,3 +286,41 @@ func TestLoopRecoversTickPanics(t *testing.T) {
 		t.Fatalf("the loop must keep ticking after a panic, saw %d panic lines in %q", n, out)
 	}
 }
+
+// panickingRefsForge panics in the integration lane's orphan sweep, the first
+// forge call its tick makes, the way a bug in integrator code would.
+type panickingRefsForge struct{ *fake.Forge }
+
+func (panickingRefsForge) ListRefs(context.Context, string) ([]string, error) {
+	panic("boom")
+}
+
+// TestIntegrateLoopRecoversTickPanics covers the integration lane's
+// goroutine, the one background loop the per-lane tick-panic guard did not
+// cover: a panic there used to kill the whole process and the -metrics-addr
+// endpoint with it. It is recovered per tick, logged at error level with its
+// stack, counted in integrate_tick_panics_total, and the loop keeps ticking;
+// the test completing is the process surviving.
+func TestIntegrateLoopRecoversTickPanics(t *testing.T) {
+	f := panickingRefsForge{fake.New("main", time.Now, 0)}
+	g, err := mergeq.NewIntegrator(f, []mergeq.Lane{{Name: "lane-0", Base: "main-lane-0"}}, mergeq.IntegratorConfig{Trunk: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	stderr := newSyncBuffer()
+	integrateLoop(ctx, g, 10*time.Millisecond, stderr)
+
+	out := stderr.String()
+	line := regexp.MustCompile(`(?m)^time=\S+ level=ERROR msg="integrate tick panicked" panic=boom`)
+	if !line.MatchString(out) {
+		t.Fatalf("want a leveled integrate tick panic line, got %q", out)
+	}
+	if n := strings.Count(out, `msg="integrate tick panicked"`); n < 2 {
+		t.Fatalf("the loop must keep ticking after a panic, saw %d panic lines in %q", n, out)
+	}
+	if n := g.Snapshot().TickPanics; n < 2 {
+		t.Fatalf("tick panics %d, want at least 2", n)
+	}
+}
