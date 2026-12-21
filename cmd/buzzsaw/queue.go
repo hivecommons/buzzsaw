@@ -545,7 +545,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		if qf.integrate {
 			rec := obs.NewRecorder(f, w, "integrate")
 			wireEventErrLog(rec, stderr)
-			g, err = mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
+			g, err = mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger, Logf: newLogger(stderr).Printf})
 			if err != nil {
 				fmt.Fprintln(stderr, "queue run:", err)
 				return 2

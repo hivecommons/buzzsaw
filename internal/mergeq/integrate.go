@@ -19,6 +19,7 @@ type IntegratorConfig struct {
 	Now       func() time.Time
 	Trigger   citrigger.Trigger
 	RunID     string
+	Logf      func(format string, args ...any) // optional; reports cleanup failures
 }
 
 // IntegratorStats are cumulative counters.
@@ -27,6 +28,9 @@ type IntegratorStats struct {
 	Builds       int // integration builds started
 	Conflicts    int // lane tips that could not merge onto the trunk
 	Failures     int // integration builds that went red
+
+	OrphansRemoved int // integration branches an earlier run left behind, deleted at startup
+	CleanupErrors  int // temporary branch deletes that failed after a CI trigger error
 }
 
 type integration struct {
@@ -55,6 +59,7 @@ type Integrator struct {
 	bad    map[string]string // lane name to the tip that failed alone
 	stats  IntegratorStats
 	health tickHealth
+	swept  bool
 }
 
 // NewIntegrator returns an integration lane for the given lanes.
@@ -96,10 +101,40 @@ func (g *Integrator) Tick(ctx context.Context) error {
 }
 
 func (g *Integrator) tick(ctx context.Context) error {
+	if err := g.sweep(ctx); err != nil {
+		return err
+	}
 	if g.cur != nil {
 		return g.check(ctx)
 	}
 	return g.start(ctx)
+}
+
+// sweep deletes integration branches a crashed earlier run left under the
+// prefix. It runs before the first build, so every branch it finds is stale.
+// Only forges that can list branches support it; others leave them for an
+// operator.
+func (g *Integrator) sweep(ctx context.Context) error {
+	if g.swept {
+		return nil
+	}
+	l, ok := g.f.(forge.RefLister)
+	if !ok {
+		g.swept = true
+		return nil
+	}
+	names, err := l.ListRefs(ctx, g.cfg.RefPrefix+"/")
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := g.f.DeleteRef(ctx, n); err != nil {
+			return err
+		}
+		g.stats.OrphansRemoved++
+	}
+	g.swept = true
+	return nil
 }
 
 func (g *Integrator) start(ctx context.Context) error {
@@ -162,7 +197,12 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 	}
 	g.stats.Builds++
 	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
-		_ = g.f.DeleteRef(ctx, name)
+		if derr := g.f.DeleteRef(ctx, name); derr != nil {
+			g.stats.CleanupErrors++
+			if g.cfg.Logf != nil {
+				g.cfg.Logf("integrate: delete %s after trigger failure: %v", name, derr)
+			}
+		}
 		return false, err
 	}
 	g.cur = &integration{name: name, sha: sha, lanes: idx, tips: tips}

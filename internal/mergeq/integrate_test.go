@@ -2,11 +2,14 @@ package mergeq_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
@@ -149,5 +152,98 @@ func TestIntegratorRejectsEmptyConfig(t *testing.T) {
 	}
 	if _, err := mergeq.NewIntegrator(f, nil, mergeq.IntegratorConfig{Trunk: base}); err == nil {
 		t.Fatal("no lanes must be rejected")
+	}
+}
+
+// failDeleteForge fails DeleteRef while fail is set.
+type failDeleteForge struct {
+	*fake.Forge
+	fail bool
+}
+
+func (d *failDeleteForge) DeleteRef(ctx context.Context, name string) error {
+	if d.fail {
+		return errors.New("delete refused")
+	}
+	return d.Forge.DeleteRef(ctx, name)
+}
+
+// failTrigger always fails to dispatch CI.
+type failTrigger struct{}
+
+func (failTrigger) Trigger(context.Context, citrigger.Target) error {
+	return errors.New("dispatch refused")
+}
+
+func TestIntegratorSweepsRefsFromEarlierRun(t *testing.T) {
+	r := newIntegrationRig(t, 3)
+	tip, _ := r.f.BaseTip(context.Background(), base)
+	for _, n := range []string{"buzzsaw/integrate/old-1", "buzzsaw/integrate/old-2"} {
+		if _, err := r.f.CreateTempRef(context.Background(), n, tip, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.g.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.g.Stats().OrphansRemoved; got != 2 {
+		t.Fatalf("OrphansRemoved = %d, want 2", got)
+	}
+	for _, ref := range r.f.Refs() {
+		if strings.HasPrefix(ref, "buzzsaw/integrate/") {
+			t.Fatalf("stale integration branch survived: %s", ref)
+		}
+	}
+}
+
+func TestIntegratorCountsFailedCleanupAndKeepsTriggerError(t *testing.T) {
+	f, c, defs := laneSetup(2)
+	df := &failDeleteForge{Forge: f, fail: true}
+	var logged []string
+	g, err := mergeq.NewIntegrator(df, defs, mergeq.IntegratorConfig{
+		Trunk: base, Now: c.now, Trigger: failTrigger{},
+		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A commit on a lane base makes the lane tip differ from the trunk.
+	f.AddPR(1, defs[0].Name, map[string]string{"a/x": "1"}, 0)
+	f.Enqueue(1)
+	p, err := mergeq.NewPartitioned(f, mergeq.ByPath(nil, defs[0].Name), defs, mergeq.Config{BatchSize: 1, Depth: 1, MaxWait: time.Minute, Now: c.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40 && g.Stats().CleanupErrors == 0; i++ {
+		_ = p.Tick(context.Background())
+		err = g.Tick(context.Background())
+		c.t = c.t.Add(tick)
+	}
+	if err == nil || !strings.Contains(err.Error(), "dispatch refused") {
+		t.Fatalf("trigger error must propagate, got %v", err)
+	}
+	if got := g.Stats().CleanupErrors; got != 1 {
+		t.Fatalf("CleanupErrors = %d, want 1", got)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "delete refused") {
+		t.Fatalf("logged = %q", logged)
+	}
+}
+
+func TestIntegratorSnapshotExposesCounters(t *testing.T) {
+	s := mergeq.IntegratorSnapshot{Stats: mergeq.IntegratorStats{Integrations: 3, Builds: 5, Conflicts: 2, Failures: 1, OrphansRemoved: 4, CleanupErrors: 6}}
+	var b strings.Builder
+	s.WritePrometheus(&b)
+	for _, want := range []string{
+		"buzzsaw_queue_integrate_integrations_total 3\n",
+		"buzzsaw_queue_integrate_builds_total 5\n",
+		"buzzsaw_queue_integrate_conflicts_total 2\n",
+		"buzzsaw_queue_integrate_failures_total 1\n",
+		"buzzsaw_queue_integrate_orphans_removed_total 4\n",
+		"buzzsaw_queue_integrate_cleanup_errors_total 6\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("exposition missing %q", want)
+		}
 	}
 }

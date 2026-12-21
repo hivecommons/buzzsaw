@@ -65,4 +65,18 @@ func (s IntegratorSnapshot) WritePrometheus(w io.Writer) {
 		tickErrorsHelp, s.TickErrors)
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_last_tick_success_seconds %s\n# TYPE buzzsaw_queue_integrate_last_tick_success_seconds gauge\nbuzzsaw_queue_integrate_last_tick_success_seconds %g\n",
 		lastTickSuccessHelp, s.SinceLastTickSuccess.Seconds())
+	for _, f := range []struct {
+		name, help string
+		val        int
+	}{
+		{"integrations_total", "Lane tips landed on the trunk by the integration lane.", s.Stats.Integrations},
+		{"builds_total", "Integration builds started.", s.Stats.Builds},
+		{"conflicts_total", "Lane tips that could not merge onto the trunk.", s.Stats.Conflicts},
+		{"failures_total", "Integration builds that went red.", s.Stats.Failures},
+		{"orphans_removed_total", "Integration branches left by an earlier run and deleted at startup.", s.Stats.OrphansRemoved},
+		{"cleanup_errors_total", "Integration branch deletes that failed after a CI trigger error.", s.Stats.CleanupErrors},
+	} {
+		fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_%s %s\n# TYPE buzzsaw_queue_integrate_%s counter\nbuzzsaw_queue_integrate_%s %d\n",
+			f.name, f.help, f.name, f.name, f.val)
+	}
 }
