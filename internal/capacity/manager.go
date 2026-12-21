@@ -54,6 +54,12 @@ type Manager struct {
 	// Log receives one line per capacity action and per failure, prefixed
 	// with the watched repo; nil logs nothing.
 	Log func(format string, args ...any)
+	// LogWarn receives degraded-but-serving lines (detector state that
+	// cannot be loaded); LogErr receives failures (a failed forge write,
+	// filing without a token, state that cannot be saved). Each falls back
+	// to Log when nil, so a caller that sets only Log keeps every line.
+	LogWarn func(format string, args ...any)
+	LogErr  func(format string, args ...any)
 
 	mu     sync.Mutex
 	loaded bool
@@ -77,6 +83,25 @@ func (m *Manager) Logf(format string, args ...any) {
 	}
 }
 
+// Warnf is Logf at the degraded level: it uses LogWarn, else Log.
+func (m *Manager) Warnf(format string, args ...any) {
+	m.logVia(m.LogWarn, format, args...)
+}
+
+// Errorf is Logf at the failure level: it uses LogErr, else Log.
+func (m *Manager) Errorf(format string, args ...any) {
+	m.logVia(m.LogErr, format, args...)
+}
+
+func (m *Manager) logVia(f func(string, ...any), format string, args ...any) {
+	if f == nil {
+		f = m.Log
+	}
+	if f != nil {
+		f(m.Repo+": "+format, args...)
+	}
+}
+
 // Tick feeds one observation and performs any resulting action.
 func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status {
 	m.mu.Lock()
@@ -86,7 +111,7 @@ func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status
 			if st, err := LoadState(m.StatePath); err == nil {
 				m.state = st
 			} else {
-				m.Logf("capacity state not loaded, starting empty: %v", err)
+				m.Warnf("capacity state not loaded, starting empty: %v", err)
 			}
 		}
 		m.loaded = true
@@ -98,7 +123,7 @@ func (m *Manager) Tick(ctx context.Context, o Observation, now time.Time) Status
 	if m.StatePath != "" {
 		if err := SaveState(m.StatePath, m.state); err != nil {
 			m.state.LastError = "state not saved: " + err.Error()
-			m.Logf("capacity state not saved: %v", err)
+			m.Errorf("capacity state not saved: %v", err)
 		}
 	}
 	return m.status(o)
@@ -118,7 +143,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 	if m.Forge == nil {
 		m.filingErrors.Add(1)
 		st.LastError = "filing is enabled but no token is available (set " + EnvToken + " or GH_TOKEN)"
-		m.Logf("%s", st.LastError)
+		m.Errorf("%s", st.LastError)
 		return
 	}
 	var err error
@@ -136,7 +161,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 	if err != nil {
 		m.filingErrors.Add(1)
 		st.LastError = err.Error()
-		m.Logf("capacity %s failed: %v", d.Action, err)
+		m.Errorf("capacity %s failed: %v", d.Action, err)
 	} else {
 		m.Logf("%s", st.LastAction)
 	}

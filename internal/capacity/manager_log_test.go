@@ -149,3 +149,74 @@ func TestManagerLogsActionsAndFailuresByCase(t *testing.T) {
 		})
 	}
 }
+
+// TestManagerLogLevels pins which hook each line reaches: failures go to
+// LogErr, a state that cannot be loaded to LogWarn, ordinary actions to Log,
+// and a Manager with only Log set still receives every line.
+func TestManagerLogLevels(t *testing.T) {
+	breach := obs(at(0), 13, 0, 0)
+	sustained := obs(at(15), 13, 0, 0)
+	run := func(m *Manager) {
+		m.Tick(context.Background(), breach, at(0))
+		m.Tick(context.Background(), sustained, at(15))
+	}
+
+	t.Run("filing failure reaches LogErr only", func(t *testing.T) {
+		cfg := Default()
+		cfg.FileIssues = true
+		f := &Fake{Err: errors.New("boom")}
+		info, warn, errs := &logRecorder{}, &logRecorder{}, &logRecorder{}
+		m := &Manager{Cfg: cfg, Repo: "org/app", Forge: f, Log: info.log, LogWarn: warn.log, LogErr: errs.log}
+		run(m)
+		if !errs.has("org/app: capacity open failed: boom") {
+			t.Fatalf("failure not at error level, err=%q info=%q", errs.lines, info.lines)
+		}
+		if info.has("failed") || warn.has("failed") {
+			t.Fatalf("failure leaked to a lower level: info=%q warn=%q", info.lines, warn.lines)
+		}
+	})
+
+	t.Run("missing token reaches LogErr", func(t *testing.T) {
+		cfg := Default()
+		cfg.FileIssues = true
+		info, errs := &logRecorder{}, &logRecorder{}
+		m := &Manager{Cfg: cfg, Repo: "org/app", Log: info.log, LogErr: errs.log}
+		run(m)
+		if !errs.has("no token is available") || info.has("no token is available") {
+			t.Fatalf("err=%q info=%q", errs.lines, info.lines)
+		}
+	})
+
+	t.Run("unloadable state reaches LogWarn", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "state.json")
+		if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, warn := &logRecorder{}, &logRecorder{}
+		m := &Manager{Cfg: Default(), Repo: "org/app", StatePath: path, Log: info.log, LogWarn: warn.log}
+		run(m)
+		if !warn.has("capacity state not loaded") || info.has("capacity state not loaded") {
+			t.Fatalf("warn=%q info=%q", warn.lines, info.lines)
+		}
+	})
+
+	t.Run("successful action stays at Log", func(t *testing.T) {
+		info, errs := &logRecorder{}, &logRecorder{}
+		m := &Manager{Cfg: Default(), Repo: "org/app", Log: info.log, LogErr: errs.log}
+		run(m)
+		if !info.has("dry run: would open issue") || len(errs.lines) != 0 {
+			t.Fatalf("info=%q err=%q", info.lines, errs.lines)
+		}
+	})
+
+	t.Run("only Log set keeps every line", func(t *testing.T) {
+		cfg := Default()
+		cfg.FileIssues = true
+		info := &logRecorder{}
+		m := &Manager{Cfg: cfg, Repo: "org/app", Log: info.log}
+		run(m)
+		if !info.has("no token is available") {
+			t.Fatalf("fallback lost the line: %q", info.lines)
+		}
+	})
+}
