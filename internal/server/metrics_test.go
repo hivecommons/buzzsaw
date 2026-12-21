@@ -462,6 +462,42 @@ func TestMetricsExportsDiskCacheStats(t *testing.T) {
 	assertValidExposition(t, body)
 }
 
+// TestMetricsExportsDiskCacheSaveErrors covers the scrapeable signal for a
+// failing cache volume: every failed disk cache write is counted as the
+// label-free buzzsaw_cache_save_errors_total counter, so an operator (or an
+// alert rule) can tell a full or unwritable cache directory from a healthy
+// one without reading the rate-limited stderr line. The counter is
+// process-wide, so the value is parsed and compared, not matched exactly.
+func TestMetricsExportsDiskCacheSaveErrors(t *testing.T) {
+	h := New(fakeBackend(t))
+	scrape := func() string { return scrapeMetrics(h) }
+	dir := t.TempDir()
+	// Seed the cache family with a healthy miss and save first, so the
+	// counter is exercised at zero alongside the other cache series.
+	c := ghactions.DirCache{Dir: filepath.Join(dir, "cache")}
+	var v struct{ N int }
+	c.Load("jobs/o/r/123", &v)
+	c.Save("jobs/o/r/123", v)
+	// Dir is a regular file, so every save fails; the log line is
+	// rate-limited but the counter must count each failure.
+	file := filepath.Join(dir, "afile")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bad := ghactions.DirCache{Dir: file}
+	bad.Save("jobs/o/r/456", v)
+	bad.Save("jobs/o/r/789", v)
+	body := scrape()
+	m := regexp.MustCompile(`(?m)^buzzsaw_cache_save_errors_total (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("buzzsaw_cache_save_errors_total series missing:\n%s", body)
+	}
+	if n, err := strconv.Atoi(m[1]); err != nil || n < 2 {
+		t.Errorf("buzzsaw_cache_save_errors_total = %s, want at least 2", m[1])
+	}
+	assertValidExposition(t, body)
+}
+
 // scrapeMetrics returns the body of a GET /metrics against h.
 func scrapeMetrics(h http.Handler) string {
 	rec := httptest.NewRecorder()
