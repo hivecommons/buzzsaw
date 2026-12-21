@@ -47,17 +47,22 @@ func (l laneForge) EventLogErrors() uint64 {
 }
 
 func (l laneForge) EventLogWrites() uint64 {
-	if r, ok := l.Forge.(forge.EventStatsReporter); ok {
-		return r.EventLogWrites()
-	}
-	return 0
+	w, _ := l.eventLogStats()
+	return w
 }
 
 func (l laneForge) EventLogBytes() uint64 {
+	_, b := l.eventLogStats()
+	return b
+}
+
+// eventLogStats returns the wrapped forge's event-log writes and bytes, or
+// zeros when it has no event log.
+func (l laneForge) eventLogStats() (writes, bytes uint64) {
 	if r, ok := l.Forge.(forge.EventStatsReporter); ok {
-		return r.EventLogBytes()
+		return r.EventLogWrites(), r.EventLogBytes()
 	}
-	return 0
+	return 0, 0
 }
 
 func (l laneForge) ListQueued(ctx context.Context, _ string) ([]forge.PR, error) {
