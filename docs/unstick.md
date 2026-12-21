@@ -135,6 +135,7 @@ default_failure: {class: real-failure, action: skip, reason: "%s failed"}
 | `BUZZSAW_UNSTICK_BUDGET` | 600 | max API calls per run |
 | `BUZZSAW_RATE_FLOOR` | 100 | stop when GitHub reports this few requests left |
 | `BUZZSAW_UNSTICK_TTL` | 2m | `serve` result cache lifetime |
+| `BUZZSAW_MEMO_CACHE_MAX` | 256 | max memoised results per endpoint (`/v1/unstick`, `/v1/loop`), evicting the least recently used; the counts are exported as `buzzsaw_unstick_cache_entries` and `buzzsaw_loop_cache_entries` |
 | `BUZZSAW_UNSTICK_DISABLE`, `BUZZSAW_UNSTICK_KILL_FILE` | unset | kill switch |
 | `BUZZSAW_UNSTICK_ACK_OWNER` | unset | default for `--ack-owner`: the governor whose ownership of the repository you acknowledge before `--apply` |
 

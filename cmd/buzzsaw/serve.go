@@ -19,6 +19,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	cacheDir := fs.String("cache-dir", "", "cache directory (default: user cache dir)")
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	panelCacheMax := fs.Int("panel-cache-max", 0, "maximum cached panel entries, evicting the least recently requested (default 256, env "+server.PanelCacheMaxEnv+")")
+	memoCacheMax := fs.Int("memo-cache-max", 0, "maximum memoised results per endpoint (/v1/unstick, /v1/loop), evicting the least recently used (default 256, env "+server.MemoCacheMaxEnv+")")
 	fileIssues := fs.Bool("capacity-file-issues", false, "file and update the runner capacity issue in hive (default: dry run, env "+capacity.EnvFileIssues+")")
 	issueRepo := fs.String("capacity-issue-repo", "", "repository that receives the capacity issue (default "+capacity.DefaultIssueRepo+", env "+capacity.EnvIssueRepo+")")
 	spec := fs.Bool("print-openapi", false, "print the OpenAPI document and exit")
@@ -45,6 +46,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	if *panelCacheMax > 0 {
 		os.Setenv(server.PanelCacheMaxEnv, strconv.Itoa(*panelCacheMax))
+	}
+	if *memoCacheMax > 0 {
+		os.Setenv(server.MemoCacheMaxEnv, strconv.Itoa(*memoCacheMax))
 	}
 	ctx, stop := signalContext()
 	defer stop()

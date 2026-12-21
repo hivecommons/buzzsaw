@@ -13,6 +13,19 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/unstick/ghforge"
 )
 
+// MemoCacheMaxEnv sets the maximum number of memoised results held per
+// endpoint; /v1/unstick and /v1/loop each get their own memo of this size.
+const MemoCacheMaxEnv = "BUZZSAW_MEMO_CACHE_MAX"
+
+const defaultMemoCacheMax = 256
+
+// MemoCacheMax reads the memo entry cap from the environment. Both endpoints
+// are unauthenticated, so the cap bounds how many distinct queries one caller
+// can keep resident; each held report is a full PR-backlog classification.
+func MemoCacheMax() int {
+	return unstick.EnvInt(MemoCacheMaxEnv, defaultMemoCacheMax)
+}
+
 // UnstickQuery selects what GET /v1/unstick examines. The API is read-only:
 // there is no way to apply an action over HTTP.
 type UnstickQuery struct {
@@ -47,6 +60,9 @@ func liveUnstick(cacheDir string, noCache bool) func(context.Context, UnstickQue
 type memoEntry[R any] struct {
 	rep R
 	at  time.Time
+	// lastUsed is when the entry was last served or stored; eviction follows
+	// it, not at, so a repeatedly polled query stays resident.
+	lastUsed time.Time
 }
 
 // slowCompute is how long a memo computation may run before it is logged as slow.
@@ -66,6 +82,7 @@ type flight[R any] struct {
 type memo[Q comparable, R any] struct {
 	mu       sync.Mutex
 	ttl      time.Duration
+	max      int
 	entries  map[Q]memoEntry[R]
 	inflight map[Q]*flight[R]
 }
@@ -74,6 +91,8 @@ func (c *memo[Q, R]) get(ctx context.Context, q Q, compute func(context.Context,
 	for {
 		c.mu.Lock()
 		if e, ok := c.entries[q]; ok && time.Since(e.at) < c.ttl {
+			e.lastUsed = time.Now()
+			c.entries[q] = e
 			c.mu.Unlock()
 			return e.rep, nil
 		}
@@ -119,7 +138,9 @@ func (c *memo[Q, R]) lead(ctx context.Context, q Q, f *flight[R], compute func(c
 			if c.entries == nil {
 				c.entries = map[Q]memoEntry[R]{}
 			}
-			c.entries[q] = memoEntry[R]{rep: f.rep, at: time.Now()}
+			c.evictLocked()
+			now := time.Now()
+			c.entries[q] = memoEntry[R]{rep: f.rep, at: now, lastUsed: now}
 		}
 		c.mu.Unlock()
 		if d := time.Since(f.start); d > slowCompute {
@@ -132,8 +153,32 @@ func (c *memo[Q, R]) lead(ctx context.Context, q Q, f *flight[R], compute func(c
 	return f.rep, f.err
 }
 
-// write emits the in-flight count and the age of the oldest in-flight
-// computation, so a stuck scan is distinguishable from a slow one.
+// evictLocked must be called with c.mu held before inserting a new entry.
+// The TTL only gates serving, so an entry past it is dead weight: it is
+// dropped. Once the memo is at cap the least recently used surviving entry
+// is also removed, so a caller polling unlimited distinct repos cannot grow
+// the map (and with it the held reports) without bound; serving an entry
+// keeps it alive, so eviction follows use recency, not insertion order.
+func (c *memo[Q, R]) evictLocked() {
+	cutoff := time.Now().Add(-c.ttl)
+	var lru Q
+	var lruUsed time.Time
+	for k, e := range c.entries {
+		switch {
+		case e.at.Before(cutoff):
+			delete(c.entries, k)
+		case lruUsed.IsZero() || e.lastUsed.Before(lruUsed):
+			lru, lruUsed = k, e.lastUsed
+		}
+	}
+	if c.max > 0 && len(c.entries) >= c.max {
+		delete(c.entries, lru)
+	}
+}
+
+// write emits the in-flight count, the age of the oldest in-flight
+// computation and the number of memoised results held, so a stuck scan is
+// distinguishable from a slow one and cache growth is visible.
 func (c *memo[Q, R]) write(w io.Writer, name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -145,4 +190,5 @@ func (c *memo[Q, R]) write(w io.Writer, name string) {
 	}
 	fmt.Fprintf(w, "# HELP buzzsaw_%s_inflight Computations in flight.\n# TYPE buzzsaw_%s_inflight gauge\nbuzzsaw_%s_inflight %d\n", name, name, name, len(c.inflight))
 	fmt.Fprintf(w, "# HELP buzzsaw_%s_oldest_inflight_seconds Age of the oldest computation in flight.\n# TYPE buzzsaw_%s_oldest_inflight_seconds gauge\nbuzzsaw_%s_oldest_inflight_seconds %g\n", name, name, name, oldest)
+	fmt.Fprintf(w, "# HELP buzzsaw_%s_cache_entries Memoised results held.\n# TYPE buzzsaw_%s_cache_entries gauge\nbuzzsaw_%s_cache_entries %d\n", name, name, name, len(c.entries))
 }

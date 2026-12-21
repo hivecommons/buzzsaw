@@ -758,6 +758,66 @@ func TestMemoDoesNotBlockOtherQueries(t *testing.T) {
 	}
 }
 
+// TestMemoCapsEntriesAndDropsExpired covers the memo bound. /v1/unstick and
+// /v1/loop are unauthenticated and accept unlimited distinct repos, so a
+// caller can grow the entry map monotonically: the memo must cap its entry
+// count (evicting the least recently used, so a polled query stays resident),
+// drop entries past the TTL, which can never be served again, and export the
+// count so the cap being hit is visible in /metrics.
+func TestMemoCapsEntriesAndDropsExpired(t *testing.T) {
+	c := &memo[string, int]{ttl: 40 * time.Millisecond, max: 2}
+	compute := func(_ context.Context, q string) (int, error) { return len(q), nil }
+	get := func(q string) {
+		t.Helper()
+		if _, err := c.get(context.Background(), q, compute); err != nil {
+			t.Fatalf("get %q: %v", q, err)
+		}
+	}
+	// A third distinct query evicts the first: it is the least recently used.
+	get("a")
+	get("b")
+	get("c")
+	if len(c.entries) != 2 {
+		t.Fatalf("entries = %d, want the cap of 2", len(c.entries))
+	}
+	if _, ok := c.entries["a"]; ok {
+		t.Error("least recently used query survived eviction")
+	}
+	// Serving b again makes c the least recently used entry.
+	get("b")
+	get("d")
+	if _, ok := c.entries["c"]; ok {
+		t.Error("eviction did not follow use recency")
+	}
+	var sb strings.Builder
+	c.write(&sb, "unstick")
+	if !strings.Contains(sb.String(), "buzzsaw_unstick_cache_entries 2\n") {
+		t.Errorf("metrics missing entry-count gauge:\n%s", sb.String())
+	}
+	// Entries past the TTL can never be served again; a later insert drops them.
+	time.Sleep(50 * time.Millisecond)
+	get("e")
+	if len(c.entries) != 1 {
+		t.Errorf("expired entries not dropped: %d held", len(c.entries))
+	}
+	if _, ok := c.entries["e"]; !ok {
+		t.Error("fresh query not memoised")
+	}
+}
+
+// TestMetricsExportsMemoEntryCounts covers the /metrics wiring: both memos
+// report their held entry count, so growth and the cap are visible per
+// endpoint.
+func TestMetricsExportsMemoEntryCounts(t *testing.T) {
+	body := getFrom(New(fakeBackend(t)), "/metrics")
+	for _, want := range []string{"buzzsaw_unstick_cache_entries 0\n", "buzzsaw_loop_cache_entries 0\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q:\n%s", want, body)
+		}
+	}
+	assertValidExposition(t, body)
+}
+
 func TestMemoPanicReleasesFlight(t *testing.T) {
 	c := &memo[string, int]{ttl: time.Hour}
 	func() {
