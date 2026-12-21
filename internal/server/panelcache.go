@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
@@ -109,6 +111,10 @@ type panelCache struct {
 	entries  map[string]*panelEntry
 	repos    []string
 	ticking  bool
+	// panics counts panics recovered on the background refresh and tick
+	// goroutines. It lives on the cache, not an entry, so an evicted entry
+	// does not take its count with it.
+	panics atomic.Uint64
 }
 
 // seed pins an entry per configured repo and starts refreshing it, so a
@@ -281,15 +287,33 @@ func (c *panelCache) start(b Backend, e *panelEntry) {
 			zero := 0
 			q := e.src
 			q.JobBudget = &zero
-			p, err := b.Panel(ctx, q, e.opts)
+			p, err := c.compute(ctx, b, e, q, phaseQuick)
 			c.publish(e, p, phaseQuick, err, true)
 			if err != nil {
 				return
 			}
 		}
-		p, err := b.Panel(ctx, e.src, e.opts)
+		p, err := c.compute(ctx, b, e, e.src, phaseFull)
 		c.publish(e, p, phaseFull, err, false)
 	}()
+}
+
+// compute runs one panel pass on a background goroutine. Nothing above it
+// recovers, so a panic in the panel computation would kill the whole serve
+// process with only a raw stack dump on stderr. It is turned into a refresh
+// error instead: publish then marks the entry failing (stale, and out of
+// /readyz), logs it at error level with the repo and phase, and counts it in
+// buzzsaw_panel_refresh_errors_total; the panic itself is also counted in
+// buzzsaw_panel_refresh_panics_total and logged with its stack.
+func (c *panelCache) compute(ctx context.Context, b Backend, e *panelEntry, src app.Source, phase string) (p panel.Panel, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.panics.Add(1)
+			logger.Error("panel refresh panicked", "repo", e.src.Repo, "phase", phase, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			p, err = panel.Panel{}, fmt.Errorf("panel refresh panicked: %v", r)
+		}
+	}()
+	return b.Panel(ctx, src, e.opts)
 }
 
 func (c *panelCache) publish(e *panelEntry, p panel.Panel, phase string, err error, more bool) {
@@ -316,15 +340,35 @@ func (c *panelCache) tick(b Backend) {
 		case <-c.ctx.Done():
 			return
 		case <-t.C:
-			c.mu.Lock()
-			for k, e := range c.entries {
-				if !e.configured && time.Since(e.lastReq) > panelIdleTTL {
-					delete(c.entries, k)
-				} else if !e.refreshing {
-					c.start(b, e)
-				}
+			if !c.sweep(b) {
+				return
 			}
-			c.mu.Unlock()
 		}
 	}
+}
+
+// sweep runs one tick: it drops idle entries and starts refreshes for the
+// rest. A panic here is recovered so it cannot kill the process: it is
+// logged and counted like a refresh panic, and the ticker is marked stopped
+// so the next /v1/panel request starts a fresh one. It reports whether the
+// ticker should keep running.
+func (c *panelCache) sweep(b Backend) (ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			c.panics.Add(1)
+			c.ticking = false
+			logger.Error("panel refresh tick panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			ok = false
+		}
+	}()
+	for k, e := range c.entries {
+		if !e.configured && time.Since(e.lastReq) > panelIdleTTL {
+			delete(c.entries, k)
+		} else if !e.refreshing {
+			c.start(b, e)
+		}
+	}
+	return true
 }

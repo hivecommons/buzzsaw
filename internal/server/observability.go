@@ -299,6 +299,11 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	for _, r := range repos {
 		fmt.Fprintf(w, "buzzsaw_panel_refresh_errors_total{repo=%q} %d\n", r, byRepo[r].errs)
 	}
+	// Label-free: a panic can come from a repo that never computed, and a
+	// per-repo series would let unauthenticated requests grow the exposition.
+	fmt.Fprintln(w, "# HELP buzzsaw_panel_refresh_panics_total Panics recovered on the background panel refresh goroutines; each is also a failed refresh.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_panics_total counter")
+	fmt.Fprintf(w, "buzzsaw_panel_refresh_panics_total %d\n", c.panics.Load())
 	// History store write failures are counted in the app package, where the
 	// writes happen; the same computed-once repo set guards the label, so a
 	// failing cache volume is visible here next to the refresh errors.

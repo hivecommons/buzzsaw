@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -181,10 +182,7 @@ func assertValidExposition(t *testing.T, body string) {
 }
 
 func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
-	var buf strings.Builder
-	var mu sync.Mutex
-	logger = oplog.New(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }), oplog.Level())
-	defer func() { logger = oplog.Default() }()
+	logged := captureLog(t)
 	// The quick pass succeeds so the repo computes once and is exposed; the
 	// full pass then fails, which records exactly one refresh error and marks
 	// the panel stale. A repo that never computed emits no series.
@@ -209,11 +207,10 @@ func TestFailedRefreshIsLoggedAndExposedInMetrics(t *testing.T) {
 			t.Errorf("metrics missing %q:\n%s", want, body)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	log := logged()
 	for _, want := range []string{`level=ERROR msg="panel refresh failed" repo=o/r`, `level=WARN msg=request method=GET path=/v1/measure repo="" status=400`} {
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("log missing %q:\n%s", want, buf.String())
+		if !strings.Contains(log, want) {
+			t.Errorf("log missing %q:\n%s", want, log)
 		}
 	}
 }
@@ -595,4 +592,81 @@ func TestInstrumentPanic(t *testing.T) {
 	if want := `status=500`; !strings.Contains(buf.String(), want) || !strings.Contains(buf.String(), `panic=boom`) {
 		t.Errorf("log %q missing status and panic value", buf.String())
 	}
+}
+
+// TestPanelRefreshPanicIsRecoveredLoggedAndCounted covers a panicking panel
+// computation on the background refresh goroutine: the process survives, the
+// panic is counted, logged at error level with the repo and phase, and the
+// entry reads as failing rather than succeeding.
+func TestPanelRefreshPanicIsRecoveredLoggedAndCounted(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		phase     string
+		wantState string
+		metrics   []string
+	}{
+		{name: "quick pass panics", phase: phaseQuick, wantState: stateWarming,
+			metrics: []string{"buzzsaw_panel_refresh_panics_total 1"}},
+		{name: "full pass panics", phase: phaseFull, wantState: stateStale,
+			metrics: []string{"buzzsaw_panel_refresh_panics_total 1", `buzzsaw_panel_refresh_errors_total{repo="o/r"} 1`, `buzzsaw_panel_state{repo="o/r"} 2`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			b := Backend{Panel: func(_ context.Context, s app.Source, _ diagnose.Options) (panel.Panel, error) {
+				phase := phaseFull
+				if s.JobBudget != nil && *s.JobBudget == 0 {
+					phase = phaseQuick
+				}
+				if phase == tc.phase {
+					var idx []int
+					_ = idx[len(s.Repo)] // index out of range
+				}
+				return panel.Panel{Repo: s.Repo}, nil
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := New(b, WithPanelCache(ctx, time.Hour))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
+			body := waitForMetrics(h, tc.metrics[0])
+			for _, want := range tc.metrics {
+				if !strings.Contains(body, want) {
+					t.Errorf("metrics missing %q:\n%s", want, body)
+				}
+			}
+			assertValidExposition(t, body)
+			var p panel.Panel
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if err := json.Unmarshal([]byte(getFrom(h, "/v1/panel?repo=o/r")), &p); err != nil {
+					t.Fatal(err)
+				}
+				if !p.Refreshing || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if p.State != tc.wantState || p.Refreshing || !strings.Contains(p.LastError, "panel refresh panicked") {
+				t.Errorf("panel = state %q refreshing %v last_error %q, want %q failing", p.State, p.Refreshing, p.LastError, tc.wantState)
+			}
+			log := logged()
+			for _, want := range []string{
+				`level=ERROR msg="panel refresh panicked" repo=o/r phase=` + tc.phase,
+				`level=ERROR msg="panel refresh failed" repo=o/r phase=` + tc.phase,
+			} {
+				if !strings.Contains(log, want) {
+					t.Errorf("log missing %q:\n%s", want, log)
+				}
+			}
+		})
+	}
+}
+
+// captureLog points the operational logger at a buffer until the test ends
+// and returns a func reading what was logged so far.
+func captureLog(t *testing.T) func() string {
+	var buf strings.Builder
+	var mu sync.Mutex
+	logger = oplog.New(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }), oplog.Level())
+	t.Cleanup(func() { logger = oplog.Default() })
+	return func() string { mu.Lock(); defer mu.Unlock(); return buf.String() }
 }
