@@ -3,6 +3,9 @@ package obs
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +46,82 @@ func tickFor(t *testing.T, q *mergeq.Queue, now *time.Time, d time.Duration) {
 		if err := q.Tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// The merge notice outcome is an event: a posted notice is a comment event
+// with ok, a lost one carries the error and is reported through
+// CommentErrLog, and the landing stands either way.
+func TestRecorderRecordsCommentOutcome(t *testing.T) {
+	commentErr := errors.New("403 Resource not accessible by integration")
+	tests := []struct {
+		name string
+		fail bool
+	}{
+		{"notice posted", false},
+		{"notice lost", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			f := fake.New("main", clock, 10*time.Minute)
+			if tc.fail {
+				f.CommentErr = commentErr
+			}
+			var buf bytes.Buffer
+			rec := NewRecorder(f, &buf, "v")
+			rec.Now = clock
+			var lines []string
+			rec.CommentErrLog = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+			q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 1, Depth: 1, MaxWait: time.Minute, Now: clock})
+			f.AddPR(1, "main", map[string]string{"f": "x"}, 0)
+			f.Enqueue(1)
+			tickFor(t, q, &now, 30*time.Minute)
+			if !f.Merged(1, "main") {
+				t.Fatal("a failed notice must not roll back the landing")
+			}
+			evs, err := Read(&buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var comment, land bool
+			for _, e := range evs {
+				switch e.Ev {
+				case EvComment:
+					comment = true
+					if e.PR != 1 || e.OK != !tc.fail {
+						t.Fatalf("comment event = %+v, want PR 1 with ok %v", e, !tc.fail)
+					}
+					if tc.fail && e.Detail != commentErr.Error() {
+						t.Fatalf("comment event detail = %q, want the error", e.Detail)
+					}
+					if !tc.fail && e.Detail != "" {
+						t.Fatalf("comment event detail = %q, want empty", e.Detail)
+					}
+				case EvLand:
+					land = true
+				}
+			}
+			if !comment || !land {
+				t.Fatalf("want a comment and a land event, got %+v", evs)
+			}
+			wantLost := 0
+			if tc.fail {
+				wantLost = 1
+				if len(lines) != 1 || !strings.Contains(lines[0], "v") || !strings.Contains(lines[0], "#1") || !strings.Contains(lines[0], commentErr.Error()) {
+					t.Fatalf("comment failure must be reported once naming variant, PR and error, got %q", lines)
+				}
+			} else if len(lines) != 0 {
+				t.Fatalf("a posted notice must not be reported, got %q", lines)
+			}
+			if s := Summarize(evs, "v", 100); s.CommentLost != wantLost {
+				t.Fatalf("summary CommentLost = %d, want %d", s.CommentLost, wantLost)
+			}
+			if got := q.Stats().LandCommentErrors; got != wantLost {
+				t.Fatalf("Stats.LandCommentErrors = %d, want %d", got, wantLost)
+			}
+		})
 	}
 }
 

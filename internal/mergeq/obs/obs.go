@@ -22,6 +22,7 @@ const (
 	EvConflict = "conflict" // a member could not be merged onto the batch
 	EvResult   = "result"   // first non-pending CI verdict of a build
 	EvLand     = "land"     // base fast-forwarded to a build
+	EvComment  = "comment"  // the merge notice posted on a landed PR (ok false: lost)
 	EvEject    = "eject"    // a PR was removed from the queue
 	EvCancel   = "cancel"   // a build was deleted before it reported
 	EvMoved    = "moved"    // fast-forward refused, base moved
@@ -64,6 +65,13 @@ type Recorder struct {
 	// while the recorder is locked and must not call back into it. Nil keeps
 	// only the counter.
 	ErrLog func(format string, args ...any)
+
+	// CommentErrLog, when set, receives every merge notice that failed to
+	// post, already naming the variant, the PR and the error, so a PR merged
+	// without the only trace the queue leaves on it is visible without
+	// scraping metrics. It is called while the recorder is locked and must
+	// not call back into it. Nil keeps the event only.
+	CommentErrLog func(format string, args ...any)
 
 	mu        sync.Mutex
 	w         io.Writer
@@ -209,6 +217,24 @@ func (r *Recorder) Dequeue(ctx context.Context, number int, reason string) error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.emit(Event{Ev: EvEject, PR: number, Detail: reason})
+	return err
+}
+
+// Comment decorates the merge notice call so the event log records its
+// outcome: a PR that landed without its notice shows as a comment event with
+// ok false, next to the land event of its batch.
+func (r *Recorder) Comment(ctx context.Context, number int, body string) error {
+	err := r.Forge.Comment(ctx, number, body)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := Event{Ev: EvComment, PR: number, OK: err == nil}
+	if err != nil {
+		e.Detail = err.Error()
+		if r.CommentErrLog != nil {
+			r.CommentErrLog("%s merge notice on PR #%d: %v", r.Variant, number, err)
+		}
+	}
+	r.emit(e)
 	return err
 }
 

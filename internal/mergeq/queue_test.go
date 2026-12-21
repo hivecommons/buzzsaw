@@ -170,6 +170,43 @@ func TestPriorityAndPartialBatchFlush(t *testing.T) {
 	}
 }
 
+// A merge notice that cannot be posted must not roll the landing back: the
+// base branch already moved. The failure is counted and exposed, so a scrape
+// shows landings whose notice was lost.
+func TestLandCommentFailureCounted(t *testing.T) {
+	tests := []struct {
+		name string
+		prs  int
+	}{
+		{"one PR", 1},
+		{"a batch of PRs", 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, q, c := setup(4, 2, time.Minute)
+			f.CommentErr = errors.New("403 Resource not accessible by integration")
+			for i := 1; i <= tc.prs; i++ {
+				addQueued(f, i, map[string]string{fmt.Sprintf("f%d", i): "x"}, 0)
+			}
+			run(t, q, c, 20*time.Minute)
+			for i := 1; i <= tc.prs; i++ {
+				if !f.Merged(i, base) {
+					t.Fatalf("PR %d not merged; a failed notice must not roll back the landing", i)
+				}
+			}
+			if s := q.Stats(); s.Landed != tc.prs || s.LandCommentErrors != tc.prs {
+				t.Fatalf("want %d landings with %d lost notices, got %+v", tc.prs, tc.prs, s)
+			}
+			var sb strings.Builder
+			q.Snapshot().WritePrometheus(&sb, "")
+			want := fmt.Sprintf("buzzsaw_queue_land_comment_errors_total %d\n", tc.prs)
+			if !strings.Contains(sb.String(), want) {
+				t.Fatalf("missing %q in\n%s", want, sb.String())
+			}
+		})
+	}
+}
+
 // rig is a fake host plus the queue (or lanes) driving it.
 type rig struct {
 	f      *fake.Forge
