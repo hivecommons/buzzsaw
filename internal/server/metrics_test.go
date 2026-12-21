@@ -572,9 +572,9 @@ func TestInstrumentLogLine(t *testing.T) {
 // drop the connection, so instrument must count it as a 500, log it, and
 // re-panic so the connection is still aborted.
 func TestInstrumentPanic(t *testing.T) {
-	defer logger.SetOutput(os.Stderr)
 	var buf strings.Builder
-	logger.SetOutput(&buf)
+	logger = oplog.New(&buf, slog.LevelInfo)
+	defer func() { logger = oplog.Default() }()
 	st := &reqStats{}
 	h := instrument(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
