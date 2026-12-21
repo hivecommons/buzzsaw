@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,10 +21,12 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
+	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
+	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
 // TestMetricsExpositionValidAcrossPanels covers the /metrics handler end to
@@ -596,6 +599,61 @@ func TestInstrumentLogLine(t *testing.T) {
 			}
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("log %q missing %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestInstrumentLogsErrorCause covers the failure path end to end: the cause a
+// handler reports through fail (directly, via respond, or through the memo)
+// reaches the request log line, so a 502 from a spent rate limit, a revoked
+// token or a vanished repository is diagnosable from the log alone once the
+// caller's client is gone. Successes log no error field.
+func TestInstrumentLogsErrorCause(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		backend   Backend
+		wantCode  int
+		wantCause string // empty means no error field on any logged line
+	}{
+		{"backend error on measure", "/v1/measure?repo=o/r",
+			Backend{Measure: func(context.Context, app.Source) (measure.Report, error) {
+				return measure.Report{}, errors.New("github: 403 rate limit spent")
+			}}, http.StatusBadGateway, `error="github: 403 rate limit spent"`},
+		{"memo error on unstick", "/v1/unstick?repo=o/r&profile=hive",
+			Backend{Unstick: func(context.Context, UnstickQuery) (unstick.Report, error) {
+				return unstick.Report{}, errors.New("github: 404 no such repository")
+			}}, http.StatusBadGateway, `error="github: 404 no such repository"`},
+		{"validation error carries its cause", "/v1/measure?repo=o/r&max_pages=x",
+			Backend{}, http.StatusBadRequest, `error="invalid max_pages \"x\""`},
+		{"success logs no error field", "/v1/measure?repo=o/r",
+			Backend{Measure: func(_ context.Context, s app.Source) (measure.Report, error) {
+				return measure.Report{Repo: s.Repo}, nil
+			}}, http.StatusOK, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			logger = oplog.New(&buf, slog.LevelInfo)
+			defer func() { logger = oplog.Default() }()
+			rec := httptest.NewRecorder()
+			New(tc.backend).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status %d want %d: %s", rec.Code, tc.wantCode, rec.Body)
+			}
+			got := buf.String()
+			if tc.wantCause == "" {
+				if strings.Contains(got, "error=") {
+					t.Errorf("log %q unexpectedly carries an error field", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.wantCause) {
+				t.Errorf("log %q missing cause %q", got, tc.wantCause)
+			}
+			if want := fmt.Sprintf("status=%d", tc.wantCode); !strings.Contains(got, want) {
+				t.Errorf("log %q missing %q", got, want)
 			}
 		})
 	}

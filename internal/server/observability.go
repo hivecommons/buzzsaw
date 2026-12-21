@@ -177,6 +177,11 @@ type statusRecorder struct {
 	http.ResponseWriter
 	code  int
 	wrote bool
+	// err is the failure cause fail reported for this response, so the request
+	// log line can name what the status code explains. It stays nil on
+	// responses written without fail: successes, and the 404/405/redirect the
+	// mux itself answers.
+	err error
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -205,8 +210,9 @@ func requestSeverity(code int, elapsed time.Duration) slog.Level {
 }
 
 // instrument counts every response by route and status, records the request
-// duration, and logs the request with the repo query value and the measured
-// duration. Errors (5xx), other non-2xx and slow successes are logged at the
+// duration, and logs the request with the repo query value, the measured
+// duration and, when the handler reported one through fail, the failure
+// cause. Errors (5xx), other non-2xx and slow successes are logged at the
 // default verbosity; every response is logged at debug. The mux sets
 // r.Pattern on the request it dispatches, so it is readable here once the
 // handler returns.
@@ -237,6 +243,15 @@ func instrument(next http.Handler, st *reqStats) http.Handler {
 			level := requestSeverity(code, elapsed)
 			attrs := []any{"method", r.Method, "path", r.URL.Path, "repo", r.URL.Query().Get("repo"),
 				"status", code, "duration", elapsed.Round(logDurationPrecision)}
+			// The cause fail stashed on the recorder reaches the log together
+			// with the status it explains: the response body that carries it is
+			// gone once the caller's client disconnects, and the callers are
+			// dashboards, not humans who save responses. The text comes from
+			// the GitHub adapter or from parameter validation, so it is
+			// operator-controlled; slog quotes it onto one bounded field.
+			if rec.err != nil {
+				attrs = append(attrs, "error", rec.err.Error())
+			}
 			if panicked != nil {
 				level = slog.LevelError
 				attrs = append(attrs, "panic", fmt.Sprint(panicked))
