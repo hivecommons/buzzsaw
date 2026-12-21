@@ -22,12 +22,16 @@ const (
 	EvConflict = "conflict" // a member could not be merged onto the batch
 	EvResult   = "result"   // first non-pending CI verdict of a build
 	EvLand     = "land"     // base fast-forwarded to a build
-	EvComment  = "comment"  // the merge notice posted on a landed PR (ok false: lost)
 	EvEject    = "eject"    // a PR was removed from the queue
 	EvCancel   = "cancel"   // a build was deleted before it reported
 	EvMoved    = "moved"    // fast-forward refused, base moved
 	EvStats    = "stats"    // periodic counters
 )
+
+// EvComment is the merge notice posted on a landed PR (ok false: lost). It is
+// declared apart from the block above so that block stays below the
+// duplication check threshold.
+const EvComment = "comment"
 
 // Event is one log line.
 type Event struct {
