@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,7 +28,37 @@ const (
 var (
 	storesMu sync.Mutex
 	stores   = map[string]*history.Store{}
+
+	historyErrsMu sync.Mutex
+	historyErrs   = map[string]uint64{}
 )
+
+// historyLogf logs history store write failures; tests may redirect it.
+var historyLogf = log.Printf
+
+// noteHistoryError records one failed history store write for the source's
+// repo: the panel keeps serving without its trend series, so the failure must
+// stay visible in the log and in /metrics rather than vanishing. Only a repo
+// whose panel has computed at least once reaches a store write, so the repo
+// set cannot be grown by requests that never resolve.
+func (s Source) noteHistoryError(err error) {
+	historyErrsMu.Lock()
+	historyErrs[s.Repo]++
+	historyErrsMu.Unlock()
+	historyLogf("history write failed repo=%s: %v", s.Repo, err)
+}
+
+// HistoryWriteErrors returns a snapshot of the per-repo history store write
+// failure counts, for the /metrics exposition.
+func HistoryWriteErrors() map[string]uint64 {
+	historyErrsMu.Lock()
+	defer historyErrsMu.Unlock()
+	out := make(map[string]uint64, len(historyErrs))
+	for r, n := range historyErrs {
+		out[r] = n
+	}
+	return out
+}
 
 // historyStore returns the shared store for the source, or nil when caching is
 // disabled (history needs the cache directory to survive restarts).
@@ -105,13 +136,17 @@ func backfillBuckets(ctx context.Context, now time.Time, retention time.Duration
 
 // withReviewTimeAndHistory adds reviewer time, then records the panel stats in
 // the history store (backfilling an empty store) and attaches the series.
-// Everything here is best effort and read-only toward GitHub and hive.
+// Everything here is best effort and read-only toward GitHub and hive. A
+// history write failure does not fail the panel: it is logged and counted
+// (noteHistoryError) and the panel serves without its history series.
 func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, ad ci.Adapter, runs []ci.Run, prs []ci.MergedPR, rv *review.Report, now time.Time) {
 	store := s.historyStore()
 	var spans func(from, to time.Time) ([][2]time.Time, bool)
 	if store != nil {
 		if rv != nil && rv.Capacity.HeadroomPct >= 0 {
-			_ = store.AddThrottleSample(now, rv.Capacity.Throttled)
+			if err := store.AddThrottleSample(now, rv.Capacity.Throttled); err != nil {
+				s.noteHistoryError(err)
+			}
 		}
 		spans = store.ThrottleSpans
 	}
@@ -137,13 +172,16 @@ func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, a
 		s.backfill(ctx, store, ad, now, clocks)
 	}
 	if err := store.Record(now, pn.HistoryValues()); err != nil {
+		s.noteHistoryError(err)
 		return
 	}
 	pn.WithHistory(store.View(now))
 }
 
 // backfill seeds an empty store from run level timing and merged PRs over the
-// retention span. A failure leaves the store empty; it is retried next refresh.
+// retention span. A failure leaves the store empty; it is retried next refresh
+// and counted, so a backfill that keeps failing stays visible instead of
+// looking like a new deployment.
 func (s Source) backfill(ctx context.Context, store *history.Store, ad ci.Adapter, now time.Time, clocks []reviewtime.Clock) {
 	ml, ok := ad.(ci.MergeLister)
 	if !ok {
@@ -160,5 +198,7 @@ func (s Source) backfill(ctx context.Context, store *history.Store, ad ci.Adapte
 	if err != nil {
 		return
 	}
-	_ = store.Backfill(now, backfillBuckets(ctx, now, retention, prs, runs, clocks))
+	if err := store.Backfill(now, backfillBuckets(ctx, now, retention, prs, runs, clocks)); err != nil {
+		s.noteHistoryError(err)
+	}
 }

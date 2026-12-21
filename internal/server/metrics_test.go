@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/panel"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 // TestMetricsExpositionValidAcrossPanels covers the /metrics handler end to
@@ -452,4 +454,50 @@ func scrapeMetrics(h http.Handler) string {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	return rec.Body.String()
+}
+
+// TestMetricsExportsHistoryWriteErrors covers the history store failure
+// signal end to end: a panel whose history store writes keep failing (here a
+// cache dir whose history subdirectory cannot exist, like a full or read-only
+// volume) still computes and serves fresh, while the failed writes are
+// counted in /metrics under the repo label (the per-refresh log line is
+// covered by the app package tests). The label is guarded the same way as
+// the other panel families: a repo that never computed adds no series.
+func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
+	t.Setenv("BUZZSAW_CAPACITY_DISABLED", "1")
+	t.Setenv(app.HiveURLEnv, "")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "history"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fx := testutil.Fixture()
+	b := Backend{Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+		if s.Repo != "o/hserve" {
+			return panel.Panel{}, os.ErrNotExist
+		}
+		s.Adapter, s.CacheDir = fx, dir
+		return app.Panel(ctx, s, time.Now().UTC(), o)
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/hserve", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=j/nope", nil))
+	body := waitForMetrics(h, `buzzsaw_history_write_errors_total{repo="o/hserve"}`)
+	m := regexp.MustCompile(`(?m)^buzzsaw_history_write_errors_total\{repo="o/hserve"\} (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("history write error series missing:\n%s", body)
+	}
+	if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
+		t.Errorf("history write errors = %s, want at least 1", m[1])
+	}
+	// The panel itself stays fresh: a history failure must not fail the
+	// refresh or flip /readyz.
+	if !strings.Contains(body, `buzzsaw_panel_state{repo="o/hserve"} 1`) {
+		t.Errorf("panel not fresh despite a history-only failure:\n%s", body)
+	}
+	if strings.Contains(body, `buzzsaw_history_write_errors_total{repo="j/nope"}`) {
+		t.Errorf("never-computed repo added a series:\n%s", body)
+	}
+	assertValidExposition(t, body)
 }

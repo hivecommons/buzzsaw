@@ -6,6 +6,8 @@ package history
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -127,18 +129,36 @@ func MaxBucketsFromEnv() int {
 	return DefaultMaxBuckets
 }
 
+// discardLogf reports store files Open had to discard, so silent data loss
+// stays visible; tests may redirect it.
+var discardLogf = log.Printf
+
 // Open loads the store at path (empty path: memory only). An unreadable file
-// starts an empty series rather than failing the panel.
+// starts an empty series rather than failing the panel, and discarding a file
+// that held data is logged once (Open runs once per store per process), so a
+// corrupt file after a crash cannot delete the retained trend with no signal.
 func Open(path string, retention time.Duration, maxBuckets int) *Store {
 	s := &Store{path: path, retention: retention, maxBuckets: maxBuckets, f: file{Version: fileVersion}}
 	if path == "" {
 		return s
 	}
-	if b, err := os.ReadFile(path); err == nil {
-		var f file
-		if json.Unmarshal(b, &f) == nil && f.Version == fileVersion {
-			s.f = f
+	b, err := os.ReadFile(path)
+	var f file
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// A missing file is a fresh deploy, not data loss.
+	case err != nil:
+		discardLogf("history: store %s cannot be read (%v); starting empty, the retained trend is lost", path, err)
+	case json.Unmarshal(b, &f) != nil:
+		if len(b) > 0 {
+			discardLogf("history: store %s is corrupt (%d bytes); starting empty, the retained trend is lost", path, len(b))
 		}
+	case f.Version != fileVersion:
+		if len(f.Buckets) > 0 || len(f.Throttle) > 0 {
+			discardLogf("history: store %s has version %d, want %d; starting empty, the retained trend is lost", path, f.Version, fileVersion)
+		}
+	default:
+		s.f = f
 	}
 	return s
 }

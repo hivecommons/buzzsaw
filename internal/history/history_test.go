@@ -1,7 +1,10 @@
 package history
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,5 +87,57 @@ func TestThrottleSpans(t *testing.T) {
 	}
 	if _, known := s.ThrottleSpans(now.Add(-time.Hour), now); known {
 		t.Fatal("before first sample the split is unknown")
+	}
+}
+
+// TestOpenLogsDiscardedStore covers the data-loss signal: a store file Open
+// cannot read or parse, or that holds data at a wrong version, logs one line
+// naming the file, while a missing or empty file (a fresh deploy) and a valid
+// file stay silent.
+func TestOpenLogsDiscardedStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "h.json")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name    string
+		setup   func()
+		wantLog bool
+	}{
+		{"missing file stays silent", func() {}, false},
+		{"empty file stays silent", func() { write("") }, false},
+		{"corrupt file logs", func() { write("{not json") }, true},
+		{"wrong version without data stays silent", func() { write(`{"version":99}`) }, false},
+		{"wrong version with data logs", func() {
+			write(`{"version":99,"buckets":[{"t":"2026-12-17T14:00:00Z","v":{"merges_per_hr":1}}]}`)
+		}, true},
+		{"valid file stays silent", func() {
+			s := Open(path, 6*time.Hour, 100)
+			if err := s.Record(now, map[string]float64{MergesPerHr: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			tt.setup()
+			var lines []string
+			old := discardLogf
+			discardLogf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+			t.Cleanup(func() { discardLogf = old })
+			Open(path, 6*time.Hour, 100)
+			if got := len(lines); (got > 0) != tt.wantLog {
+				t.Fatalf("logged %d lines, wantLog=%v:\n%s", got, tt.wantLog, strings.Join(lines, "\n"))
+			}
+			if tt.wantLog && !strings.Contains(lines[0], path) {
+				t.Fatalf("log line must name the store file %s:\n%s", path, lines[0])
+			}
+		})
 	}
 }

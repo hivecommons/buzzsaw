@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 )
 
@@ -192,12 +193,13 @@ type repoHealth struct {
 }
 
 // writeHealth emits the cache entry count and per-repo refresh error counts,
-// panel state (0 warming, 1 fresh, 2 stale) and seconds since the last good
-// refresh. Entries are keyed by full query, so several can share a repo: they
-// are aggregated so each series is emitted once. /v1/panel is unauthenticated
-// and repoPattern accepts unlimited distinct strings, so only entries that
-// have computed at least once (the same guard panels uses) add series: a repo
-// that never resolves must not grow the exposition.
+// panel state (0 warming, 1 fresh, 2 stale), seconds since the last good
+// refresh, and history store write error counts. Entries are keyed by full
+// query, so several can share a repo: they are aggregated so each series is
+// emitted once. /v1/panel is unauthenticated and repoPattern accepts
+// unlimited distinct strings, so only entries that have computed at least
+// once (the same guard panels uses) add series: a repo that never resolves
+// must not grow the exposition.
 func (c *panelCache) writeHealth(w io.Writer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -238,6 +240,15 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_errors_total counter")
 	for _, r := range repos {
 		fmt.Fprintf(w, "buzzsaw_panel_refresh_errors_total{repo=%q} %d\n", r, byRepo[r].errs)
+	}
+	// History store write failures are counted in the app package, where the
+	// writes happen; the same computed-once repo set guards the label, so a
+	// failing cache volume is visible here next to the refresh errors.
+	errs := app.HistoryWriteErrors()
+	fmt.Fprintln(w, "# HELP buzzsaw_history_write_errors_total Failed history store writes (record, throttle sample, backfill); each leaves the panel without its trend series.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_history_write_errors_total counter")
+	for _, r := range repos {
+		fmt.Fprintf(w, "buzzsaw_history_write_errors_total{repo=%q} %d\n", r, errs[r])
 	}
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_state Panel state: 0 warming, 1 fresh, 2 stale.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_state gauge")
