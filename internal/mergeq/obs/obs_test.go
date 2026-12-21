@@ -22,11 +22,7 @@ func TestRecorderAndSummary(t *testing.T) {
 		f.AddPR(i, "main", map[string]string{string(rune('a' + i)): "x"}, 0)
 		f.Enqueue(i)
 	}
-	for end := now.Add(30 * time.Minute); now.Before(end); now = now.Add(30 * time.Second) {
-		if err := q.Tick(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickFor(t, q, &now, 30*time.Minute)
 	evs, err := Read(&buf)
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +33,16 @@ func TestRecorderAndSummary(t *testing.T) {
 	}
 	if s.TTMp50 < 10*time.Minute {
 		t.Fatalf("time to merge must include CI: %v", s.TTMp50)
+	}
+}
+
+// tickFor ticks q every 30 seconds of the fake clock *now for d.
+func tickFor(t *testing.T, q *mergeq.Queue, now *time.Time, d time.Duration) {
+	t.Helper()
+	for end := now.Add(d); now.Before(end); *now = now.Add(30 * time.Second) {
+		if err := q.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
