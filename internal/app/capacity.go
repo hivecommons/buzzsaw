@@ -52,6 +52,18 @@ func (s Source) capacityManager() *capacity.Manager {
 	return m
 }
 
+// CapacityFilingErrors returns a snapshot of the per-repo count of failed
+// capacity issue-filing attempts, for the /metrics exposition.
+func CapacityFilingErrors() map[string]uint64 {
+	capacityMu.Lock()
+	defer capacityMu.Unlock()
+	out := make(map[string]uint64, len(capacityManagers))
+	for _, m := range capacityManagers {
+		out[m.Repo] += m.FilingErrors()
+	}
+	return out
+}
+
 // capacityForge builds the issue writer from BUZZSAW_CAPACITY_TOKEN, else the
 // usual GitHub token. It returns nil when no token exists.
 func capacityForge(cfg capacity.Config) capacity.IssueForge {
