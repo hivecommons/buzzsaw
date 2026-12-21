@@ -166,12 +166,19 @@ func writeCacheStats(w io.Writer) {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	code int
+	code  int
+	wrote bool
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
 	r.code = code
+	r.wrote = true
 	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.ResponseWriter.Write(b)
 }
 
 // instrument counts every response by route and status, records the request
@@ -182,20 +189,39 @@ func instrument(next http.Handler, st *reqStats) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 		start := time.Now()
+		// A handler panic never reaches the code after ServeHTTP: net/http
+		// recovers it and drops the connection, so the response would be in
+		// no counter and no log line. Record it as a 500 here, then re-panic
+		// so net/http still aborts the connection as before.
+		var panicked any
+		defer func() {
+			panicked = recover()
+			code := rec.code
+			if panicked != nil && !rec.wrote {
+				code = http.StatusInternalServerError
+			}
+			route := r.Pattern
+			if route == "" {
+				route = unmatchedRoute
+			}
+			elapsed := time.Since(start)
+			st.observe(route, code, elapsed)
+			if panicked != nil || code >= 300 || elapsed >= slowRequestThreshold {
+				// repo is quoted so anything a caller puts in the unauthenticated
+				// query parameter stays on one bounded field; it is empty on
+				// routes that take no repo.
+				line := fmt.Sprintf("%s %q repo=%q status=%d duration=%s",
+					r.Method, r.URL.Path, r.URL.Query().Get("repo"), code, elapsed.Round(logDurationPrecision))
+				if panicked != nil {
+					line += fmt.Sprintf(" panic=%q", fmt.Sprint(panicked))
+				}
+				logger.Print(line)
+			}
+			if panicked != nil {
+				panic(panicked)
+			}
+		}()
 		next.ServeHTTP(rec, r)
-		route := r.Pattern
-		if route == "" {
-			route = unmatchedRoute
-		}
-		elapsed := time.Since(start)
-		st.observe(route, rec.code, elapsed)
-		if rec.code >= 300 || elapsed >= slowRequestThreshold {
-			// repo is quoted so anything a caller puts in the unauthenticated
-			// query parameter stays on one bounded field; it is empty on
-			// routes that take no repo.
-			logger.Printf("%s %q repo=%q status=%d duration=%s",
-				r.Method, r.URL.Path, r.URL.Query().Get("repo"), rec.code, elapsed.Round(logDurationPrecision))
-		}
 	})
 }
 
