@@ -20,7 +20,20 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+// ErrCredential marks a failure that retrying will not fix: GitHub answered
+// 401, 403 or 404 on an installation endpoint (rotated or wrong App key,
+// suspended or uninstalled installation). Test with errors.Is.
+var ErrCredential = errors.New("ghapp: credential rejected")
+
+// Process-wide mint series, exposed by WriteMetrics.
+var (
+	mintsOK     atomic.Int64
+	mintsErr    atomic.Int64
+	expiryNanos atomic.Int64 // unix nanoseconds of the cached token expiry; 0 when unset
 )
 
 const (
@@ -44,6 +57,9 @@ type Config struct {
 	Key         []byte // PEM, PKCS1 or PKCS8
 	HTTPClient  *http.Client
 	Now         func() time.Time
+	// Log, when set, receives the first mint failure and the first success
+	// after a failure.
+	Log func(format string, args ...any)
 }
 
 // Source returns a valid installation token, minting a new one when needed.
@@ -53,6 +69,7 @@ type Source struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
+	failing bool
 }
 
 // New parses the key.
@@ -133,7 +150,12 @@ func (s *Source) call(ctx context.Context, jwt, method, path string, in, out any
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("ghapp: %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), maxBody)])))
+		err := fmt.Errorf("ghapp: %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), maxBody)])))
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return fmt.Errorf("%w: %w", ErrCredential, err)
+		}
+		return err
 	}
 	return json.Unmarshal(body, out)
 }
@@ -145,6 +167,25 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 	if s.token != "" && s.c.Now().Add(refreshBefore).Before(s.expires) {
 		return s.token, nil
 	}
+	tok, err := s.mint(ctx)
+	if err != nil {
+		mintsErr.Add(1)
+		if !s.failing && s.c.Log != nil {
+			s.c.Log("ghapp: installation token mint failed: %v", err)
+		}
+		s.failing = true
+		return "", err
+	}
+	mintsOK.Add(1)
+	if s.failing && s.c.Log != nil {
+		s.c.Log("ghapp: installation token mint recovered")
+	}
+	s.failing = false
+	return tok, nil
+}
+
+// mint discovers the installation if needed and mints a fresh token.
+func (s *Source) mint(ctx context.Context) (string, error) {
 	jwt, err := s.appJWT()
 	if err != nil {
 		return "", err
@@ -173,5 +214,27 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 		return "", errors.New("ghapp: empty installation token")
 	}
 	s.token, s.expires = out.Token, out.ExpiresAt
+	expiryNanos.Store(out.ExpiresAt.UnixNano())
 	return s.token, nil
+}
+
+// WriteMetrics emits the mint counters and the cached token expiry gauge. It
+// writes nothing until a token has been requested. The gauge is seconds until
+// expiry, negative when no token is cached.
+func WriteMetrics(w io.Writer) {
+	ok, bad := mintsOK.Load(), mintsErr.Load()
+	if ok+bad == 0 {
+		return
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_token_mints_total GitHub App installation token mint attempts by result.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_token_mints_total counter")
+	fmt.Fprintf(w, "buzzsaw_token_mints_total{result=\"ok\"} %d\n", ok)
+	fmt.Fprintf(w, "buzzsaw_token_mints_total{result=\"error\"} %d\n", bad)
+	left := -1.0
+	if n := expiryNanos.Load(); n != 0 {
+		left = time.Until(time.Unix(0, n)).Seconds()
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_token_expiry_seconds Seconds until the cached installation token expires (measured at exposition; negative when unset).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_token_expiry_seconds gauge")
+	fmt.Fprintf(w, "buzzsaw_token_expiry_seconds %.0f\n", left)
 }

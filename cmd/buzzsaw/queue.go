@@ -185,7 +185,7 @@ func (q *queueFlags) tokenSource() (func(context.Context) (string, error), error
 		return nil, fmt.Errorf("-app-key-file: %w", err)
 	}
 	src, err := ghapp.New(ghapp.Config{AppID: q.appID, InstallationID: q.appInstall, Repo: q.repo,
-		Permissions: queueAppPermissions, BaseURL: forges.ResolveURL(q.apiURL), Key: key})
+		Permissions: queueAppPermissions, BaseURL: forges.ResolveURL(q.apiURL), Key: key, Log: oplog.Warnf})
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +282,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		procmetrics.Write(w)
 		forgejo.WriteScratchMetrics(w)
+		ghapp.WriteMetrics(w)
 		write(w)
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
