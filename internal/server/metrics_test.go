@@ -627,9 +627,11 @@ func TestPanelRefreshPanicIsRecoveredLoggedAndCounted(t *testing.T) {
 			defer cancel()
 			h := New(b, WithPanelCache(ctx, time.Hour))
 			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/r", nil))
-			body := waitForMetrics(h, tc.metrics[0])
+			// The panic counter moves before publish records the failed
+			// refresh, so wait for each series rather than only the first.
+			var body string
 			for _, want := range tc.metrics {
-				if !strings.Contains(body, want) {
+				if body = waitForMetrics(h, want); !strings.Contains(body, want) {
 					t.Errorf("metrics missing %q:\n%s", want, body)
 				}
 			}
@@ -637,6 +639,9 @@ func TestPanelRefreshPanicIsRecoveredLoggedAndCounted(t *testing.T) {
 			var p panel.Panel
 			deadline := time.Now().Add(5 * time.Second)
 			for {
+				// Decode into a fresh value: refreshing is omitempty, so
+				// reusing p would keep a stale true from an earlier poll.
+				p = panel.Panel{}
 				if err := json.Unmarshal([]byte(getFrom(h, "/v1/panel?repo=o/r")), &p); err != nil {
 					t.Fatal(err)
 				}
