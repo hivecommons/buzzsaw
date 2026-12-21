@@ -109,6 +109,7 @@ var families = []family{
 	{"invalidations_total", "counter", "Batches discarded because inputs changed.", func(s Snapshot) float64 { return float64(s.Stats.Invalidations) }},
 	{"base_moved_total", "counter", "Times the base moved under a batch.", func(s Snapshot) float64 { return float64(s.Stats.BaseMovedCount) }},
 	{"orphans_removed_total", "counter", "Temporary branches from an earlier run deleted at start.", func(s Snapshot) float64 { return float64(s.Stats.OrphansRemoved) }},
+	{"cleanup_errors_total", "counter", "Temp branch deletes that failed while rolling back a build start; the ref stays until the next restart.", func(s Snapshot) float64 { return float64(s.Stats.CleanupErrors) }},
 	{"in_flight", "gauge", "Batches building now.", func(s Snapshot) float64 { return float64(s.InFlight) }},
 	{"queued", "gauge", "Admitted PRs not held.", func(s Snapshot) float64 { return float64(s.Queued) }},
 	{"held", "gauge", "Admitted PRs on hold.", func(s Snapshot) float64 { return float64(s.Held) }},

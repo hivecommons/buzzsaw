@@ -171,7 +171,10 @@ Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on 
 Tick health: `buzzsaw_queue_tick_errors_total` counts reconcile ticks that returned an error (forge, auth or network
 failure) and `buzzsaw_queue_last_tick_success_seconds` is the measured time since the last tick that returned none (since
 start when none has), both per lane. With `-integrate` the endpoint also carries `buzzsaw_queue_integrate_tick_errors_total`
-and `buzzsaw_queue_integrate_last_tick_success_seconds`. An idle queue keeps the gauge near the poll interval; a stuck one
+and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration lane's own counters
+(`buzzsaw_queue_integrate_integrations_total`, `_builds_total`, `_conflicts_total`, `_failures_total`,
+`_orphans_removed_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
+visible in a scrape. An idle queue keeps the gauge near the poll interval; a stuck one
 (for example a revoked App token) grows it without bound, so alert on it. Tick errors are also logged to stderr with a
 timestamp, and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
 Rate budget: a spent GitHub rate limit is the other stall mode (every API call waits for the reset, up to 15 minutes,
@@ -185,7 +188,11 @@ trail has a hole in it and `queue report` under-reports the run; the first failu
 a minute, naming the variant and the error.
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
-(fake and GitHub) has leftovers from a crashed run deleted. Forgejo, Gitea and GitLab do not list refs yet, so an
+(fake and GitHub) has leftovers from a crashed run deleted; the integration lane runs the same sweep under its own
+`buzzsaw/integrate` prefix, so a restart mid-build does not leak its branches (and the scratch pull requests behind
+them on Forgejo and Gitea) forever. When a CI dispatch fails and the rollback delete of the temp branch fails too,
+the failure is counted in `buzzsaw_queue_cleanup_errors_total` (and its `buzzsaw_queue_integrate_` counterpart) and
+named in the logged tick error instead of being discarded. Forgejo, Gitea and GitLab do not list refs yet, so an
 operator must delete orphans there. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
 so ordering falls back to priority, then PR number.
 

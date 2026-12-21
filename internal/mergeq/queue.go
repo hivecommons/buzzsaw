@@ -93,6 +93,7 @@ type Stats struct {
 
 	IsolationBuilds int // builds that only classify suspects and never land
 	KnownBadEjected int // PRs ejected without a build: same head already failed alone
+	CleanupErrors   int // temp branch deletes that failed while rolling back a build start
 
 	ReviewWaits      int           // PRs whose review wait ended (head became review ready)
 	ReviewWaitTotal  time.Duration // sum of those waits
@@ -652,10 +653,22 @@ func (q *Queue) trigger(ctx context.Context, name, sha string, members []forge.P
 		nums[i] = m.Number
 	}
 	if err := q.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: q.cfg.Base, PRs: nums}); err != nil {
-		_ = q.f.DeleteRef(ctx, name)
-		return err
+		return cleanupAfterTrigger(ctx, q.f, name, err, &q.stats.CleanupErrors)
 	}
 	return nil
+}
+
+// cleanupAfterTrigger deletes a temporary branch whose build could not even be
+// triggered. The trigger error still propagates and the caller keeps running;
+// a delete that also fails is counted through count and joined to that error,
+// so the branch that would otherwise leak silently is visible in metrics and
+// on the tick's log line instead of being discarded.
+func cleanupAfterTrigger(ctx context.Context, f forge.Forge, name string, err error, count *int) error {
+	if delErr := f.DeleteRef(ctx, name); delErr != nil {
+		*count++
+		return errors.Join(err, fmt.Errorf("delete %s: %w", name, delErr))
+	}
+	return err
 }
 
 func (q *Queue) parent(ctx context.Context, isolated bool) (string, error) {

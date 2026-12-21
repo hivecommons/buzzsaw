@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,10 +24,12 @@ type IntegratorConfig struct {
 
 // IntegratorStats are cumulative counters.
 type IntegratorStats struct {
-	Integrations int // lane tips landed on the trunk
-	Builds       int // integration builds started
-	Conflicts    int // lane tips that could not merge onto the trunk
-	Failures     int // integration builds that went red
+	Integrations   int // lane tips landed on the trunk
+	Builds         int // integration builds started
+	Conflicts      int // lane tips that could not merge onto the trunk
+	Failures       int // integration builds that went red
+	OrphansRemoved int // integration branches from an earlier run deleted at start
+	CleanupErrors  int // branch deletes that failed while rolling back a build start
 }
 
 type integration struct {
@@ -48,13 +51,14 @@ type Integrator struct {
 	cfg   IntegratorConfig
 	lanes []Lane
 
-	mu     sync.Mutex
-	seq    int
-	cur    *integration
-	single bool
-	bad    map[string]string // lane name to the tip that failed alone
-	stats  IntegratorStats
-	health tickHealth
+	mu      sync.Mutex
+	seq     int
+	cur     *integration
+	single  bool
+	bad     map[string]string // lane name to the tip that failed alone
+	cleaned bool
+	stats   IntegratorStats
+	health  tickHealth
 }
 
 // NewIntegrator returns an integration lane for the given lanes.
@@ -96,6 +100,9 @@ func (g *Integrator) Tick(ctx context.Context) error {
 }
 
 func (g *Integrator) tick(ctx context.Context) error {
+	if err := g.cleanOrphans(ctx); err != nil {
+		return err
+	}
 	if g.cur != nil {
 		return g.check(ctx)
 	}
@@ -162,8 +169,7 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 	}
 	g.stats.Builds++
 	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
-		_ = g.f.DeleteRef(ctx, name)
-		return false, err
+		return false, cleanupAfterTrigger(ctx, g.f, name, err, &g.stats.CleanupErrors)
 	}
 	g.cur = &integration{name: name, sha: sha, lanes: idx, tips: tips}
 	return true, nil
@@ -211,4 +217,38 @@ func (g *Integrator) check(ctx context.Context) error {
 	g.stats.Integrations += len(c.lanes)
 	g.single = false
 	return g.f.DeleteRef(ctx, c.name)
+}
+
+// cleanOrphans deletes integration branches a crashed earlier run left under
+// this lane's prefix, so a restart mid-build does not leak them (and, on forges
+// that merge through scratch pull requests, the pull requests behind them)
+// until an operator deletes them by hand. It runs before the first build of
+// this run, so every ref it sees belongs to an earlier run; the current run's
+// branches are still skipped by name. Only forges that can list branches
+// support it; others leave them for an operator.
+func (g *Integrator) cleanOrphans(ctx context.Context) error {
+	if g.cleaned {
+		return nil
+	}
+	l, ok := g.f.(forge.RefLister)
+	if !ok {
+		g.cleaned = true
+		return nil
+	}
+	names, err := l.ListRefs(ctx, g.cfg.RefPrefix+"/")
+	if err != nil {
+		return err
+	}
+	mine := g.cfg.RefPrefix + "/" + g.cfg.RunID + "-"
+	for _, n := range names {
+		if strings.HasPrefix(n, mine) {
+			continue
+		}
+		if err := g.f.DeleteRef(ctx, n); err != nil {
+			return err
+		}
+		g.stats.OrphansRemoved++
+	}
+	g.cleaned = true
+	return nil
 }
