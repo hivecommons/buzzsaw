@@ -17,6 +17,14 @@ Thanks for helping cut CI minutes.
 - Estimates must be labeled `estimate` and measurements `measured` in all output.
 - Do not use em or en dashes in code, docs or commit messages.
 
+## Changelog fragments
+
+A pull request with a user-visible change adds one fragment file under `changelog.d/` at the repository root.
+
+- Name it `<category>-<slug>.md`. The categories in use are `changed` and `fixed`; the slug is a short kebab-case summary, for example `fixed-memo-cache-cap.md`.
+- The body is plain prose that starts with the affected command or endpoint in backticks and says what changed and why. Look at the existing files in `changelog.d/` for the style.
+- Changes with no user-visible effect, such as tests or internal refactors, do not need one.
+
 ## Duplication check
 
 `make lint` runs the pinned `dupl` tool on Go files, including tests, with a
