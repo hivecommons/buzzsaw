@@ -170,7 +170,10 @@ Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on 
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-isolate-failures` (a red batch's members leave the pool and are bisected by isolation builds on the base tip while the pool keeps landing; `-bisect-fanout` default 2, `-max-bisect-builds` caps isolation builds per red batch, `-isolation-slots` caps concurrent isolation builds; a PR that is red alone is ejected and its head SHA remembered so it is not re-batched), `-metrics-addr` (Prometheus text at `/metrics`).
 Tick health: `buzzsaw_queue_tick_errors_total` counts reconcile ticks that returned an error (forge, auth or network
 failure) and `buzzsaw_queue_last_tick_success_seconds` is the measured time since the last tick that returned none (since
-start when none has), both per lane. With `-integrate` the endpoint also carries `buzzsaw_queue_integrate_tick_errors_total`
+start when none has), both per lane. A panic in the integration lane's tick is recovered by its loop (the lane loops
+already recovered theirs), logged to stderr with its stack and retried, and counted in
+`buzzsaw_queue_integrate_tick_panics_total`, so a scrape can tell a reconcile-path bug from a failing forge. With
+`-integrate` the endpoint also carries `buzzsaw_queue_integrate_tick_errors_total`
 and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration lane's own counters
 (`buzzsaw_queue_integrate_integrations_total`, `_builds_total`, `_conflicts_total`, `_failures_total`,
 `_orphans_removed_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is

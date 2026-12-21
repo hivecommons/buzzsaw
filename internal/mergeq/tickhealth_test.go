@@ -127,6 +127,39 @@ func TestIntegratorTickHealth(t *testing.T) {
 	}
 }
 
+// A panic recovered by the owning loop is counted in its own counter, not as
+// a tick error, so a scrape can tell a lane with a bug in its reconcile path
+// from one whose forge is failing.
+func TestIntegratorCountsRecoveredTickPanics(t *testing.T) {
+	f, c, defs := laneSetup(1)
+	g, err := mergeq.NewIntegrator(f, defs, mergeq.IntegratorConfig{Trunk: base, Now: c.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.RecordTickPanic()
+	g.RecordTickPanic()
+	if err := g.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := g.Snapshot()
+	if s.TickPanics != 2 {
+		t.Fatalf("tick panics %d, want 2", s.TickPanics)
+	}
+	if s.TickErrors != 0 {
+		t.Fatalf("tick errors %d, want 0: a recovered panic is not a tick error", s.TickErrors)
+	}
+	var sb strings.Builder
+	s.WritePrometheus(&sb)
+	for _, want := range []string{
+		"# TYPE buzzsaw_queue_integrate_tick_panics_total counter\n",
+		"buzzsaw_queue_integrate_tick_panics_total 2\n",
+	} {
+		if !strings.Contains(sb.String(), want) {
+			t.Errorf("exposition missing %q:\n%s", want, sb.String())
+		}
+	}
+}
+
 // A tick cut short by shutdown is not a failure.
 func TestTickErrorsIgnoreCancellation(t *testing.T) {
 	_, q, _ := downQueue(true)
