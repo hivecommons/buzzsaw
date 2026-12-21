@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,7 +58,15 @@ type Manager struct {
 	mu     sync.Mutex
 	loaded bool
 	state  State
+
+	// filingErrors counts failed issue-filing attempts, read lock-free by
+	// the /metrics exposition.
+	filingErrors atomic.Uint64
 }
+
+// FilingErrors returns how many issue-filing attempts have failed since the
+// manager was created (forge errors, or filing enabled without a token).
+func (m *Manager) FilingErrors() uint64 { return m.filingErrors.Load() }
 
 // Logf writes one capacity log line through Log, prefixed with the watched
 // repo, so an operator sees actions and failures without reading the panel
@@ -107,6 +116,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 		return
 	}
 	if m.Forge == nil {
+		m.filingErrors.Add(1)
 		st.LastError = "filing is enabled but no token is available (set " + EnvToken + " or GH_TOKEN)"
 		m.Logf("%s", st.LastError)
 		return
@@ -124,6 +134,7 @@ func (m *Manager) act(ctx context.Context, d Decision, o Observation, now time.T
 		err = m.recover(ctx, o)
 	}
 	if err != nil {
+		m.filingErrors.Add(1)
 		st.LastError = err.Error()
 		m.Logf("capacity %s failed: %v", d.Action, err)
 	} else {

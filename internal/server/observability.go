@@ -250,6 +250,14 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	for _, r := range repos {
 		fmt.Fprintf(w, "buzzsaw_history_write_errors_total{repo=%q} %d\n", r, errs[r])
 	}
+	// Capacity issue-filing failures are counted by the capacity manager; the
+	// same computed-once repo set guards the label.
+	filing := app.CapacityFilingErrors()
+	fmt.Fprintln(w, "# HELP buzzsaw_capacity_filing_errors_total Failed capacity issue-filing attempts (open, comment, recover, or no token); each leaves the shortfall unreported.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_capacity_filing_errors_total counter")
+	for _, r := range repos {
+		fmt.Fprintf(w, "buzzsaw_capacity_filing_errors_total{repo=%q} %d\n", r, filing[r])
+	}
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_state Panel state: 0 warming, 1 fresh, 2 stale.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_state gauge")
 	for _, r := range repos {

@@ -86,3 +86,27 @@ func TestPanelTicksCapacityOncePerRefresh(t *testing.T) {
 		t.Fatalf("live queue read %d times in one panel refresh, want 1", ad.calls)
 	}
 }
+
+// TestCapacityFilingErrorsSnapshot covers the /metrics source: failures
+// counted on a shared manager are reported under its repo.
+func TestCapacityFilingErrorsSnapshot(t *testing.T) {
+	cfg := capacity.Default()
+	cfg.FileIssues = true
+	m := &capacity.Manager{Cfg: cfg, Repo: "o/filing"}
+	capacityMu.Lock()
+	capacityManagers["o/filing|test"] = m
+	capacityMu.Unlock()
+	t.Cleanup(func() {
+		capacityMu.Lock()
+		delete(capacityManagers, "o/filing|test")
+		capacityMu.Unlock()
+	})
+	now := time.Now().UTC()
+	o := capacity.Observation{}
+	for i := 0; i < 3; i++ {
+		m.Tick(context.Background(), o, now)
+	}
+	if got := CapacityFilingErrors()["o/filing"]; got != m.FilingErrors() {
+		t.Fatalf("snapshot = %d, manager = %d", got, m.FilingErrors())
+	}
+}
