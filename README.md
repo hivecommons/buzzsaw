@@ -37,6 +37,10 @@ Every command takes `--json` for machine output. `serve` exposes the same JSON o
 
 `serve` also measures how long checks wait for a runner (`queue_seconds` and `capacity` in `/v1/panel`) and detects a runner capacity shortfall; it can open one hive issue for it, but filing is off by default (dry run) until you set `BUZZSAW_CAPACITY_FILE_ISSUES=true` or `--capacity-file-issues`. See `docs/capacity-detection.md`.
 
+## Deploy
+
+`buzzsaw serve` ships as a container image, `ghcr.io/hivecommons/buzzsaw` (linux/amd64 only), tagged `sha-<short>` on every push to `main` and with the release name on `v*` tags. `deploy/buzzsaw-serve.yaml` is a Deployment and Service for it. Create the token secret first, then apply the manifest; the commands are in the manifest header. Point the hive at it with `HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088`.
+
 ## Forges
 
 | `--forge` | Host | Queue | Unstick |
