@@ -45,7 +45,8 @@ type Options struct {
 	AllowForks      bool
 	// TokenSource (GitHub only) replaces Token with refreshing App tokens.
 	TokenSource func(context.Context) (string, error)
-	// Log (Forgejo and Gitea only) receives one line per retried response.
+	// Log (Forgejo, Gitea and GitHub) receives adapter diagnostics: one line
+	// per retried response, or the start of a long rate-limit wait.
 	Log func(format string, args ...any)
 	// ListCacheTTL (Forgejo and Gitea only) is how long one open pull request list is shared between callers.
 	ListCacheTTL time.Duration
@@ -84,7 +85,7 @@ func Open(o Options) (forge.Forge, error) {
 	case "", GitHub:
 		return github.New(github.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, QueueLabel: o.Labels.Queue,
 			AdmitLabels: o.Labels.AdmitAll, RequiredChecks: o.Labels.RequiredChecks, HoldLabels: o.Labels.Hold,
-			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun,
+			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun, Log: o.Log,
 			ExcludeBranchPrefixes: o.ExcludeBranches, AllowForks: o.AllowForks, TokenSource: o.TokenSource}), nil
 	case Forgejo, Gitea:
 		if url == "" {

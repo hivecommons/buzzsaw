@@ -3,6 +3,7 @@ package forges_test
 import (
 	"testing"
 
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 )
 
@@ -32,5 +33,18 @@ func TestEnvSuppliesSelfHostedURL(t *testing.T) {
 	t.Setenv(forges.URLEnv, "https://git.example.com/api/v1")
 	if _, err := forges.Open(forges.Options{Forge: "gitea", Repo: "o/r"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The queue exposition reads the budget through forge.RateReporter, so the
+// adapter Open hands out must keep implementing it (a wrapper here would
+// silently drop the series).
+func TestOpenGitHubAdapterReportsRateBudget(t *testing.T) {
+	f, err := forges.Open(forges.Options{Forge: "github", Repo: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.(forge.RateReporter); !ok {
+		t.Fatal("the github adapter must report its rate budget so the queue exposition carries it")
 	}
 }

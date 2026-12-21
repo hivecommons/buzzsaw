@@ -68,7 +68,11 @@ type Config struct {
 	AllowForks bool
 	// DryRun refuses every non-GET request, so the adapter can watch a live
 	// repository without any chance of writing to it.
-	DryRun     bool
+	DryRun bool
+	// Log, when set, receives one line when a rate-limit wait long enough to
+	// look like a stall begins, so an operator can tell a spent budget from
+	// an unreachable host.
+	Log        func(format string, args ...any)
 	HTTPClient *http.Client
 }
 
@@ -81,6 +85,7 @@ type Forge struct {
 	mu             sync.Mutex
 	until          time.Time // do not call the API before this: the rate limit is spent
 	remaining      int       // last X-RateLimit-Remaining seen, valid when remainingKnown
+	reset          time.Time // last X-RateLimit-Reset seen, valid when remainingKnown
 	remainingKnown bool
 }
 
@@ -177,6 +182,9 @@ func (g *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 const (
 	maxRateWait    = 15 * time.Minute
 	rateLimitSlack = 2 * time.Second
+	// rateWaitLogThreshold is how long a rate-limit wait must run before it
+	// is logged; shorter waits are normal pacing and would only add noise.
+	rateWaitLogThreshold = 30 * time.Second
 )
 
 // noteRateLimit records when a spent limit resets, so every later call waits
@@ -216,6 +224,9 @@ func (g *Forge) noteRemaining(resp *http.Response) {
 	}
 	g.mu.Lock()
 	g.remaining, g.remainingKnown = n, true
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		g.reset = time.Unix(reset, 0)
+	}
 	g.mu.Unlock()
 }
 
@@ -224,6 +235,15 @@ func (g *Forge) RateRemaining() (int, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.remaining, g.remainingKnown
+}
+
+// RateBudget implements forge.RateReporter: the request budget GitHub
+// advertised on the latest response, and when its window resets. Known is
+// false until a response has carried the rate-limit headers.
+func (g *Forge) RateBudget() (forge.RateBudget, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return forge.RateBudget{Remaining: g.remaining, Reset: g.reset}, g.remainingKnown
 }
 
 // Request is one REST call under /repos/OWNER/REPO, sharing the adapter's auth,
@@ -235,15 +255,26 @@ func (g *Forge) Request(ctx context.Context, method, path string, in, out any) (
 func (g *Forge) waitRateLimit(ctx context.Context) error {
 	g.mu.Lock()
 	d := time.Until(g.until)
+	until := g.until
 	g.mu.Unlock()
 	if d <= 0 {
 		return nil
+	}
+	if d > rateWaitLogThreshold {
+		g.logf("github: rate budget spent, waiting %s until reset at %s (measured from response headers)", d.Round(time.Second), until.Format(time.RFC3339))
 	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(d):
 		return nil
+	}
+}
+
+// logf writes one adapter diagnostic when Config.Log is set.
+func (g *Forge) logf(format string, args ...any) {
+	if g.c.Log != nil {
+		g.c.Log(format, args...)
 	}
 }
 
@@ -522,6 +553,7 @@ func (g *Forge) Dequeue(ctx context.Context, number int, reason string) error {
 }
 
 var _ forge.Forge = (*Forge)(nil)
+var _ forge.RateReporter = (*Forge)(nil)
 
 // PRInfo is the read-only state of one pull request.
 type PRInfo struct {
