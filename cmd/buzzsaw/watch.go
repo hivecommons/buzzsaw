@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
@@ -50,6 +51,10 @@ type watchMetrics struct {
 	// state is the guard state's size after the last round, nil until set
 	// (unstick keeps none).
 	state *stateSize
+	// eventErrs reads the event log's write failure count for the exposition;
+	// nil until a watch log bridges metrics and events, and then the family
+	// reports zero.
+	eventErrs func() uint64
 }
 
 // stateSize is the persisted guard state's footprint.
@@ -113,6 +118,11 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.metric(w, "rounds_total", "counter", "Watch rounds completed, including failed ones.", float64(m.rounds))
+	var eventErrs uint64
+	if m.eventErrs != nil {
+		eventErrs = m.eventErrs()
+	}
+	m.metric(w, "event_log_errors_total", "counter", "Event log writes that failed; the durable history stopped, so the run is under-recorded while its rounds continue.", float64(eventErrs))
 	actions := m.actionSet()
 	m.labelled(w, "actions_applied_total", "counter", "Actions the watch loop applied, by action.", actions, m.applied)
 	m.labelled(w, "action_failures_total", "counter", "Actions that failed, by action.", actions, m.failures)
@@ -165,15 +175,30 @@ func gauge(b bool) float64 {
 	return 0
 }
 
+// watchEventErrEvery bounds how often a failing event log reports through
+// errLog: the first failure is reported at once, later ones at most once a
+// minute, so a run against a full disk cannot flood stderr either. Same bound
+// as the queue's recorder (obs).
+const watchEventErrEvery = time.Minute
+
 // watchEvents writes one command's watch history as JSON lines in the queue's
 // event schema: one round event per round and one action event per apply
 // result, so the governor's history survives the process the way the queue's
 // does. The queue's event log helpers open the writer.
 type watchEvents struct {
-	enc     *json.Encoder
+	w       io.Writer
 	variant string
 	// now is the clock, injectable for tests.
 	now func() time.Time
+	// errLog, when set, receives the first event write failure and then at
+	// most one per minute (watchEventErrEvery), already naming the variant
+	// and the error, so a full disk is visible without scraping metrics. It
+	// is called from log, on the goroutine that records rounds, and must not
+	// call back into the events. Nil keeps only the counter.
+	errLog    func(format string, args ...any)
+	lastErrAt time.Time // last failure reported through errLog
+
+	errCount atomic.Uint64 // event writes that failed
 }
 
 // openWatchEvents opens the event log at path. An empty path records nothing;
@@ -193,7 +218,12 @@ func openWatchEvents(path, variant string, stdout, stderr io.Writer) (*watchEven
 			return nil, nil, nil, err
 		}
 	}
-	return &watchEvents{enc: json.NewEncoder(w), variant: variant, now: now}, closeFn, rotateFailures, nil
+	// Event write failures go to the leveled logger on stderr, the same sink
+	// and severity the recorder's event write failure lines use, so an
+	// unwritable events file is visible even without scraping metrics.
+	logger := newLogger(stderr)
+	return &watchEvents{w: w, variant: variant, now: now,
+		errLog: func(format string, args ...any) { logger.Error(fmt.Sprintf(format, args...)) }}, closeFn, rotateFailures, nil
 }
 
 // round logs the round summary event and one event per apply result, with the
@@ -218,10 +248,41 @@ func (e *watchEvents) round(results []unstick.ApplyResult, killed, ok bool) {
 	}
 }
 
+// errors returns how many event writes have failed since the log opened. The
+// watch rounds keep running while the log fails, so a non-zero count means
+// the run's durable history has a hole in it.
+func (e *watchEvents) errors() uint64 { return e.errCount.Load() }
+
 func (e *watchEvents) log(ev obs.Event) {
 	ev.T = e.now().UTC()
 	ev.Variant = e.variant
-	_ = e.enc.Encode(ev)
+	// Marshal and write each event on its own rather than through a
+	// json.Encoder: an Encoder keeps the first write error and returns it
+	// from every later Encode without calling the writer again, so one
+	// transient failure would end the event log for the rest of the run.
+	line, err := json.Marshal(ev)
+	if err == nil {
+		_, err = e.w.Write(append(line, '\n'))
+	}
+	if err != nil {
+		e.reportErr(err)
+	}
+}
+
+// reportErr counts a write failure and passes it to errLog at most once per
+// watchEventErrEvery window: the first failure at once, later ones at most
+// once a minute, so a run against a full disk cannot flood stderr either.
+func (e *watchEvents) reportErr(err error) {
+	e.errCount.Add(1)
+	if e.errLog == nil {
+		return
+	}
+	at := e.now()
+	if !e.lastErrAt.IsZero() && at.Before(e.lastErrAt.Add(watchEventErrEvery)) {
+		return
+	}
+	e.lastErrAt = at
+	e.errLog("%s events: %v", e.variant, err)
 }
 
 // watchLog records one command's watch rounds both ways: into the metrics
@@ -234,6 +295,10 @@ type watchLog struct {
 }
 
 func newWatchLog(metrics *watchMetrics, events *watchEvents, killed func() bool) *watchLog {
+	// The exposition reports the event log's write failures next to
+	// rounds_total, so a scrape shows the history has stopped even while
+	// rounds keep succeeding.
+	metrics.eventErrs = events.errors
 	return &watchLog{metrics: metrics, events: events, killed: killed}
 }
 

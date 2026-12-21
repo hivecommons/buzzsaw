@@ -145,7 +145,7 @@ func TestWatchMetricsExposition(t *testing.T) {
 				}
 			}
 			// each family is stated exactly once, the shape the Prometheus text parser accepts
-			for _, fam := range []string{"rounds_total", "actions_applied_total", "action_failures_total",
+			for _, fam := range []string{"rounds_total", "event_log_errors_total", "actions_applied_total", "action_failures_total",
 				"action_warnings_total", "killed", "last_round_success_seconds"} {
 				if n := strings.Count(got, "# HELP "+tc.prefix+fam); n != 1 {
 					t.Errorf("# HELP %s%s stated %d times, want 1:\n%s", tc.prefix, fam, n, got)
@@ -319,8 +319,8 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 10 {
-		t.Errorf("loop families stated %d times, want 10:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 11 {
+		t.Errorf("loop families stated %d times, want 11:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
