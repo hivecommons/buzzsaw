@@ -133,6 +133,14 @@ type RateReporter interface {
 	RateBudget() (RateBudget, bool)
 }
 
+// Logf writes one adapter diagnostic through log when it is set, so adapters
+// share the nil check instead of each carrying a copy of it.
+func Logf(log func(format string, args ...any), format string, args ...any) {
+	if log != nil {
+		log(format, args...)
+	}
+}
+
 // FileLister is optional: a forge that can list the files a PR changes lets
 // path and CODEOWNERS routers place PRs in lanes.
 type FileLister interface {

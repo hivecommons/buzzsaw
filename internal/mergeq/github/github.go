@@ -272,11 +272,7 @@ func (g *Forge) waitRateLimit(ctx context.Context) error {
 }
 
 // logf writes one adapter diagnostic when Config.Log is set.
-func (g *Forge) logf(format string, args ...any) {
-	if g.c.Log != nil {
-		g.c.Log(format, args...)
-	}
-}
+func (g *Forge) logf(format string, args ...any) { forge.Logf(g.c.Log, format, args...) }
 
 func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var r struct {
