@@ -188,8 +188,12 @@ a minute, naming the variant and the error. The log's growth is counted too: `bu
 `buzzsaw_queue_event_log_bytes_total` (measured) report per lane the events and bytes written, so an operator can read
 the audit trail's growth rate from a scrape and size the volume it lives on. The file itself is bounded: once it reaches
 `-events-rotate-bytes` (default 512 MiB, 0 never rotates) it is renamed `FILE-TIMESTAMP` and writing continues in a
-fresh file, keeping at most `-events-rotate-keep` old files (default 2, oldest deleted beyond that). `queue report`
-reads the current file; a rotated file can be fed to it by hand. The loop and unstick event histories rotate at the
+fresh file, keeping at most `-events-rotate-keep` old files (default 2, oldest deleted beyond that). A rotation or
+prune that fails leaves writing in the old file, so the audit trail never loses its writer, and it is no longer silent:
+`buzzsaw_events_rotate_failures_total` (label-free, one event log per process) counts every failed attempt, so a scrape
+shows the caps are not being enforced, and the first failure is logged to stderr at most once a minute, naming the
+error. `queue report` reads the current file; a rotated file can be fed to it by hand. The loop and unstick event
+histories rotate at the
 same defaults.
 Landing notices: a queue landing is a fast-forward of the base branch, not a PR merge, so the "Merged by buzzsaw queue
 in <sha>." comment is the only trace the queue leaves on the PR. When posting that one comment fails (forge hiccup,

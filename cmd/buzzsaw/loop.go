@@ -100,7 +100,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	// -metrics-addr and, with -events, a JSON-lines history that survives the
 	// process. A run with the default interval can last hours, so the per-round
 	// stdout report alone cannot answer whether it is making progress.
-	evlog, closeEvents, err := openWatchEvents(*eventsFile, "loop", stdout)
+	evlog, closeEvents, rotateFailures, err := openWatchEvents(*eventsFile, "loop", stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "loop:", err)
 		return 1
@@ -108,7 +108,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	defer closeEvents()
 	watchlog := newWatchLog(newWatchMetrics(loopMetricsPrefix, bzloop.DefaultAllow, true), evlog, bzloop.Killed)
 	if *metricsAddr != "" {
-		serveMetrics(ctx, *metricsAddr, watchlog.metrics.writePrometheus, stderr)
+		serveMetrics(ctx, *metricsAddr, withRotateFailures(watchlog.metrics.writePrometheus, rotateFailures), stderr)
 	}
 	for round := 1; ; round++ {
 		// A dry run observes into a copy and never persists anything.

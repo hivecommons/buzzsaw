@@ -186,6 +186,12 @@ func TestRunQueueShadowServesMetrics(t *testing.T) {
 					t.Errorf("missing %q in:\n%s", want, body)
 				}
 			}
+			// The run writes its events to a file, so that log's rotation
+			// failures are served too: the family is label-free and reads 0
+			// while the caps hold.
+			if !strings.Contains(body, "buzzsaw_events_rotate_failures_total 0\n") {
+				t.Errorf("event log rotation failures missing from:\n%s", body)
+			}
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):

@@ -84,7 +84,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	// has: metrics on -metrics-addr and, with -events, a JSON-lines history.
 	// unstick reads no review gate, so the exposition has no review-gate
 	// family and its action label set is the executor's closed action list.
-	evlog, closeEvents, err := openWatchEvents(*eventsFile, "unstick", stdout)
+	evlog, closeEvents, rotateFailures, err := openWatchEvents(*eventsFile, "unstick", stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "unstick:", err)
 		return 1
@@ -93,7 +93,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	watchlog := newWatchLog(newWatchMetrics(unstickMetricsPrefix,
 		[]string{unstick.ActMerge, unstick.ActRerunFailed, unstick.ActUpdateBranch}, false), evlog, unstick.Killed)
 	if *metricsAddr != "" {
-		serveMetrics(ctx, *metricsAddr, watchlog.metrics.writePrometheus, stderr)
+		serveMetrics(ctx, *metricsAddr, withRotateFailures(watchlog.metrics.writePrometheus, rotateFailures), stderr)
 	}
 	for round := 1; ; round++ {
 		rep, err := unstick.Collect(ctx, f, cfg)
