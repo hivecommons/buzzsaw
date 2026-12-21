@@ -255,3 +255,34 @@ func TestLoopLogsTimestampedCommentFailures(t *testing.T) {
 		t.Fatalf("LandCommentErrors = %d, want 1", n)
 	}
 }
+
+// panickingForge panics inside Tick, the way a bug in queue code would.
+type panickingForge struct{ *fake.Forge }
+
+func (panickingForge) ListQueued(context.Context, string) ([]forge.PR, error) {
+	panic("boom")
+}
+
+// TestLoopRecoversTickPanics covers the lane and shadow loop goroutines: a
+// panic on one lane's goroutine used to take down the whole process and the
+// -metrics-addr endpoint with it. It is recovered per tick, logged at error
+// level with its stack, and the loop keeps ticking; the test completing is
+// the process surviving.
+func TestLoopRecoversTickPanics(t *testing.T) {
+	f := panickingForge{fake.New("main", time.Now, 0)}
+	rec := obs.NewRecorder(f, io.Discard, "live")
+	q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 1, Depth: 1, MaxWait: time.Minute})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	stderr := newSyncBuffer()
+	loop(ctx, q, rec, 10*time.Millisecond, stderr)
+
+	out := stderr.String()
+	line := regexp.MustCompile(`(?m)^time=\S+ level=ERROR msg="tick panicked" variant=live panic=boom`)
+	if !line.MatchString(out) {
+		t.Fatalf("want a leveled tick panic line, got %q", out)
+	}
+	if n := strings.Count(out, `msg="tick panicked"`); n < 2 {
+		t.Fatalf("the loop must keep ticking after a panic, saw %d panic lines in %q", n, out)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/app"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 )
 
 // logger is the operational log for the server: leveled (severity on every
@@ -323,9 +324,13 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	}
 	// Label-free: a panic can come from a repo that never computed, and a
 	// per-repo series would let unauthenticated requests grow the exposition.
-	fmt.Fprintln(w, "# HELP buzzsaw_panel_refresh_panics_total Panics recovered on the background panel refresh goroutines; each is also a failed refresh.")
+	// The panics package counts panics recovered on the worker-pool
+	// goroutines inside the computation (recover is per-goroutine, so the
+	// refresh goroutine's own guard never sees them); its process-wide count
+	// is added here so one counter keeps covering the whole refresh path.
+	fmt.Fprintln(w, "# HELP buzzsaw_panel_refresh_panics_total Panics recovered in the background panel refresh path, on the refresh goroutine or inside its worker pools.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_panics_total counter")
-	fmt.Fprintf(w, "buzzsaw_panel_refresh_panics_total %d\n", c.panics.Load())
+	fmt.Fprintf(w, "buzzsaw_panel_refresh_panics_total %d\n", c.panics.Load()+panics.Recovered())
 	// History store write failures are counted in the app package, where the
 	// writes happen; the same computed-once repo set guards the label, so a
 	// failing cache volume is visible here next to the refresh errors.

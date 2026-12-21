@@ -4,12 +4,15 @@ package testutil
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
 
 // Epoch is the fixed base time for fixtures.
@@ -42,6 +45,9 @@ type FakeAdapter struct {
 	Runs     []ci.Run
 	Merged   map[int]bool
 	Files    map[int][]string
+	// PanicFiles lists PRs whose file read panics; tests use it to cover
+	// the worker-pool panic recovery paths.
+	PanicFiles map[int]bool
 	// Events is what ListedEvents reports; nil means every trigger event.
 	Events []string
 	// Usage and Caches back ci.CacheSource; CacheErr makes both reads fail.
@@ -69,6 +75,9 @@ func (f *FakeAdapter) PullRequest(_ context.Context, n int) (ci.PullRequest, err
 
 // PullRequestFiles implements ci.Adapter.
 func (f *FakeAdapter) PullRequestFiles(_ context.Context, n int) ([]string, error) {
+	if f.PanicFiles[n] {
+		panic("boom")
+	}
 	return f.Files[n], nil
 }
 
@@ -163,4 +172,35 @@ func Must[T any](t *testing.T, v T, err error) T {
 		t.Fatal(fmt.Sprint(err))
 	}
 	return v
+}
+
+// SyncBuffer is a writer safe for code that logs from worker goroutines;
+// tests hand it to a logger and read what was written.
+type SyncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+// Write appends p under the lock.
+func (b *SyncBuffer) Write(p []byte) (n int, err error) {
+	b.mu.Lock()
+	n, err = b.buf.Write(p)
+	b.mu.Unlock()
+	return n, err
+}
+
+// String returns everything written so far.
+func (b *SyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := b.buf.String()
+	return out
+}
+
+// CaptureLog redirects the process-wide operational log to a buffer and
+// returns it with a func restoring the previous logger; tests use it for
+// lines logged from packages under test, such as recovered worker panics.
+func CaptureLog() (*SyncBuffer, func()) {
+	log := &SyncBuffer{}
+	return log, oplog.Swap(slog.New(slog.NewTextHandler(log, nil)))
 }

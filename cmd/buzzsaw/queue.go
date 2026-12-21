@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -575,7 +576,7 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 	logger := newLogger(stderr)
 	nextStats := time.Time{}
 	for {
-		if err := q.Tick(ctx); err != nil && ctx.Err() == nil {
+		if err := tick(ctx, q, rec, logger); err != nil && ctx.Err() == nil {
 			logger.Error("tick failed", "variant", rec.Variant, "error", err)
 		}
 		if now := time.Now(); !now.Before(nextStats) {
@@ -591,6 +592,20 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 		case <-time.After(poll):
 		}
 	}
+}
+
+// tick runs one queue tick. A panic on this goroutine would kill the whole
+// process, taking every other lane and the -metrics-addr endpoint with it,
+// so it is recovered here, logged with its stack and returned as an error
+// the loop retries like any transient tick failure.
+func tick(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, logger *slog.Logger) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("tick panicked", "variant", rec.Variant, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			err = fmt.Errorf("tick panicked: %v", r)
+		}
+	}()
+	return q.Tick(ctx)
 }
 
 // integrateLoop ticks the integration lane until ctx ends. Transient errors

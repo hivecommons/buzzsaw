@@ -14,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
 )
 
@@ -180,6 +181,12 @@ func ReviewClocks(ctx context.Context, ad ci.Adapter, cache ghactions.Cache, run
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			// A panicking worker skips its PR like a failed evidence fetch
+			// (the summary then reports fewer sampled PRs) instead of
+			// killing the process: this pool has no error path to fold
+			// into, and review time is best effort.
+			var panicked error
+			defer panics.Recover(&panicked, fmt.Sprintf("review evidence for PR %d", m.Number))
 			if !cached {
 				var err error
 				if ev, err = fetchEvidence(ctx, rs, runs, m.Number); err != nil {

@@ -4,11 +4,13 @@ package measure
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ci"
+	"github.com/hivecommons/buzzsaw/internal/panics"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
 
@@ -286,16 +288,20 @@ func PRHeads(runs []ci.Run) map[int]map[string]bool {
 // MergedSet resolves which PRs merged, in parallel.
 func MergedSet(ctx context.Context, nums []int, prs PRSource) (map[int]bool, error) {
 	merged := make(map[int]bool, len(nums))
+	// panicked holds each worker's recovered panic, folded into firstErr
+	// after Wait: a panicking worker must not kill the process.
+	panicked := make([]error, len(nums))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, prWorkers)
 	var firstErr error
-	for _, n := range nums {
+	for i, n := range nums {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer panics.Recover(&panicked[i], fmt.Sprintf("pull request %d", n))
 			pr, err := prs.PullRequest(ctx, n)
 			mu.Lock()
 			defer mu.Unlock()
@@ -309,7 +315,7 @@ func MergedSet(ctx context.Context, nums []int, prs PRSource) (map[int]bool, err
 		}()
 	}
 	wg.Wait()
-	return merged, firstErr
+	return merged, panics.First(firstErr, panicked...)
 }
 
 func mergedPRs(ctx context.Context, runs []ci.Run, hs map[string]*head, prs PRSource) (MergedPRs, error) {
