@@ -19,6 +19,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
@@ -267,6 +268,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		procmetrics.Write(w)
+		forgejo.WriteScratchMetrics(w)
 		write(w)
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
@@ -507,6 +509,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
 	}
+	defer forgejo.RemoveScratch()
 	trig, err := qf.openTrigger()
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
