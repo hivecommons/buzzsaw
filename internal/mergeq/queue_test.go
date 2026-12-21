@@ -2,6 +2,7 @@ package mergeq_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -352,5 +353,48 @@ func TestSimulate86PerHourWithFailures(t *testing.T) {
 	t.Logf("B=1 D=4: builds=%d merges/hr=%.1f", u.builds, u.mergesPerHr)
 	if u.mergesPerHr >= 30 {
 		t.Fatalf("unbatched queue should be capped near D*60/12=20/hr, got %.1f", u.mergesPerHr)
+	}
+}
+
+// When a CI dispatch fails and the temp branch delete fails too, the counter
+// climbs, the trigger error still propagates and names the leaked branch, and
+// the exposition carries the family; once the delete succeeds again the
+// counter stops climbing.
+func TestQueueTriggerCleanupErrorCounted(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	f := fake.New(base, c.now, ciDelay)
+	df := &flakyDelete{Forge: f, fails: 1}
+	errTrigger := errors.New("workflow_dispatch: 403")
+	q := mergeq.New(df, mergeq.Config{Base: base, BatchSize: 2, Depth: 2, MaxWait: time.Minute,
+		Now: c.now, Trigger: failTrigger{errTrigger}})
+	addQueued(f, 1, map[string]string{"f1": "x"}, 0)
+	addQueued(f, 2, map[string]string{"f2": "x"}, 0)
+	err := q.Tick(context.Background())
+	if !errors.Is(err, errTrigger) {
+		t.Fatalf("tick error %v, want the trigger error", err)
+	}
+	if !strings.Contains(err.Error(), "delete buzzsaw/queue/") {
+		t.Fatalf("tick error %v, want the failed delete named", err)
+	}
+	s := q.Stats()
+	if s.CleanupErrors != 1 || s.BatchesBuilt != 1 {
+		t.Fatalf("cleanup errors %d builds %d, want 1 and 1", s.CleanupErrors, s.BatchesBuilt)
+	}
+	var sb strings.Builder
+	q.Snapshot().WritePrometheus(&sb, "")
+	if !strings.Contains(sb.String(), "buzzsaw_queue_cleanup_errors_total 1\n") {
+		t.Errorf("exposition missing the cleanup counter:\n%s", sb.String())
+	}
+	// The next fill builds a fresh branch; its delete succeeds, so the error is
+	// the trigger's alone and the counter stops climbing.
+	err = q.Tick(context.Background())
+	if !errors.Is(err, errTrigger) {
+		t.Fatalf("second tick error %v, want the trigger error", err)
+	}
+	if strings.Contains(err.Error(), "delete ") {
+		t.Fatalf("second tick error %v, want no delete failure", err)
+	}
+	if s := q.Stats(); s.CleanupErrors != 1 {
+		t.Fatalf("cleanup errors %d after a good delete, want 1", s.CleanupErrors)
 	}
 }

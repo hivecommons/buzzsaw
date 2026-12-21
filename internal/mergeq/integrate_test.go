@@ -2,11 +2,13 @@ package mergeq_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
@@ -149,5 +151,99 @@ func TestIntegratorRejectsEmptyConfig(t *testing.T) {
 	}
 	if _, err := mergeq.NewIntegrator(f, nil, mergeq.IntegratorConfig{Trunk: base}); err == nil {
 		t.Fatal("no lanes must be rejected")
+	}
+}
+
+// failTrigger declines every CI dispatch, the way a revoked workflow token or
+// a misconfigured trigger URL does.
+type failTrigger struct{ err error }
+
+func (ft failTrigger) Trigger(context.Context, citrigger.Target) error { return ft.err }
+
+// flakyDelete fails the first n DeleteRef calls, the way a forge hiccup does.
+type flakyDelete struct {
+	*fake.Forge
+	fails int
+}
+
+func (d *flakyDelete) DeleteRef(ctx context.Context, name string) error {
+	if d.fails > 0 {
+		d.fails--
+		return errDown
+	}
+	return d.Forge.DeleteRef(ctx, name)
+}
+
+// A restart while an integration build is in flight must delete the crashed
+// run's temp branches on the first tick, not leak them forever.
+func TestIntegratorDeletesEarlierRunRefsOnFirstTick(t *testing.T) {
+	f, c, defs := laneSetup(2)
+	root, _ := f.BaseTip(context.Background(), base)
+	const old = "buzzsaw/integrate/lastrun"
+	if !f.CreateRef(old+"-1", root) || !f.CreateRef(old+"-2", root) {
+		t.Fatal("cannot plant the earlier run's branches")
+	}
+	g, err := mergeq.NewIntegrator(f, defs, mergeq.IntegratorConfig{Trunk: base, Now: c.now, RunID: "thisrun"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{old + "-1", old + "-2"} {
+		if _, ok := f.RefSHA(n); ok {
+			t.Errorf("earlier run's branch %s survived the first tick", n)
+		}
+	}
+	if n := g.Stats().OrphansRemoved; n != 2 {
+		t.Fatalf("orphans removed %d, want 2", n)
+	}
+}
+
+// When the CI dispatch fails and the temp branch delete fails too, the counter
+// climbs, the trigger error still propagates and the leaked branch is named in
+// the tick error (which the loop logs with a timestamp); once the delete
+// succeeds again the counter stops climbing.
+func TestIntegratorTriggerCleanupErrorCounted(t *testing.T) {
+	f, c, defs := laneSetup(1)
+	// Move the lane tip off the trunk so a build starts.
+	head := f.AddPR(1, defs[0].Base, map[string]string{"a/f1": "x"}, 0)
+	if _, ok := f.MergeInto(defs[0].Base, head); !ok {
+		t.Fatal("cannot move the lane tip")
+	}
+	errTrigger := errors.New("workflow_dispatch: 403")
+	df := &flakyDelete{Forge: f, fails: 1}
+	g, err := mergeq.NewIntegrator(df, defs, mergeq.IntegratorConfig{
+		Trunk: base, Now: c.now, RunID: "thisrun", Trigger: failTrigger{errTrigger}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = g.Tick(context.Background())
+	if !errors.Is(err, errTrigger) {
+		t.Fatalf("tick error %v, want the trigger error", err)
+	}
+	if !strings.Contains(err.Error(), "delete buzzsaw/integrate/thisrun-1") {
+		t.Fatalf("tick error %v, want the failed delete named", err)
+	}
+	if n := g.Stats().CleanupErrors; n != 1 {
+		t.Fatalf("cleanup errors %d, want 1", n)
+	}
+	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-1"); !ok {
+		t.Fatal("the branch the failed delete left behind should still exist")
+	}
+	// The next tick builds a fresh branch; its delete succeeds, so the error
+	// is the trigger's alone and the counter stops climbing.
+	err = g.Tick(context.Background())
+	if !errors.Is(err, errTrigger) {
+		t.Fatalf("second tick error %v, want the trigger error", err)
+	}
+	if strings.Contains(err.Error(), "delete ") {
+		t.Fatalf("second tick error %v, want no delete failure", err)
+	}
+	if n := g.Stats().CleanupErrors; n != 1 {
+		t.Fatalf("cleanup errors %d after a good delete, want 1", n)
+	}
+	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-2"); ok {
+		t.Fatal("the second branch should have been deleted")
 	}
 }
