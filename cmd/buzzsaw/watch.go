@@ -1,0 +1,219 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
+	"github.com/hivecommons/buzzsaw/internal/unstick"
+)
+
+// Watch event names, recorded in the queue's event schema
+// (internal/mergeq/obs) so one reader serves both logs.
+const (
+	evRound  = "round"  // one watch round completed
+	evAction = "action" // one planned action was applied, refused or failed
+)
+
+// watchMetrics aggregates the rounds of a repeating command (`loop --watch`,
+// `unstick --loop`) for a Prometheus endpoint. A multi-hour mutating run's
+// only signal used to be its per-round JSON report on stdout; these counters
+// answer, from outside the process, whether the run is making progress or
+// failing actions and side effects all night.
+type watchMetrics struct {
+	prefix string
+	// actions is the closed action label set: one sample per listed action,
+	// zero when never seen, so scrapes stay stable.
+	actions []string
+	// reviewGate adds the review_gate_errors_total family, for commands that
+	// read a review gate (loop only; unstick has none).
+	reviewGate bool
+
+	// now is the clock, injectable for tests.
+	now func() time.Time
+
+	mu               sync.Mutex
+	rounds           int
+	applied          map[string]int
+	failures         map[string]int
+	warnings         map[string]int
+	seen             map[string]bool
+	reviewGateErrors int
+	killed           bool
+	lastOK           time.Time
+}
+
+// newWatchMetrics builds the aggregator for one command. prefix names the
+// metric families (`buzzsaw_loop_`, `buzzsaw_unstick_`). lastOK starts at the
+// build time, so the last-success gauge grows from start until a round
+// succeeds, matching the queue's last_tick_success_seconds.
+func newWatchMetrics(prefix string, actions []string, reviewGate bool) *watchMetrics {
+	return &watchMetrics{prefix: prefix, actions: actions, reviewGate: reviewGate, now: now, lastOK: now(),
+		applied: map[string]int{}, failures: map[string]int{}, warnings: map[string]int{}, seen: map[string]bool{}}
+}
+
+// round records one completed round: the apply results it produced (empty
+// when the round failed before apply), whether the kill switch is engaged,
+// and whether the round ran through without a collect or apply error.
+func (m *watchMetrics) round(results []unstick.ApplyResult, killed, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rounds++
+	m.killed = killed
+	for _, r := range results {
+		m.seen[r.Action] = true
+		switch r.Status {
+		case unstick.StatusApplied:
+			m.applied[r.Action]++
+			m.warnings[r.Action] += len(r.Warnings)
+		case unstick.StatusError:
+			m.failures[r.Action]++
+		}
+	}
+	if ok {
+		m.lastOK = m.now()
+	}
+}
+
+// reviewGateError records one round whose review gate could not be read, so
+// the loop failed open and did not hold branch updates.
+func (m *watchMetrics) reviewGateError() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reviewGateErrors++
+}
+
+// writePrometheus renders the exposition. Every action in the closed list
+// gets one sample, plus any action observed since; the executors' switch
+// bounds those, so the label set cannot grow without limit.
+func (m *watchMetrics) writePrometheus(w io.Writer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.metric(w, "rounds_total", "counter", "Watch rounds completed, including failed ones.", float64(m.rounds))
+	actions := m.actionSet()
+	m.labelled(w, "actions_applied_total", "counter", "Actions the watch loop applied, by action.", actions, m.applied)
+	m.labelled(w, "action_failures_total", "counter", "Actions that failed, by action.", actions, m.failures)
+	m.labelled(w, "action_warnings_total", "counter", "Side-effect failures on applied actions, by action.", actions, m.warnings)
+	if m.reviewGate {
+		m.metric(w, "review_gate_errors_total", "counter", "Rounds where the review gate could not be read and branch updates were not held.", float64(m.reviewGateErrors))
+	}
+	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))
+	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.now().Sub(m.lastOK).Seconds())
+}
+
+// metric states one unlabelled family and writes its single sample.
+func (m *watchMetrics) metric(w io.Writer, name, kind, help string, val float64) {
+	fmt.Fprintf(w, "# HELP %s%s %s\n# TYPE %s%s %s\n%s%s %g\n", m.prefix, name, help, m.prefix, name, kind, m.prefix, name, val)
+}
+
+// labelled states one family with an action label and writes one sample per
+// action in actions, so several scrapes see the same series.
+func (m *watchMetrics) labelled(w io.Writer, name, kind, help string, actions []string, counts map[string]int) {
+	fmt.Fprintf(w, "# HELP %s%s %s\n# TYPE %s%s %s\n", m.prefix, name, help, m.prefix, name, kind)
+	for _, a := range actions {
+		fmt.Fprintf(w, "%s%s{action=%q} %d\n", m.prefix, name, a, counts[a])
+	}
+}
+
+// actionSet returns the closed action list plus any action a round has
+// observed since, closed-list order first, then the extras sorted.
+func (m *watchMetrics) actionSet() []string {
+	out := append([]string(nil), m.actions...)
+	var extra []string
+	for a := range m.seen {
+		if !slices.Contains(out, a) {
+			extra = append(extra, a)
+		}
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
+}
+
+// gauge renders a boolean as 1 or 0.
+func gauge(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// watchEvents writes one command's watch history as JSON lines in the queue's
+// event schema: one round event per round and one action event per apply
+// result, so the governor's history survives the process the way the queue's
+// does. The queue's event log helpers open the writer.
+type watchEvents struct {
+	enc     *json.Encoder
+	variant string
+	// now is the clock, injectable for tests.
+	now func() time.Time
+}
+
+// openWatchEvents opens the event log at path. An empty path records nothing;
+// '-' writes to stdout, matching the queue's -events flag.
+func openWatchEvents(path, variant string, stdout io.Writer) (*watchEvents, func(), error) {
+	var w io.Writer = io.Discard
+	closeFn := func() {}
+	if path != "" {
+		var err error
+		w, closeFn, err = openEvents(path, stdout)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return &watchEvents{enc: json.NewEncoder(w), variant: variant, now: now}, closeFn, nil
+}
+
+// round logs the round summary event and one event per apply result, with the
+// same arguments the metrics aggregator takes.
+func (e *watchEvents) round(results []unstick.ApplyResult, killed, ok bool) {
+	var failed int
+	for _, r := range results {
+		if r.Status == unstick.StatusError {
+			failed++
+		}
+	}
+	e.log(obs.Event{Ev: evRound, OK: ok, Detail: fmt.Sprintf("applied=%d failed=%d killed=%t", len(results), failed, killed)})
+	for _, r := range results {
+		d := r.Action + " " + r.Status
+		if r.Detail != "" {
+			d += ": " + r.Detail
+		}
+		if len(r.Warnings) > 0 {
+			d += "; warnings: " + strings.Join(r.Warnings, "; ")
+		}
+		e.log(obs.Event{Ev: evAction, PR: r.PR, OK: r.Status == unstick.StatusApplied, Detail: d})
+	}
+}
+
+func (e *watchEvents) log(ev obs.Event) {
+	ev.T = e.now().UTC()
+	ev.Variant = e.variant
+	_ = e.enc.Encode(ev)
+}
+
+// watchLog records one command's watch rounds both ways: into the metrics
+// aggregator behind /metrics and into the JSON-lines event log. killed reads
+// the kill switch at round time, so a switch engaged mid-round is reported.
+type watchLog struct {
+	metrics *watchMetrics
+	events  *watchEvents
+	killed  func() bool
+}
+
+func newWatchLog(metrics *watchMetrics, events *watchEvents, killed func() bool) *watchLog {
+	return &watchLog{metrics: metrics, events: events, killed: killed}
+}
+
+// round records one completed round; ok is whether it ran through without a
+// collect or apply error.
+func (l *watchLog) round(results []unstick.ApplyResult, ok bool) {
+	killed := l.killed()
+	l.metrics.round(results, killed, ok)
+	l.events.round(results, killed, ok)
+}
