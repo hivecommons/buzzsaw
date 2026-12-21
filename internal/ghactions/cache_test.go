@@ -301,3 +301,31 @@ func TestDirCacheSaveFailureIsLoggedRateLimited(t *testing.T) {
 		t.Fatalf("save failures logged %d times, want 1 (rate-limited):\n%v", len(lines), lines)
 	}
 }
+
+// TestDirCacheCountsEverySaveFailure covers the /metrics signal for a
+// failing cache volume: unlike the log line, the counter is not
+// rate-limited, so every failed write is counted and a full or read-only
+// cache directory is distinguishable from a healthy one by scraping alone.
+func TestDirCacheCountsEverySaveFailure(t *testing.T) {
+	resetCacheStats(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "afile")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Dir is a regular file, so MkdirAll fails on every save.
+	c := DirCache{Dir: file}
+	c.Save("k", cachePayload{N: 1})
+	c.Save("k", cachePayload{N: 1})
+	c.Save("k", cachePayload{N: 2})
+	snap := ReadCacheStats()
+	if snap.SaveErrors != 3 {
+		t.Errorf("SaveErrors = %d, want 3 (one per failure, not rate-limited)", snap.SaveErrors)
+	}
+	// A successful save must not count as a failure.
+	ok := DirCache{Dir: filepath.Join(dir, "c")}
+	ok.Save("k", cachePayload{N: 1})
+	if snap := ReadCacheStats(); snap.SaveErrors != 3 {
+		t.Errorf("SaveErrors = %d after a successful save, want 3", snap.SaveErrors)
+	}
+}

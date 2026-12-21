@@ -122,12 +122,13 @@ func writeRateBudget(w io.Writer) {
 // writeCacheStats emits the disk cache family: hit and miss counters per
 // cache surface (a closed label set derived from the key prefix, so an
 // unauthenticated caller working through arbitrary repositories cannot grow
-// the exposition) and label-free entry and on-disk byte gauges measured from
-// the cache directories in use. Nothing is emitted until a disk cache has
-// been used, so --no-cache serves no cache family.
+// the exposition), the label-free failed-write counter, and label-free entry
+// and on-disk byte gauges measured from the cache directories in use.
+// Nothing is emitted until a disk cache has been used, so --no-cache serves
+// no cache family.
 func writeCacheStats(w io.Writer) {
 	snap := ghactions.ReadCacheStats()
-	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 {
+	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 && snap.SaveErrors == 0 {
 		return
 	}
 	var entries int
@@ -158,6 +159,12 @@ func writeCacheStats(w io.Writer) {
 	for _, s := range surfaces {
 		fmt.Fprintf(w, "buzzsaw_cache_misses_total{cache=%q} %d\n", s, snap.Misses[s])
 	}
+	// Every failure is counted even though the log line is rate-limited, so a
+	// permanently failing cache volume shows up here (and can be alerted on)
+	// instead of looking like a healthy cache whose misses never come back.
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_save_errors_total Failed disk cache writes (the log line, rate-limited to one per minute, names the directory).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_save_errors_total counter")
+	fmt.Fprintf(w, "buzzsaw_cache_save_errors_total %d\n", snap.SaveErrors)
 	fmt.Fprintln(w, "# HELP buzzsaw_cache_entries Disk cache entries held.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_cache_entries gauge")
 	fmt.Fprintf(w, "buzzsaw_cache_entries %d\n", entries)

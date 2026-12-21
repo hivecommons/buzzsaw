@@ -161,11 +161,12 @@ func (c DirCache) load(key string, v any) bool {
 }
 
 // Save writes v atomically. The cache is optional, so a failure still does
-// not fail the caller, but it is logged (rate-limited) instead of vanishing:
-// an unwritable cache directory silently converts every request into full
-// GitHub API spend on the shared token.
+// not fail the caller, but it is logged (rate-limited) and counted instead
+// of vanishing: an unwritable cache directory silently converts every
+// request into full GitHub API spend on the shared token.
 func (c DirCache) Save(key string, v any) {
 	if err := c.save(key, v); err != nil {
+		observeCacheSaveFailure()
 		logCacheSaveFailure(c.Dir, err)
 	}
 }
@@ -259,11 +260,13 @@ func cacheSurface(key string) string {
 	return "other"
 }
 
-// cacheCounterSet counts disk cache hits and misses by surface, for /metrics.
+// cacheCounterSet counts disk cache hits and misses by surface and failed
+// writes, for /metrics.
 type cacheCounterSet struct {
-	mu     sync.Mutex
-	hits   map[string]uint64
-	misses map[string]uint64
+	mu         sync.Mutex
+	hits       map[string]uint64
+	misses     map[string]uint64
+	saveErrors uint64
 }
 
 // cacheCounters is the process-wide disk cache counter set.
@@ -279,10 +282,22 @@ func observeCacheOp(surface string, hit bool) {
 	}
 }
 
+// observeCacheSaveFailure counts one failed cache write. Unlike the log line
+// it feeds, the counter is not rate-limited: the rate limit exists to keep
+// the log readable, while the counter is what makes a permanently failing
+// cache volume distinguishable from a healthy one in /metrics.
+func observeCacheSaveFailure() {
+	cacheCounters.mu.Lock()
+	defer cacheCounters.mu.Unlock()
+	cacheCounters.saveErrors++
+}
+
 // CacheStats is a point-in-time view of the disk cache instrumentation.
 type CacheStats struct {
 	// Hits and Misses count cache operations by surface label.
 	Hits, Misses map[string]uint64
+	// SaveErrors counts failed cache writes, label-free and process-wide.
+	SaveErrors uint64
 	// Dirs lists the cache directories in use, sorted.
 	Dirs []string
 }
@@ -299,6 +314,7 @@ func ReadCacheStats() CacheStats {
 	for k, v := range cacheCounters.misses {
 		misses[k] = v
 	}
+	saveErrors := cacheCounters.saveErrors
 	cacheCounters.mu.Unlock()
 	var dirs []string
 	cacheDirs.Range(func(k, _ any) bool {
@@ -306,7 +322,7 @@ func ReadCacheStats() CacheStats {
 		return true
 	})
 	sort.Strings(dirs)
-	return CacheStats{Hits: hits, Misses: misses, Dirs: dirs}
+	return CacheStats{Hits: hits, Misses: misses, SaveErrors: saveErrors, Dirs: dirs}
 }
 
 // saveFailLogInterval bounds how often cache save failures are logged: the
