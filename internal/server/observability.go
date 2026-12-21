@@ -108,6 +108,53 @@ func writeRateBudget(w io.Writer) {
 	fmt.Fprintf(w, "buzzsaw_github_rate_reset_seconds %d\n", max(int64(time.Until(reset).Seconds()), 0))
 }
 
+// writeCacheStats emits the disk cache family: hit and miss counters per
+// cache surface (a closed label set derived from the key prefix, so an
+// unauthenticated caller working through arbitrary repositories cannot grow
+// the exposition) and label-free entry and on-disk byte gauges measured from
+// the cache directories in use. Nothing is emitted until a disk cache has
+// been used, so --no-cache serves no cache family.
+func writeCacheStats(w io.Writer) {
+	snap := ghactions.ReadCacheStats()
+	if len(snap.Dirs) == 0 && len(snap.Hits) == 0 && len(snap.Misses) == 0 {
+		return
+	}
+	var entries int
+	var size int64
+	for _, dir := range snap.Dirs {
+		e, b := ghactions.CacheUsage(dir)
+		entries += e
+		size += b
+	}
+	surfaces := make([]string, 0, len(snap.Hits)+len(snap.Misses))
+	seen := map[string]bool{}
+	for _, m := range []map[string]uint64{snap.Hits, snap.Misses} {
+		for s := range m {
+			if !seen[s] {
+				seen[s] = true
+				surfaces = append(surfaces, s)
+			}
+		}
+	}
+	sort.Strings(surfaces)
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_hits_total Disk cache hits by cache surface.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_hits_total counter")
+	for _, s := range surfaces {
+		fmt.Fprintf(w, "buzzsaw_cache_hits_total{cache=%q} %d\n", s, snap.Hits[s])
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_misses_total Disk cache misses by cache surface.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_misses_total counter")
+	for _, s := range surfaces {
+		fmt.Fprintf(w, "buzzsaw_cache_misses_total{cache=%q} %d\n", s, snap.Misses[s])
+	}
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_entries Disk cache entries held.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_entries gauge")
+	fmt.Fprintf(w, "buzzsaw_cache_entries %d\n", entries)
+	fmt.Fprintln(w, "# HELP buzzsaw_cache_bytes Disk cache bytes on disk (measured at exposition).")
+	fmt.Fprintln(w, "# TYPE buzzsaw_cache_bytes gauge")
+	fmt.Fprintf(w, "buzzsaw_cache_bytes %d\n", size)
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
 	code int
