@@ -396,9 +396,8 @@ func (r *rotatingWriter) Write(p []byte) (int, error) {
 
 func (r *rotatingWriter) close() error {
 	r.mu.Lock()
-	err := r.f.Close()
-	r.mu.Unlock()
-	return err
+	defer r.mu.Unlock()
+	return r.f.Close()
 }
 
 // rotate moves the current file aside and opens a fresh one at path. Every
