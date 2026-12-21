@@ -14,6 +14,7 @@ type tickHealth struct {
 	start  time.Time // when the owner was created
 	lastOK time.Time // end of the last tick that returned no error
 	errors int       // ticks that returned an error
+	panics int       // ticks that panicked and were recovered by the caller's loop
 }
 
 // record notes one tick's outcome. A tick cut short by ctx ending is a
@@ -41,6 +42,7 @@ func (h *tickHealth) sinceOK(now time.Time) time.Duration {
 // integrator writes them under its own names so the two never collide.
 const (
 	tickErrorsHelp      = "Reconcile ticks that returned an error (forge, auth or network failure)."
+	tickPanicsHelp      = "Reconcile ticks that panicked and were recovered by the loop; without the guard each would kill the process."
 	lastTickSuccessHelp = "Seconds since the last tick that returned no error, or since start when none has (measured)."
 )
 
@@ -48,6 +50,7 @@ const (
 type IntegratorSnapshot struct {
 	Stats                IntegratorStats
 	TickErrors           int
+	TickPanics           int
 	SinceLastTickSuccess time.Duration
 }
 
@@ -55,7 +58,18 @@ type IntegratorSnapshot struct {
 func (g *Integrator) Snapshot() IntegratorSnapshot {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now())}
+	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, TickPanics: g.health.panics, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now())}
+}
+
+// RecordTickPanic counts a tick that panicked and was recovered by the loop
+// that owns this integrator. The panic unwound past Tick before its own
+// health record ran, so the loop reports it here: without the guard it would
+// have killed the whole process, every lane and the metrics endpoint with it,
+// and the exposition distinguishes it from an ordinary tick error.
+func (g *Integrator) RecordTickPanic() {
+	g.mu.Lock()
+	g.health.panics++
+	g.mu.Unlock()
 }
 
 // integratorFamily is one counter family of the integration lane exposition.
@@ -87,6 +101,8 @@ func (s IntegratorSnapshot) WritePrometheus(w io.Writer) {
 	}
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_tick_errors_total %s\n# TYPE buzzsaw_queue_integrate_tick_errors_total counter\nbuzzsaw_queue_integrate_tick_errors_total %d\n",
 		tickErrorsHelp, s.TickErrors)
+	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_tick_panics_total %s\n# TYPE buzzsaw_queue_integrate_tick_panics_total counter\nbuzzsaw_queue_integrate_tick_panics_total %d\n",
+		tickPanicsHelp, s.TickPanics)
 	fmt.Fprintf(w, "# HELP buzzsaw_queue_integrate_last_tick_success_seconds %s\n# TYPE buzzsaw_queue_integrate_last_tick_success_seconds gauge\nbuzzsaw_queue_integrate_last_tick_success_seconds %g\n",
 		lastTickSuccessHelp, s.SinceLastTickSuccess.Seconds())
 }
