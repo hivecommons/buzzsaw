@@ -153,3 +153,11 @@ func TestPercentileRule(t *testing.T) {
 		})
 	}
 }
+
+// enqueueTwo opens and enqueues two single-file PRs on the fake forge.
+func enqueueTwo(f *fake.Forge) {
+	for i := 1; i <= 2; i++ {
+		f.AddPR(i, "main", map[string]string{fmt.Sprintf("f%d", i): "x"}, 0)
+		f.Enqueue(i)
+	}
+}
