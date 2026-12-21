@@ -185,7 +185,13 @@ a wait longer than 30 seconds logs one line naming the wait and the reset time.
 Event log health: `buzzsaw_queue_event_log_errors_total` counts per lane the writes to the `-events` log that failed
 (disk full, volume unmounted). The queue keeps mutating while the log fails, so a non-zero count means the run's audit
 trail has a hole in it and `queue report` under-reports the run; the first failure is also logged to stderr, at most once
-a minute, naming the variant and the error.
+a minute, naming the variant and the error. The log's growth is counted too: `buzzsaw_queue_events_total` and
+`buzzsaw_queue_event_log_bytes_total` (measured) report per lane the events and bytes written, so an operator can read
+the audit trail's growth rate from a scrape and size the volume it lives on. The file itself is bounded: once it reaches
+`-events-rotate-bytes` (default 512 MiB, 0 never rotates) it is renamed `FILE-TIMESTAMP` and writing continues in a
+fresh file, keeping at most `-events-rotate-keep` old files (default 2, oldest deleted beyond that). `queue report`
+reads the current file; a rotated file can be fed to it by hand. The loop and unstick event histories rotate at the
+same defaults.
 Landing notices: a queue landing is a fast-forward of the base branch, not a PR merge, so the "Merged by buzzsaw queue
 in <sha>." comment is the only trace the queue leaves on the PR. When posting that one comment fails (forge hiccup,
 permissions change, rate limit) the merge stands, and the failure is no longer silent:

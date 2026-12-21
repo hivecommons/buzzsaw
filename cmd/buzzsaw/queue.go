@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +51,11 @@ const (
 	// to bind the metrics listener when it fails (for example, port in use).
 	metricsRetryMin = time.Second
 	metricsRetryMax = time.Minute
+	// defaultEventsRotateBytes and defaultEventsRotateKeep bound the event
+	// log: the file rotates once it reaches this size and this many rotated
+	// files are kept, so the audit trail cannot fill a bounded volume.
+	defaultEventsRotateBytes int64 = 512 << 20
+	defaultEventsRotateKeep        = 2
 )
 
 // newLogger timestamps lines written to stderr, matching the forge adapter's
@@ -84,6 +91,8 @@ type queueFlags struct {
 	appID, appInstall                                                                      int64
 	batch, depth, minBatch, lanes, fanout, maxBisect, isoSlots                             int
 	poll, maxWait, duration, listCache                                                     time.Duration
+	eventsRotateBytes                                                                      int64
+	eventsRotateKeep                                                                       int
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
@@ -95,6 +104,8 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&q.listCache, "list-cache", 0, "Forgejo/Gitea only: share one open pull request list between lanes for this long (0 lists once per lane tick)")
 	fs.BoolVar(&q.gitMerge, "git-merge", false, "Forgejo/Gitea only: build each batch with the git binary and push it (needs push access) instead of one scratch pull request per member; falls back to pull requests on git errors")
 	fs.StringVar(&q.events, "events", "-", "event log file, JSON lines ('-' for stdout)")
+	fs.Int64Var(&q.eventsRotateBytes, "events-rotate-bytes", defaultEventsRotateBytes, "rotate the -events file once it reaches this many bytes (0 never rotates): the old file is renamed FILE-TIMESTAMP and writing continues in a fresh file")
+	fs.IntVar(&q.eventsRotateKeep, "events-rotate-keep", defaultEventsRotateKeep, "rotated event files to keep, oldest deleted beyond that (queue report reads the current file; rotated files can be fed to it by hand)")
 	fs.StringVar(&q.label, "label", "queue", "admission label")
 	fs.StringVar(&q.admit, "admit-labels", "", "comma list; a PR is admitted when it has all of them (replaces -label and -admit-any-labels)")
 	fs.StringVar(&q.admitAny, "admit-any-labels", "", "comma list; a PR is admitted when it has any one of them (replaces -label)")
@@ -351,7 +362,101 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
+// eventStamp is the suffix a rotated event file carries: UTC, fixed width, so
+// the names sort by rotation time and can be fed to queue report by hand.
+const eventStamp = "20060102T150405.000000000"
+
+// rotatingWriter bounds the event log on disk. When the current file reaches
+// maxBytes it is renamed to PATH-STAMP and writing continues in a fresh file
+// at PATH, so a long-lived run (the queue appends for weeks, one event per
+// admit, build, result, land, eject, cancel and conflict, plus a stats line
+// per lane every minute) cannot fill a bounded volume and take the audit
+// trail with it. At most keep rotated files are retained, oldest deleted
+// beyond that; queue report keeps reading PATH. maxBytes 0 never rotates.
+type rotatingWriter struct {
+	mu       sync.Mutex
+	path     string
+	f        *os.File
+	size     int64 // bytes in the current file, including a reused file's old events
+	maxBytes int64
+	keep     int
+	now      func() time.Time
+}
+
+func (r *rotatingWriter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.maxBytes > 0 && r.size >= r.maxBytes {
+		r.rotate()
+	}
+	n, err := r.f.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+func (r *rotatingWriter) close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.f.Close()
+}
+
+// rotate moves the current file aside and opens a fresh one at path. Every
+// failure leaves the old file in use: a failed rename means the file is still
+// at path, and a failed open renames it back, so the next write retries and
+// the audit trail never loses its writer.
+func (r *rotatingWriter) rotate() {
+	rotated := r.path + "-" + r.now().UTC().Format(eventStamp)
+	if err := os.Rename(r.path, rotated); err != nil {
+		return
+	}
+	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		os.Rename(rotated, r.path) // best effort: put the log back
+		return
+	}
+	r.f.Close()
+	r.f = f
+	r.size = 0
+	r.prune()
+}
+
+// prune keeps at most keep rotated files, deleting the oldest beyond that. It
+// only ever touches names that parse as PATH-STAMP with the rotation layout,
+// so unrelated files sharing the directory are left alone.
+func (r *rotatingWriter) prune() {
+	rotated := rotatedStamps(r.path)
+	for len(rotated) > r.keep {
+		os.Remove(rotated[0])
+		rotated = rotated[1:]
+	}
+}
+
+// rotatedStamps lists the event log's rotated files, oldest first: names in
+// the same directory that parse as PATH-STAMP with the rotation layout (the
+// fixed-width stamp sorts by rotation time).
+func rotatedStamps(path string) []string {
+	dir := filepath.Dir(path)
+	prefix := filepath.Base(path) + "-"
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		if _, err := time.Parse(eventStamp, strings.TrimPrefix(name, prefix)); err != nil {
+			continue
+		}
+		out = append(out, filepath.Join(dir, name))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func openEvents(path string, stdout io.Writer, maxBytes int64, keep int) (io.Writer, func(), error) {
 	if path == "-" {
 		return &lockedWriter{w: stdout}, func() {}, nil
 	}
@@ -359,7 +464,11 @@ func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &lockedWriter{w: f}, func() { f.Close() }, nil
+	rw := &rotatingWriter{path: path, f: f, maxBytes: maxBytes, keep: keep, now: time.Now}
+	if st, err := f.Stat(); err == nil {
+		rw.size = st.Size() // a reused path keeps its old events, so they count toward the cap
+	}
+	return rw, rw.close, nil
 }
 
 // wireRecorderLogs sends a recorder's rate-limited event write failure lines
@@ -515,7 +624,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
 	}
-	w, closeFn, err := openEvents(qf.events, stdout)
+	w, closeFn, err := openEvents(qf.events, stdout, qf.eventsRotateBytes, qf.eventsRotateKeep)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 1
@@ -626,7 +735,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 2
 	}
-	w, closeFn, err := openEvents(qf.events, stdout)
+	w, closeFn, err := openEvents(qf.events, stdout, qf.eventsRotateBytes, qf.eventsRotateKeep)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)
 		return 1

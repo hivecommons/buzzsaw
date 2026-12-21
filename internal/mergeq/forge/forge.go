@@ -148,6 +148,14 @@ type EventErrorReporter interface {
 	EventLogErrors() uint64
 }
 
+// EventStatsReporter is optional: a forge decorator that keeps an event log
+// reports how many events and bytes it has written, so the exposition can
+// carry the audit trail's growth rate next to its error count.
+type EventStatsReporter interface {
+	EventLogWrites() uint64
+	EventLogBytes() uint64
+}
+
 // FileLister is optional: a forge that can list the files a PR changes lets
 // path and CODEOWNERS routers place PRs in lanes.
 type FileLister interface {
