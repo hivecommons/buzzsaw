@@ -48,6 +48,12 @@ type Snapshot struct {
 	// rather than reading zero.
 	ForgeRate forge.RateBudget
 	HasRate   bool
+
+	// Event log writes that failed in the recorder decorating the forge (zero
+	// for an undecorated forge). The queue keeps mutating while the log fails,
+	// so a non-zero count means the run's audit trail has a hole in it and
+	// queue report under-reports the run.
+	EventLogErrors uint64
 }
 
 // Snapshot returns the current metrics.
@@ -77,6 +83,9 @@ func (q *Queue) Snapshot() Snapshot {
 	}
 	if r, ok := q.f.(forge.RateReporter); ok {
 		s.ForgeRate, s.HasRate = r.RateBudget()
+	}
+	if er, ok := q.f.(forge.EventErrorReporter); ok {
+		s.EventLogErrors = er.EventLogErrors()
 	}
 	return s
 }
@@ -112,6 +121,7 @@ var families = []family{
 	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
+	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
 	{"last_tick_success_seconds", "gauge", lastTickSuccessHelp, func(s Snapshot) float64 { return s.SinceLastTickSuccess.Seconds() }},
 }
 

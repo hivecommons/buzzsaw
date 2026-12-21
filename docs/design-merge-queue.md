@@ -179,6 +179,10 @@ with no tick error). The endpoint also carries `buzzsaw_queue_forge_rate_remaini
 `buzzsaw_queue_forge_rate_reset_seconds` (GitHub; label-free, because the budget belongs to the shared token, and
 omitted until a response has carried the rate-limit headers, so an absent series means never observed, not spent), and
 a wait longer than 30 seconds logs one line naming the wait and the reset time.
+Event log health: `buzzsaw_queue_event_log_errors_total` counts per lane the writes to the `-events` log that failed
+(disk full, volume unmounted). The queue keeps mutating while the log fails, so a non-zero count means the run's audit
+trail has a hole in it and `queue report` under-reports the run; the first failure is also logged to stderr, at most once
+a minute, naming the variant and the error.
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
 (fake and GitHub) has leftovers from a crashed run deleted. Forgejo, Gitea and GitLab do not list refs yet, so an

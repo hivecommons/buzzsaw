@@ -141,6 +141,13 @@ func Logf(log func(format string, args ...any), format string, args ...any) {
 	}
 }
 
+// EventErrorReporter is optional: a forge decorator that keeps an event log
+// reports how many of its event writes failed, so the exposition can carry
+// the audit trail's health next to the tick counters.
+type EventErrorReporter interface {
+	EventLogErrors() uint64
+}
+
 // FileLister is optional: a forge that can list the files a PR changes lets
 // path and CODEOWNERS routers place PRs in lanes.
 type FileLister interface {

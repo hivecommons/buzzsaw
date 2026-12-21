@@ -360,6 +360,13 @@ func openEvents(path string, stdout io.Writer) (io.Writer, func(), error) {
 	return &lockedWriter{w: f}, func() { f.Close() }, nil
 }
 
+// wireEventErrLog sends a recorder's rate-limited event write failure lines
+// to stderr, the same sink tick errors use, so an unwritable event log (disk
+// full, volume unmounted) is visible even without scraping metrics.
+func wireEventErrLog(rec *obs.Recorder, stderr io.Writer) {
+	rec.ErrLog = func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+}
+
 // loop ticks q until ctx ends. Transient errors are logged with a timestamp,
 // counted in the queue's tick_errors_total, and retried.
 func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
@@ -439,6 +446,7 @@ func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg merg
 	recs := make(map[string]*obs.Recorder, len(defs))
 	for _, d := range defs {
 		recs[d.Name] = obs.NewRecorder(f, w, d.Name)
+		wireEventErrLog(recs[d.Name], stderr)
 	}
 	p, err := mergeq.NewPartitionedFunc(func(l mergeq.Lane) forge.Forge { return recs[l.Name] },
 		mergeq.ByNumber(len(defs)), defs, cfg)
@@ -534,6 +542,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		var g *mergeq.Integrator
 		if qf.integrate {
 			rec := obs.NewRecorder(f, w, "integrate")
+			wireEventErrLog(rec, stderr)
 			g, err = mergeq.NewIntegrator(rec, defs, mergeq.IntegratorConfig{Trunk: qf.base, Trigger: cfg.Trigger})
 			if err != nil {
 				fmt.Fprintln(stderr, "queue run:", err)
@@ -550,6 +559,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	rec := obs.NewRecorder(f, w, "live")
+	wireEventErrLog(rec, stderr)
 	q := mergeq.New(rec, cfg)
 	if qf.metricsAddr != "" {
 		serveMetrics(ctx, qf.metricsAddr, func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, stderr)
@@ -628,6 +638,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	for i, v := range vs {
 		sf := shadow.New(src, shadow.Config{CIWall: *ciWall, FailRate: v.failRate})
 		rec := obs.NewRecorder(sf, w, v.name)
+		wireEventErrLog(rec, stderr)
 		q := mergeq.New(rec, mergeq.Config{Base: qf.base, BatchSize: v.b, Depth: v.d, MaxWait: qf.maxWait,
 			RefPrefix: qf.prefix, Now: time.Now})
 		queues[i] = q
