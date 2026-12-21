@@ -94,6 +94,7 @@ func New(b Backend, opts ...Option) http.Handler {
 		uc.write(w, "unstick")
 		lc.write(w, "loop")
 		writeRateBudget(w)
+		writeCacheStats(w)
 		if pc == nil {
 			return
 		}

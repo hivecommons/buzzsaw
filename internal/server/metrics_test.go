@@ -383,11 +383,7 @@ func TestMetricsGitHubRateBudget(t *testing.T) {
 	rateBudget = &ghactions.Budget{}
 	defer func() { rateBudget = old }()
 	h := New(Backend{})
-	scrape := func() string {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-		return rec.Body.String()
-	}
+	scrape := func() string { return scrapeMetrics(h) }
 	if body := scrape(); strings.Contains(body, "buzzsaw_github_rate_") {
 		t.Fatalf("rate-limit series emitted before any observation:\n%s", body)
 	}
@@ -404,4 +400,56 @@ func TestMetricsGitHubRateBudget(t *testing.T) {
 		t.Errorf("reset gauge = %s, want in (0, 3600]", reset[1])
 	}
 	assertValidExposition(t, body)
+}
+
+// TestMetricsExportsDiskCacheStats covers the /metrics wiring: once a disk
+// cache has been used, the hit and miss counters appear per surface (a
+// closed label set) together with the label-free entry and byte gauges, in
+// an exposition that stays valid. The counters are process-wide, so the
+// series values are parsed and compared, not matched exactly.
+func TestMetricsExportsDiskCacheStats(t *testing.T) {
+	h := New(fakeBackend(t))
+	scrape := func() string { return scrapeMetrics(h) }
+	c := ghactions.DirCache{Dir: t.TempDir()}
+	var v struct{ N int }
+	if c.Load("jobs/o/r/123", &v) {
+		t.Fatal("expected miss before save")
+	}
+	c.Save("jobs/o/r/123", v)
+	if !c.Load("jobs/o/r/123", &v) {
+		t.Fatal("expected hit after save")
+	}
+	body := scrape()
+	for _, family := range []string{"buzzsaw_cache_hits_total", "buzzsaw_cache_misses_total"} {
+		m := regexp.MustCompile(`(?m)^` + family + `\{cache="jobs"\} (\d+)$`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("%s series for the jobs surface missing:\n%s", family, body)
+		}
+		if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
+			t.Errorf("%s = %s, want at least 1", family, m[1])
+		}
+	}
+	for _, gauge := range []struct {
+		family string
+		min    int64
+	}{
+		{"buzzsaw_cache_entries", 1},
+		{"buzzsaw_cache_bytes", 1},
+	} {
+		m := regexp.MustCompile(`(?m)^` + gauge.family + ` (\d+)$`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("%s gauge missing:\n%s", gauge.family, body)
+		}
+		if n, err := strconv.ParseInt(m[1], 10, 64); err != nil || n < gauge.min {
+			t.Errorf("%s = %s, want at least %d", gauge.family, m[1], gauge.min)
+		}
+	}
+	assertValidExposition(t, body)
+}
+
+// scrapeMetrics returns the body of a GET /metrics against h.
+func scrapeMetrics(h http.Handler) string {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	return rec.Body.String()
 }
