@@ -39,6 +39,14 @@ func TestRecorderAndSummary(t *testing.T) {
 	}
 }
 
+// enqueueTwo adds two disjoint PRs to f and enqueues them.
+func enqueueTwo(f *fake.Forge) {
+	for i := 1; i <= 2; i++ {
+		f.AddPR(i, "main", map[string]string{fmt.Sprintf("f%d", i): "x"}, 0)
+		f.Enqueue(i)
+	}
+}
+
 // tickFor ticks q every 30 seconds of the fake clock *now for d.
 func tickFor(t *testing.T, q *mergeq.Queue, now *time.Time, d time.Duration) {
 	t.Helper()
