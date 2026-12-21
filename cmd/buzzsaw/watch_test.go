@@ -101,6 +101,27 @@ func TestWatchMetricsExposition(t *testing.T) {
 				`buzzsaw_loop_actions_applied_total{action="park"} 1`,
 			},
 		},
+		{
+			name:       "recorded state size is exposed",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.recordState(12, 5, 2048)
+			},
+			want: []string{
+				"buzzsaw_loop_state_entries 12",
+				"buzzsaw_loop_state_ledger_entries 5",
+				"buzzsaw_loop_state_file_bytes 2048",
+			},
+		},
+		{
+			name:    "no state gauges until a size is recorded",
+			prefix:  "buzzsaw_unstick_",
+			actions: []string{"merge"},
+			record:  func(m *watchMetrics) {},
+			notWant: []string{"state_entries", "state_file_bytes"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,8 +319,8 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 7 {
-		t.Errorf("loop families stated %d times, want 7:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 10 {
+		t.Errorf("loop families stated %d times, want 10:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)

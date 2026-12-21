@@ -47,6 +47,15 @@ type watchMetrics struct {
 	reviewGateErrors int
 	killed           bool
 	lastOK           time.Time
+	// state is the guard state's size after the last round, nil until set
+	// (unstick keeps none).
+	state *stateSize
+}
+
+// stateSize is the persisted guard state's footprint.
+type stateSize struct {
+	entries, ledger int
+	bytes           int64
 }
 
 // newWatchMetrics builds the aggregator for one command. prefix names the
@@ -81,6 +90,14 @@ func (m *watchMetrics) round(results []unstick.ApplyResult, killed, ok bool) {
 	}
 }
 
+// recordState records the guard state's footprint after a round, so unbounded
+// growth is visible before the file becomes a problem.
+func (m *watchMetrics) recordState(entries, ledger int, bytes int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state = &stateSize{entries: entries, ledger: ledger, bytes: bytes}
+}
+
 // reviewGateError records one round whose review gate could not be read, so
 // the loop failed open and did not hold branch updates.
 func (m *watchMetrics) reviewGateError() {
@@ -102,6 +119,11 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 	m.labelled(w, "action_warnings_total", "counter", "Side-effect failures on applied actions, by action.", actions, m.warnings)
 	if m.reviewGate {
 		m.metric(w, "review_gate_errors_total", "counter", "Rounds where the review gate could not be read and branch updates were not held.", float64(m.reviewGateErrors))
+	}
+	if m.state != nil {
+		m.metric(w, "state_entries", "gauge", "PR entries in the persisted guard state.", float64(m.state.entries))
+		m.metric(w, "state_ledger_entries", "gauge", "Unstick ledger entries in the persisted guard state.", float64(m.state.ledger))
+		m.metric(w, "state_file_bytes", "gauge", "Size of the guard state file in bytes (0 when not yet written).", float64(m.state.bytes))
 	}
 	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))
 	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.now().Sub(m.lastOK).Seconds())

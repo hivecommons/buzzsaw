@@ -112,3 +112,68 @@ func TestDefaultStatePath(t *testing.T) {
 		t.Errorf("env override ignored, got %q", got)
 	}
 }
+
+func TestStatePrune(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	cases := []struct {
+		name       string
+		prs        map[int]*loop.PRState
+		open       map[int]bool
+		ledgerAges []time.Duration
+		wantPRs    []int
+		wantLedger int
+	}{
+		{
+			name: "stale closed PR dropped, recent closed and open kept",
+			prs: map[int]*loop.PRState{
+				1: {AdmitAt: now.Add(-60 * day)},
+				2: {AdmitAt: now.Add(-2 * day)},
+				3: {AdmitAt: now.Add(-60 * day)},
+				4: {AdmitAt: now.Add(-90 * day), TouchedAt: now.Add(-1 * day)},
+			},
+			open:    map[int]bool{3: true},
+			wantPRs: []int{2, 3, 4},
+		},
+		{
+			name:       "ledger ages out",
+			ledgerAges: []time.Duration{200 * day, 10 * day, 91 * day, 1 * day},
+			wantLedger: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := loop.NewState()
+			for n, p := range tc.prs {
+				st.PRs[n] = p
+			}
+			for i, a := range tc.ledgerAges {
+				st.Ledger = append(st.Ledger, loop.LedgerEntry{PR: i, At: now.Add(-a)})
+			}
+			st.Prune(tc.open, now)
+			if len(st.PRs) != len(tc.wantPRs) {
+				t.Errorf("PRs = %d entries, want %v", len(st.PRs), tc.wantPRs)
+			}
+			for _, n := range tc.wantPRs {
+				if st.PRs[n] == nil {
+					t.Errorf("PR %d was pruned", n)
+				}
+			}
+			if len(st.Ledger) != tc.wantLedger {
+				t.Errorf("ledger = %d entries, want %d", len(st.Ledger), tc.wantLedger)
+			}
+		})
+	}
+}
+
+func TestStatePruneCapsLedger(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	st := loop.NewState()
+	for i := 0; i < loop.MaxLedger+10; i++ {
+		st.Ledger = append(st.Ledger, loop.LedgerEntry{PR: i, At: now})
+	}
+	st.Prune(nil, now)
+	if len(st.Ledger) != loop.MaxLedger || st.Ledger[0].PR != 10 {
+		t.Errorf("ledger = %d entries starting at PR %d, want newest %d", len(st.Ledger), st.Ledger[0].PR, loop.MaxLedger)
+	}
+}
