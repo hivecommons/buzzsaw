@@ -191,6 +191,27 @@ func (r *Recorder) ListRefs(ctx context.Context, prefix string) ([]string, error
 	return nil, nil
 }
 
+// RetryStats forwards the wrapped forge's retry counters when it reports them
+// and zero otherwise. Every production wiring hands the queue a recorder
+// rather than the adapter, so without the forwarding the optional interface
+// would be hidden by the decoration and the retry series never emitted.
+func (r *Recorder) RetryStats() forge.RetryStats {
+	if rr, ok := r.Forge.(forge.RetryReporter); ok {
+		return rr.RetryStats()
+	}
+	return forge.RetryStats{}
+}
+
+// RateBudget forwards the wrapped forge's request budget when it reports one
+// and unknown otherwise, so a decorated queue still omits the rate series
+// until a response has carried the budget headers.
+func (r *Recorder) RateBudget() (forge.RateBudget, bool) {
+	if rr, ok := r.Forge.(forge.RateReporter); ok {
+		return rr.RateBudget()
+	}
+	return forge.RateBudget{}, false
+}
+
 func (r *Recorder) DeleteRef(ctx context.Context, name string) error {
 	err := r.Forge.DeleteRef(ctx, name)
 	r.mu.Lock()
@@ -213,3 +234,5 @@ func (r *Recorder) Dequeue(ctx context.Context, number int, reason string) error
 }
 
 var _ forge.Forge = (*Recorder)(nil)
+var _ forge.RetryReporter = (*Recorder)(nil)
+var _ forge.RateReporter = (*Recorder)(nil)
