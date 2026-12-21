@@ -131,7 +131,7 @@ var families = []family{
 	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
-	{"events_total", "counter", "Events written to the event log.", func(s Snapshot) float64 { return float64(s.EventLogWrites) }},
+	{"events_total", "counter", "Events written to the event log (measured).", func(s Snapshot) float64 { return float64(s.EventLogWrites) }},
 	{"event_log_bytes_total", "counter", "Bytes written to the event log (measured), so its growth rate is visible from a scrape.", func(s Snapshot) float64 { return float64(s.EventLogBytes) }},
 	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
 	{"land_comment_errors_total", "counter", "Merge notice comments on landed PRs that failed to post; the merge stands but the PR carries no trace of it.", func(s Snapshot) float64 { return float64(s.Stats.LandCommentErrors) }},

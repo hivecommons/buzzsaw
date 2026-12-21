@@ -2,6 +2,7 @@ package obs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 )
 
 // Every successful write must count as one event and its bytes, so the
@@ -97,6 +99,44 @@ func TestEventLogWritesInSnapshot(t *testing.T) {
 	for _, want := range []string{
 		fmt.Sprintf("buzzsaw_queue_events_total{lane=%q} %d\n", "lane-1", len(evs)),
 		fmt.Sprintf("buzzsaw_queue_event_log_bytes_total{lane=%q} %d\n", "lane-1", size),
+	} {
+		if !strings.Contains(sb.String(), want) {
+			t.Fatalf("missing %q in\n%s", want, sb.String())
+		}
+	}
+}
+
+// In a multi-lane run each lane's queue sees its recorder through a lane
+// wrapper; the event-log counters must survive that wrapping.
+func TestEventLogWritesInPartitionedSnapshot(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	f := fake.New("main", clock, 10*time.Minute)
+	var buf bytes.Buffer
+	rec := NewRecorder(f, &buf, "v")
+	rec.Now = clock
+	lanes := []mergeq.Lane{{Name: "a", Base: "main"}}
+	p, err := mergeq.NewPartitionedFunc(func(mergeq.Lane) forge.Forge { return rec },
+		mergeq.ByNumber(1), lanes,
+		mergeq.Config{BatchSize: 3, Depth: 2, MaxWait: time.Minute, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enqueueTwo(f)
+	for i := 0; i < 30; i++ {
+		now = now.Add(time.Minute)
+		if err := p.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rec.EventLogWrites() == 0 {
+		t.Fatal("the queue must have written events")
+	}
+	var sb strings.Builder
+	p.Queue(0).Snapshot().WritePrometheus(&sb, "a")
+	for _, want := range []string{
+		fmt.Sprintf("buzzsaw_queue_events_total{lane=%q} %d\n", "a", rec.EventLogWrites()),
+		fmt.Sprintf("buzzsaw_queue_event_log_bytes_total{lane=%q} %d\n", "a", rec.EventLogBytes()),
 	} {
 		if !strings.Contains(sb.String(), want) {
 			t.Fatalf("missing %q in\n%s", want, sb.String())

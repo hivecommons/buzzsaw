@@ -110,11 +110,11 @@ func (r *Recorder) Log(e Event) {
 func (r *Recorder) EventLogErrors() uint64 { return r.errCount.Load() }
 
 // EventLogWrites returns how many events have been written since the recorder
-// was created, and EventLogBytes the bytes those writes carried (measured), so
-// the audit trail's growth rate is visible from a scrape and an operator can
-// size the volume it lives on.
+// was created, so the audit trail's growth rate is visible from a scrape.
 func (r *Recorder) EventLogWrites() uint64 { return r.eventCount.Load() }
 
+// EventLogBytes returns the bytes those writes carried (measured), so an
+// operator can size the volume the log lives on.
 func (r *Recorder) EventLogBytes() uint64 { return r.byteCount.Load() }
 
 func (r *Recorder) emit(e Event) {
