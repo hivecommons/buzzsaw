@@ -109,7 +109,7 @@ type family struct {
 
 // families lists every metric in exposition order.
 var families = []family{
-	{"builds_total", "counter", "Temporary commits created (one CI build each).", func(s Snapshot) float64 { return float64(s.Stats.BatchesBuilt) }},
+	{"builds_total", "counter", "Temporary commits whose CI dispatch started a build (one CI build each); dispatch failures are counted by trigger_errors_total instead.", func(s Snapshot) float64 { return float64(s.Stats.BatchesBuilt) }},
 	{"landed_total", "counter", "PRs merged.", func(s Snapshot) float64 { return float64(s.Stats.Landed) }},
 	{"ejected_total", "counter", "PRs removed from the queue.", func(s Snapshot) float64 { return float64(s.Stats.Ejected) }},
 	{"bisects_total", "counter", "Red multi-member batches split.", func(s Snapshot) float64 { return float64(s.Stats.Bisects) }},
@@ -118,6 +118,7 @@ var families = []family{
 	{"invalidations_total", "counter", "Batches discarded because inputs changed.", func(s Snapshot) float64 { return float64(s.Stats.Invalidations) }},
 	{"base_moved_total", "counter", "Times the base moved under a batch.", func(s Snapshot) float64 { return float64(s.Stats.BaseMovedCount) }},
 	{"orphans_removed_total", "counter", "Temporary branches from an earlier run deleted at start.", func(s Snapshot) float64 { return float64(s.Stats.OrphansRemoved) }},
+	{"trigger_errors_total", "counter", "CI dispatches that failed (workflow dispatch, EventListener or webhook); the temp branch is deleted and the batch rebuilt on a later tick, so builds_total does not count it.", func(s Snapshot) float64 { return float64(s.Stats.TriggerErrors) }},
 	{"cleanup_errors_total", "counter", "Temp branch deletes that failed while rolling back a build start; the ref stays until the next restart.", func(s Snapshot) float64 { return float64(s.Stats.CleanupErrors) }},
 	{"in_flight", "gauge", "Batches building now.", func(s Snapshot) float64 { return float64(s.InFlight) }},
 	{"queued", "gauge", "Admitted PRs not held.", func(s Snapshot) float64 { return float64(s.Queued) }},

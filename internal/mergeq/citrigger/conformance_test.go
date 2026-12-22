@@ -30,24 +30,31 @@ type received struct {
 	body []byte
 }
 
-// ciEndpoint records requests and answers with a settable status.
+// ciEndpoint records requests and answers with a settable status. echo lists
+// credential values a misbehaving endpoint quotes back in its error body; the
+// conformance run fills it with the credentials the trigger under test sent.
 type ciEndpoint struct {
 	srv    *httptest.Server
 	mu     sync.Mutex
 	status int
+	echo   []string
 	got    []received
 }
 
-func newEndpoint(t *testing.T) *ciEndpoint {
-	e := &ciEndpoint{status: http.StatusOK}
+func newEndpoint(t *testing.T, echo ...string) *ciEndpoint {
+	e := &ciEndpoint{status: http.StatusOK, echo: echo}
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		e.mu.Lock()
 		e.got = append(e.got, received{r: r, body: b})
-		st := e.status
+		st, echo := e.status, e.echo
 		e.mu.Unlock()
 		w.WriteHeader(st)
-		_, _ = w.Write([]byte("body mentions " + secret + " and " + token))
+		body := "endpoint error"
+		if len(echo) > 0 {
+			body = "body mentions " + strings.Join(echo, " and ")
+		}
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(e.srv.Close)
 	return e
@@ -68,6 +75,7 @@ type impl struct {
 	decode  func(t *testing.T, rc received) citrigger.Target
 	signed  func(rc received) bool // nil when the trigger has no signing
 	hasAuth func(rc received) bool // nil when the trigger sends no credentials
+	creds   []string               // credential values this impl puts on the wire
 }
 
 func hmacOK(rc received, header string) bool {
@@ -89,7 +97,8 @@ func impls() []impl {
 		{name: "webhook",
 			build:  func(u string) citrigger.Trigger { return citrigger.Webhook{URL: u, Secret: []byte(secret)} },
 			decode: decodeJSON,
-			signed: func(rc received) bool { return hmacOK(rc, "X-Buzzsaw-Signature-256") }},
+			signed: func(rc received) bool { return hmacOK(rc, "X-Buzzsaw-Signature-256") },
+			creds:  []string{secret}},
 		{name: "tekton",
 			build: func(u string) citrigger.Trigger {
 				return citrigger.Tekton{URL: u, Repo: "o/r", Secret: []byte(secret), Token: token}
@@ -113,7 +122,8 @@ func impls() []impl {
 			signed: func(rc received) bool {
 				return hmacOK(rc, "X-Hub-Signature-256") && hmacOK(rc, "X-Buzzsaw-Signature-256")
 			},
-			hasAuth: func(rc received) bool { return rc.r.Header.Get("Authorization") == "Bearer "+token }},
+			hasAuth: func(rc received) bool { return rc.r.Header.Get("Authorization") == "Bearer "+token },
+			creds:   []string{secret, token}},
 		{name: "github-actions",
 			build: func(u string) citrigger.Trigger {
 				return citrigger.GitHubActions{Owner: "o", Repo: "r", Workflow: "ci.yml", Token: token, BaseURL: u}
@@ -133,7 +143,8 @@ func impls() []impl {
 				_ = json.Unmarshal([]byte(b.Inputs["prs"]), &prs)
 				return citrigger.Target{Ref: b.Ref, SHA: b.Inputs["sha"], Base: b.Inputs["base"], PRs: prs}
 			},
-			hasAuth: func(rc received) bool { return rc.r.Header.Get("Authorization") == "Bearer "+token }},
+			hasAuth: func(rc received) bool { return rc.r.Header.Get("Authorization") == "Bearer "+token },
+			creds:   []string{token}},
 		{name: "gitlab",
 			build: func(u string) citrigger.Trigger {
 				return citrigger.GitLab{Project: "g/p", Token: token, BaseURL: u}
@@ -159,7 +170,8 @@ func impls() []impl {
 				}
 				return citrigger.Target{Ref: b.Ref, SHA: v["BUZZSAW_SHA"], Base: v["BUZZSAW_BASE"], PRs: prs}
 			},
-			hasAuth: func(rc received) bool { return rc.r.Header.Get("PRIVATE-TOKEN") == token }},
+			hasAuth: func(rc received) bool { return rc.r.Header.Get("PRIVATE-TOKEN") == token },
+			creds:   []string{token}},
 	}
 }
 
@@ -208,14 +220,16 @@ func TestTriggerConformance(t *testing.T) {
 			checkOne("SignsBody", "signature missing or wrong", im.signed)
 			checkOne("Authenticates", "credentials not sent", im.hasAuth)
 			t.Run("FailsOnNon2xxWithoutLeakingSecrets", func(t *testing.T) {
-				e := newEndpoint(t)
+				e := newEndpoint(t, im.creds...)
 				e.setStatus(http.StatusBadGateway)
 				err := im.build(e.srv.URL).Trigger(context.Background(), want)
 				if err == nil {
 					t.Fatal("non-2xx must be an error")
 				}
-				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), token) {
-					t.Fatalf("error leaks a credential: %v", err)
+				for _, c := range im.creds {
+					if strings.Contains(err.Error(), c) {
+						t.Fatalf("error leaks a credential: %v", err)
+					}
 				}
 			})
 			t.Run("FailsWhenCancelled", func(t *testing.T) {

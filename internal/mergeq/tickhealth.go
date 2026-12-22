@@ -41,7 +41,7 @@ func (h *tickHealth) sinceOK(now time.Time) time.Duration {
 // Help text shared by the queue and integrator tick health families; the
 // integrator writes them under its own names so the two never collide.
 const (
-	tickErrorsHelp      = "Reconcile ticks that returned an error (forge, auth or network failure)."
+	tickErrorsHelp      = "Reconcile ticks that returned an error (forge, auth, network or CI dispatch failure)."
 	tickPanicsHelp      = "Reconcile ticks that panicked and were recovered by the loop; without the guard each would kill the process."
 	lastTickSuccessHelp = "Seconds since the last tick that returned no error, or since start when none has (measured)."
 )
@@ -84,10 +84,11 @@ type integratorFamily struct {
 // tell a lane that is landing tips from one that is dead but not erroring.
 var integratorFamilies = []integratorFamily{
 	{"integrations_total", "Lane tips landed on the trunk.", func(st IntegratorStats) int { return st.Integrations }},
-	{"builds_total", "Integration builds started.", func(st IntegratorStats) int { return st.Builds }},
+	{"builds_total", "Integration builds whose CI dispatch started; dispatch failures are counted by trigger_errors_total instead.", func(st IntegratorStats) int { return st.Builds }},
 	{"conflicts_total", "Lane tips that could not merge onto the trunk.", func(st IntegratorStats) int { return st.Conflicts }},
 	{"failures_total", "Integration builds that went red.", func(st IntegratorStats) int { return st.Failures }},
 	{"orphans_removed_total", "Integration branches from an earlier run deleted at start.", func(st IntegratorStats) int { return st.OrphansRemoved }},
+	{"trigger_errors_total", "CI dispatches that failed; the temp branch is deleted and the build retried on a later tick, so builds_total does not count it.", func(st IntegratorStats) int { return st.TriggerErrors }},
 	{"cleanup_errors_total", "Integration branch deletes that failed while rolling back a build start; the ref stays until the next restart.", func(st IntegratorStats) int { return st.CleanupErrors }},
 }
 

@@ -74,7 +74,7 @@ func (g GitHubActions) Trigger(ctx context.Context, t Target) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("citrigger: workflow dispatch returned %s", resp.Status)
+		return statusError("workflow dispatch", resp, g.Token)
 	}
 	return nil
 }

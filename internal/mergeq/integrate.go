@@ -25,10 +25,11 @@ type IntegratorConfig struct {
 // IntegratorStats are cumulative counters.
 type IntegratorStats struct {
 	Integrations   int // lane tips landed on the trunk
-	Builds         int // integration builds started
+	Builds         int // integration builds whose CI dispatch started
 	Conflicts      int // lane tips that could not merge onto the trunk
 	Failures       int // integration builds that went red
 	OrphansRemoved int // integration branches from an earlier run deleted at start
+	TriggerErrors  int // CI dispatches that failed; the build is retried on a later tick
 	CleanupErrors  int // branch deletes that failed while rolling back a build start
 }
 
@@ -167,10 +168,13 @@ func (g *Integrator) build(ctx context.Context, trunkTip string, members []forge
 	if sha == trunkTip {
 		return false, g.f.DeleteRef(ctx, name)
 	}
-	g.stats.Builds++
 	if err := g.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: g.cfg.Trunk}); err != nil {
+		g.stats.TriggerErrors++
 		return false, cleanupAfterTrigger(ctx, g.f, name, err, &g.stats.CleanupErrors)
 	}
+	// Counted only once the dispatch started a build, like the queue's fill
+	// does, so a failing trigger cannot read as build progress.
+	g.stats.Builds++
 	g.cur = &integration{name: name, sha: sha, lanes: idx, tips: tips}
 	return true, nil
 }

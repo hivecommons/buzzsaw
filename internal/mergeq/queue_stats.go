@@ -11,7 +11,7 @@ import (
 
 // Stats are cumulative counters.
 type Stats struct {
-	BatchesBuilt   int // temporary commits created (one CI build each)
+	BatchesBuilt   int // temporary commits whose CI dispatch started a build
 	Landed         int // PRs merged
 	Ejected        int // PRs removed (red alone, or conflict)
 	Bisects        int
@@ -23,12 +23,13 @@ type Stats struct {
 
 	IsolationBuilds int // builds that only classify suspects and never land
 	KnownBadEjected int // PRs ejected without a build: same head already failed alone
+	TriggerErrors   int // CI dispatches that failed; the batch is rebuilt on a later tick
 	CleanupErrors   int // temp branch deletes that failed while rolling back a build start
 
 	ReviewWaits       int           // PRs whose review wait ended (head became review ready)
 	ReviewWaitTotal   time.Duration // sum of those waits
 	ReviewGateErrors  int           // ticks where the review gate could not be read
-	TickErrors        int           // ticks that returned an error (forge, auth or network failure)
+	TickErrors        int           // ticks that returned an error (forge, auth, network or CI dispatch failure)
 	LandCommentErrors int           // landed PRs whose merge notice comment failed to post (the merge stands)
 }
 
@@ -198,13 +199,15 @@ func (q *Queue) fillDiag(ctx context.Context, byNum map[int]forge.PR) error {
 			q.diagQ = append([]suspectGroup{g}, q.diagQ...)
 			return err
 		}
-		q.stats.BatchesBuilt++
-		q.stats.IsolationBuilds++
-		g.tree.builds++
 		if err := q.trigger(ctx, name, sha, live); err != nil {
 			q.diagQ = append([]suspectGroup{g}, q.diagQ...)
 			return err
 		}
+		// Counted only once the dispatch started a build, like fill does, so a
+		// failing trigger spends no bisect budget it never used.
+		q.stats.BatchesBuilt++
+		q.stats.IsolationBuilds++
+		g.tree.builds++
 		q.diag = append(q.diag, &batch{name: name, sha: sha, parent: parent, members: live, isolated: true, tree: g.tree})
 	}
 	return nil

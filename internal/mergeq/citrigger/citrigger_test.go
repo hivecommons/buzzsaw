@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -68,6 +69,65 @@ func TestGitHubActionsSurfacesHTTPError(t *testing.T) {
 	g := citrigger.GitHubActions{Owner: "o", Repo: "r", Workflow: "ci.yml", BaseURL: srv.URL}
 	if err := g.Trigger(context.Background(), citrigger.Target{}); err == nil {
 		t.Fatal("404 must surface as an error")
+	}
+}
+
+// A non-2xx dispatch quotes a bounded prefix of the response body, so the
+// host's reason (a workflow that does not declare workflow_dispatch, a
+// missing input, an unknown ref) reaches the tick's error log instead of only
+// the status line.
+func TestNon2xxQuotesBoundedBodyReason(t *testing.T) {
+	triggers := []struct {
+		name  string
+		build func(url string) citrigger.Trigger
+	}{
+		{"github-actions", func(u string) citrigger.Trigger {
+			return citrigger.GitHubActions{Owner: "o", Repo: "r", Workflow: "ci.yml", BaseURL: u}
+		}},
+		{"tekton", func(u string) citrigger.Trigger {
+			return citrigger.Tekton{URL: u, Repo: "o/r"}
+		}},
+	}
+	responses := []struct {
+		name   string
+		status int
+		body   string
+		check  func(*testing.T, error)
+	}{
+		{"reason", http.StatusUnprocessableEntity, `{"message":"Workflow does not have 'workflow_dispatch' trigger"}`,
+			func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), "workflow_dispatch") {
+					t.Fatalf("error %q, want the status and the body's reason", err)
+				}
+			}},
+		{"bounded", http.StatusInternalServerError, strings.Repeat("x", 2000),
+			func(t *testing.T, err error) {
+				if n := strings.Count(err.Error(), "x"); n > 300 {
+					t.Fatalf("error quotes %d body bytes, want at most 300", n)
+				}
+			}},
+		{"empty-body", http.StatusBadGateway, "",
+			func(t *testing.T, err error) {
+				if strings.HasSuffix(err.Error(), ": ") {
+					t.Fatalf("error %q, want the status alone on an empty body", err)
+				}
+			}},
+	}
+	for _, tr := range triggers {
+		for _, rc := range responses {
+			t.Run(tr.name+"/"+rc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(rc.status)
+					_, _ = w.Write([]byte(rc.body))
+				}))
+				defer srv.Close()
+				err := tr.build(srv.URL).Trigger(context.Background(), citrigger.Target{Ref: "r", SHA: "s"})
+				if err == nil {
+					t.Fatalf("%d must surface as an error", rc.status)
+				}
+				rc.check(t, err)
+			})
+		}
 	}
 }
 
