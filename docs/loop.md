@@ -15,13 +15,15 @@
 
 ```sh
 buzzsaw loop --repo OWNER/REPO --profile hive            # dry run, read only
-buzzsaw loop --repo OWNER/REPO --profile hive --apply    # allowlisted writes, one paced batch
-buzzsaw loop --repo OWNER/REPO --profile hive --apply --watch
+buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive    # allowlisted writes, one paced batch
+buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive --watch
 ```
 
 Dry run is the default and never writes to the forge or to the state file. `--apply` runs step 0 of the paced plan only; `--watch` repeats it every interval. The loop never merges. The queue owns merging.
 
 The loop needs a forge adapter that can label PRs, and only GitHub has one so far, as for `unstick` (see the forge matrix in the README). Other forges are rejected with a clear error.
+
+The `hive` profile is governed: it names `hive` as the governor that owns red and merge management (see "Ownership" in docs/unstick.md). `--apply` on a governed profile must acknowledge that governor by name with `--ack-owner hive`, or every unstick-side action is skipped; see the ownership acknowledgement bullet under Safety.
 
 ## Routing
 
@@ -59,6 +61,7 @@ The cool-down applies to an unchanged head. A new head from the author skips it,
 ## Safety
 
 - Kill switch: `BUZZSAW_LOOP_DISABLE=1`, a file named by `BUZZSAW_LOOP_KILL_FILE`, or the unstick kill switch. It is checked before every write.
+- Ownership acknowledgement: a profile that names a governor with `ownership` (the `hive` profile names `hive`) needs that governor acknowledged by name before `--apply` will run its unstick-side actions: `--ack-owner NAME`, or `BUZZSAW_UNSTICK_ACK_OWNER=NAME`. Without the acknowledgement `rerun-failed` and `update-branch` are refused by the unstick executor and come back as `skipped` with detail `ownership not acknowledged, no action taken`, once per action in the round report; there is no error at startup. The queue-side actions (`admit`, `readmit`, `comment`, `park`) are executed by the loop's host and still apply. The acknowledgement is deliberate and explicit, the same shape as the kill switch (docs/unstick.md).
 - Allowlist: `--allow` (default `admit,readmit,rerun-failed,update-branch,comment,park`). Every action is checked against it before it runs. The rules profile must also allow `rerun-failed` and `update-branch` for the unstick executor.
 - Admit and re-admit are revalidated against fresh PR state immediately before the write.
 - Pacing reuses the unstick batch size, interval and budget (`--batch`, `--interval`, `--budget`).
