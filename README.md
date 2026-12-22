@@ -76,6 +76,7 @@ To run `serve` for a Hive dashboard panel without building locally, use the publ
 - [`docs/results.md`](docs/results.md): measured results.
 - [`docs/reference-architecture.md`](docs/reference-architecture.md): reference architecture for 250k, 1M and 5M merges per year.
 - [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
+- [`docs/event-log.md`](docs/event-log.md): field-level schema of the `-events` JSON-lines audit trail shared by `queue`, `loop` and `unstick`.
 - [`docs/forgejo-tuning.md`](docs/forgejo-tuning.md): measured study of PR-creation throughput on a Postgres-backed Forgejo, with a proposed upstream patch.
 
 ## License
