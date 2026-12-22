@@ -53,11 +53,13 @@ Self-hosted: `--api-url` or `BUZZSAW_FORGE_URL`. See `docs/forges.md`.
 | | 250k (default, v0.1) | 1M | 5M (north star) |
 |---|---|---|---|
 | Merges/hr avg / 3x peak | 28.5 / 86 | 114 / 342 | 571 / 1,712 |
-| Merge queue | batched, B=4 | speculative pipeline, B=6 | about 20 partitioned lanes, B=8 |
+| Merge queue (`queue run -tier`) | one lane, B=6, D=5 | one lane, B=8, D=11 | 20 lanes, B=6, D=5 |
 | Peak runners / nodes (plan defaults) | 138 / 70 | 422 / 211 | 1,589 / 795 |
 | Compute per year | about $11k | about $33k | about $125k |
 
 Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assumptions**, except the 135 runner minutes per head measured on Hive. Replace them with your own `measure` output.
+
+The Merge queue row lists the presets `buzzsaw queue run -tier` selects (see `docs/design-merge-queue.md`, which also covers a `1m-lanes` preset of 4 lanes). The sizing model keeps its own batch input for its cost math (B=4 at 250k, B=6 at 1M, B=8 at 5M, see `docs/sizing-model.md`), so the same tier name selects a different batch size in `buzzsaw size` than in `buzzsaw queue run`.
 
 ## Status
 
