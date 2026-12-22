@@ -95,7 +95,7 @@ check_rules:
     class: own-trivial
     action: fix-title
     confidence: 0.95
-    proposal: Prefix the title with one of the type emojis (feature, bug fix, docs, proposal, breaking, other).
+    proposal: Prefix the title with a type emoji the PR Type check accepts, ✨ (feature), 🐛 (bug fix), 📖 (docs, also proposals), 🌱 (chore or other), 🏃 (infra), ⚠️ (breaking), 🔒 (security) or 🚀 (release); a leading 📝 fails the check.
     reason: "%s is red: the PR title has no type emoji"
   - id: changelog-fragment
     check_regex: '(?i)changelog|fragment'
