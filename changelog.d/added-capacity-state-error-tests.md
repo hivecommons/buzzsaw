@@ -1,0 +1,1 @@
+- Test the capacity detector state file: missing, corrupt and unreadable loads, and failed atomic saves.
