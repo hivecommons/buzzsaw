@@ -8,7 +8,7 @@ Buzzsaw is a Go 1.24 project. See `CONTRIBUTING.md` for the full workflow.
 - `make fmt` runs `gofmt -s -w .`.
 - `make lint` checks gofmt, runs `go vet ./...` and runs the duplication check (`go run ./tools/checkdupl`).
 - `make test` runs `go test -p 2 ./...`.
-- `make check` runs build, lint and test. Run it before pushing.
+- `make check` runs build, lint, test and the changelog fragment check. Run it before pushing.
 
 ## Conventions
 

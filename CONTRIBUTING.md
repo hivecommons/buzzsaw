@@ -7,7 +7,7 @@ Thanks for helping cut CI minutes.
 1. Fork or branch from `main`. Never commit directly to `main`.
 2. Keep pull requests small and focused. Titles start with an emoji: feature, bug fix, docs, proposal, breaking, other.
 3. Sign every commit with the Developer Certificate of Origin: `git commit -s`.
-4. Run `make check` (build, gofmt, vet, duplication check, tests) before pushing.
+4. Run `make check` (build, gofmt, vet, duplication check, tests, changelog fragment check) before pushing.
 5. Add table-driven tests for new behavior. Use golden files under `testdata/` for output formats, and fake the GitHub client rather than calling the network.
 
 ## Conventions
@@ -28,6 +28,12 @@ descriptive (`fixed-memo-cache-cap.md`).
 The fragment body is prose, wrapped to the same width as the rest of the
 documentation: say what changed and why an operator cares, following the
 style of the existing fragments. Docs-only changes need no fragment.
+
+Fragments are consumed at release time: `make release-notes VERSION=vX.Y.Z`
+assembles them into `docs/release-notes-vX.Y.md` and deletes them, and a
+`v*` tag opens the GitHub release carrying those notes. CI fails a fragment
+that is malformed or that survives a release unconsumed. The full procedure,
+including who tags and what the tag triggers, is in `docs/release.md`.
 
 ## Duplication check
 

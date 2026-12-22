@@ -1,4 +1,4 @@
-.PHONY: build vet test lint fmt check
+.PHONY: build vet test lint fmt check release-notes check-fragments
 BIN := bin/buzzsaw
 
 build:
@@ -18,4 +18,11 @@ lint:
 	go vet ./...
 	go run ./tools/checkdupl
 
-check: build lint test
+check-fragments:
+	go run ./tools/relnotes -check -drift
+
+release-notes:
+	@test -n "$(VERSION)" || (echo "usage: make release-notes VERSION=vX.Y.Z" && exit 2)
+	go run ./tools/relnotes -version $(VERSION)
+
+check: build lint test check-fragments

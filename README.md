@@ -87,6 +87,7 @@ expressions in the runbooks, ready to paste into their own stack.
 - [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
 - [`docs/event-log.md`](docs/event-log.md): field-level schema of the `-events` JSON-lines audit trail shared by `queue`, `loop` and `unstick`.
 - [`docs/forgejo-tuning.md`](docs/forgejo-tuning.md): measured study of PR-creation throughput on a Postgres-backed Forgejo, with a proposed upstream patch.
+- [`docs/release.md`](docs/release.md): how a release is cut, how `changelog.d/` fragments fold into the release notes, and what a `v*` tag triggers.
 
 ## License
 
