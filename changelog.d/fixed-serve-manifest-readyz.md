@@ -8,4 +8,7 @@ could not answer. With the repo pinned, its first panel refresh runs from
 startup and `/readyz` fails on that refresh failing, exactly as the
 manifest's header comment already promised. To serve another repo, change
 `--repo` and give the `buzzsaw-github` token secret read access to that
-repo's Actions.
+repo's Actions. The manifest's image pin also rolls from `sha-12bdfad` to
+`sha-814a592`: the `--repo` flag landed after `sha-12bdfad` was built, and
+`serve` exits on an unknown flag, so the older image would crash-loop the pod
+on the new args instead of serving.
