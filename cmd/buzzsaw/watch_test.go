@@ -193,7 +193,7 @@ func TestWatchEventsRound(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer fh.Close()
-			evs, err := obs.Read(fh)
+			evs, _, err := obs.Read(fh)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -717,7 +717,7 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer fh.Close()
-	evs, err := obs.Read(fh)
+	evs, skipped, err := obs.Read(fh)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue report:", err)
 		return 1
@@ -728,6 +728,9 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprint(stdout, obs.Markdown(sums))
 	fmt.Fprintln(stdout, "\nPercentiles (TTM p50, p90) use rank ceil(n*p/100) on sorted samples, so p50 of 4 samples is the 2nd value.")
+	if skipped > 0 {
+		fmt.Fprintf(stdout, "\nUnreadable event lines skipped in %s: %d (torn write, joined rotation or non-event line). The counts above cover only the lines that parsed, so a crashed run is understated.\n", *events, skipped)
+	}
 	if *repo == "" || len(evs) == 0 {
 		return 0
 	}

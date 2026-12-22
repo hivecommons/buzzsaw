@@ -520,7 +520,10 @@ func (r *run) readEvents() []obs.Event {
 		return nil
 	}
 	defer f.Close()
-	evs, _ := obs.Read(f)
+	evs, _, err := obs.Read(f)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "queueload: reading %s: %v\n", r.cfg.events, err)
+	}
 	return evs
 }
 

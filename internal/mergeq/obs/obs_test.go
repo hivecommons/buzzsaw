@@ -26,7 +26,7 @@ func TestRecorderAndSummary(t *testing.T) {
 		f.Enqueue(i)
 	}
 	tickFor(t, q, &now, 30*time.Minute)
-	evs, err := Read(&buf)
+	evs, _, err := Read(&buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestRecorderRecordsCommentOutcome(t *testing.T) {
 			if !f.Merged(1, "main") {
 				t.Fatal("a failed notice must not roll back the landing")
 			}
-			evs, err := Read(&buf)
+			evs, _, err := Read(&buf)
 			if err != nil {
 				t.Fatal(err)
 			}

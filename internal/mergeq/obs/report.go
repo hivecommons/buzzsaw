@@ -10,22 +10,28 @@ import (
 	"time"
 )
 
-// Read parses a JSON-lines event log, skipping lines that are not events.
-func Read(r io.Reader) ([]Event, error) {
+// Read parses a JSON-lines event log, skipping lines that are not events,
+// and returns how many lines it skipped. The event log is the durable record
+// of a mutating run: a torn trailing line (a run killed mid-write), a partially
+// copied rotated file or rotated files joined by hand all parse as skips, and
+// without the count the report built from them understates the run with no
+// signal. The skipped count makes the hole visible at read time, the way
+// Recorder.EventLogErrors makes it visible at write time.
+func Read(r io.Reader) ([]Event, int, error) {
 	var out []Event
+	skipped := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), 1<<24)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if !strings.HasPrefix(line, "{") {
+		var e Event
+		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &e) == nil && e.Ev != "" {
+			out = append(out, e)
 			continue
 		}
-		var e Event
-		if json.Unmarshal([]byte(line), &e) == nil && e.Ev != "" {
-			out = append(out, e)
-		}
+		skipped++
 	}
-	return out, sc.Err()
+	return out, skipped, sc.Err()
 }
 
 // Summary is the measured behaviour of one variant.

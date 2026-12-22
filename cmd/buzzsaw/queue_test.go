@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -220,11 +222,51 @@ func TestWireGateLogNamesCauseAndRecordsEvent(t *testing.T) {
 		!strings.Contains(logged, "variant=live") || !strings.Contains(logged, "hive down") {
 		t.Fatalf("stderr must name the variant and the cause: %q", logged)
 	}
-	evs, err := obs.Read(&events)
+	evs, _, err := obs.Read(&events)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(evs) != 1 || evs[0].Ev != obs.EvGate || evs[0].OK || evs[0].Detail != "hive down" {
 		t.Fatalf("want one gate event with ok false and the cause, got %+v", evs)
+	}
+}
+
+// queue report must say how many event log lines it could not read: the log
+// is the only history a crashed run leaves, and without the count its report
+// is silently understated exactly when someone goes looking for it.
+func TestQueueReportWarnsOnSkippedEventLines(t *testing.T) {
+	log := `{"t":"2026-12-16T00:00:00Z","variant":"a","ev":"admit","pr":1}` + "\n" +
+		`{"t":"2026-12-16T00:10:00Z","variant":"a","ev":"land","prs":[1]}` + "\n" +
+		`{"t":"2026-12-16T00:1` // torn trailing write
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	if code := runQueueReport([]string{"-events", path}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Unreadable event lines skipped in "+path+": 1") {
+		t.Fatalf("report must name the file and the skipped count, got:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "| a |") {
+		t.Fatalf("report must still summarize the parsed events, got:\n%s", out.String())
+	}
+}
+
+// A clean log must carry no warning: the footer exists to expose a hole, not
+// to decorate every report.
+func TestQueueReportSilentOnCleanLog(t *testing.T) {
+	log := `{"t":"2026-12-16T00:00:00Z","variant":"a","ev":"admit","pr":1}` + "\n"
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	if code := runQueueReport([]string{"-events", path}, &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "Unreadable event lines skipped") {
+		t.Fatalf("clean log must not warn, got:\n%s", out.String())
 	}
 }
