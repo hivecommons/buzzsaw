@@ -16,7 +16,8 @@ jobs:
           go-version-file: go.mod
       - name: Build static binary
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/buzzsaw-linux-amd64 ./cmd/buzzsaw
-      - name: Build and push
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build, attest and push
         env:
           GH_ACTOR: ${{ github.actor }}
           GH_TOKEN_IMG: ${{ secrets.GITHUB_TOKEN }}
@@ -26,6 +27,19 @@ jobs:
           IMG=ghcr.io/hivecommons/buzzsaw
           TAGS="-t $IMG:sha-${GITHUB_SHA::7}"
           if [ "$REF_TYPE" = "tag" ]; then TAGS="$TAGS -t $IMG:$REF_NAME"; fi
-          docker build $TAGS .
           echo "$GH_TOKEN_IMG" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
-          docker push --all-tags $IMG
+          docker buildx build --provenance=mode=max --sbom=true --push $TAGS .
+      - name: Scan published image
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN_IMG: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMG=ghcr.io/hivecommons/buzzsaw
+          DIGEST=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMG:sha-${GITHUB_SHA::7}")
+          echo "Scanning $IMG@$DIGEST (measured)"
+          docker run --rm \
+            -e TRIVY_USERNAME="$GH_ACTOR" \
+            -e TRIVY_PASSWORD="$GH_TOKEN_IMG" \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+            "$IMG@$DIGEST"
