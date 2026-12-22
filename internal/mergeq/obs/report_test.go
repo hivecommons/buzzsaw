@@ -6,6 +6,39 @@ import (
 	"time"
 )
 
+// Read must count every line it drops, so a torn or hand-joined event log
+// cannot shorten a report with no signal.
+func TestReadCountsSkippedLines(t *testing.T) {
+	event := `{"t":"2026-12-16T00:00:00Z","variant":"a","ev":"admit","pr":1}`
+	tests := []struct {
+		name string
+		in   string
+		evs  int
+		skip int
+	}{
+		{"clean log", event + "\n", 1, 0},
+		{"torn trailing write", event + "\n" + `{"t":"2026-12-16T00:01:0`, 1, 1},
+		{"line that is not JSON", event + "\n2026-12-16 queue: panic\n", 1, 1},
+		{"object without an event name", event + "\n" + `{"t":"2026-12-16T00:01:00Z"}` + "\n", 1, 1},
+		{"joined rotations with a stray blank line", event + "\n\n", 1, 1},
+		{"only damage", "not an event\n", 0, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			evs, skipped, err := Read(strings.NewReader(tc.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evs) != tc.evs {
+				t.Fatalf("parsed %d events, want %d", len(evs), tc.evs)
+			}
+			if skipped != tc.skip {
+				t.Fatalf("skipped = %d, want %d", skipped, tc.skip)
+			}
+		})
+	}
+}
+
 func TestSummarizeCountsFailuresAndIgnoresOtherVariants(t *testing.T) {
 	t0 := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }

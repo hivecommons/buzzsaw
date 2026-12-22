@@ -74,7 +74,7 @@ func TestRecorderEventLogRecoversAfterWriteError(t *testing.T) {
 	if got := rec.EventLogErrors(); got != 1 {
 		t.Fatalf("EventLogErrors() = %d, want 1", got)
 	}
-	evs, err := Read(&w.buf)
+	evs, _, err := Read(&w.buf)
 	if err != nil {
 		t.Fatal(err)
 	}

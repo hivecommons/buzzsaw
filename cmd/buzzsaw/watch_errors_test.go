@@ -90,7 +90,7 @@ func TestWatchEventsRecoversAfterWriteError(t *testing.T) {
 	if got := e.errors(); got != 1 {
 		t.Fatalf("errors() = %d, want 1", got)
 	}
-	evs, err := obs.Read(&w.buf)
+	evs, _, err := obs.Read(&w.buf)
 	if err != nil {
 		t.Fatal(err)
 	}

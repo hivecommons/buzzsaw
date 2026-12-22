@@ -44,7 +44,7 @@ func TestRecorderCountsEventLogWrites(t *testing.T) {
 			if got := rec.EventLogErrors(); got != 0 {
 				t.Fatalf("EventLogErrors() = %d, want 0", got)
 			}
-			evs, err := Read(&buf)
+			evs, _, err := Read(&buf)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +87,7 @@ func TestEventLogWritesInSnapshot(t *testing.T) {
 	enqueueTwo(f)
 	tickFor(t, q, &now, 30*time.Minute)
 	size := buf.Len() // Read drains the buffer, so capture its size first
-	evs, err := Read(&buf)
+	evs, _, err := Read(&buf)
 	if err != nil {
 		t.Fatal(err)
 	}
