@@ -8,6 +8,12 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 )
 
+// gateErrEvery bounds how often a failing review gate is reported through
+// ReviewGateErrLog: the first failure of a run at once, later ones at most
+// once a minute, the same window the event log uses for write failures, so
+// a queue that runs fail-open overnight cannot flood the log either.
+const gateErrEvery = time.Minute
+
 // gateReviews reads the review gate and records which admitted PRs are still
 // waiting for reviews on their current head. Waiting PRs stay admitted: they
 // are only kept out of new batches. With no gate, or when the gate cannot be
@@ -20,8 +26,10 @@ func (q *Queue) gateReviews(ctx context.Context, byNum map[int]forge.PR, now tim
 	rep, err := q.cfg.Review.Report(ctx)
 	if err != nil {
 		q.stats.ReviewGateErrors++
+		q.reportGateError(err, now)
 		return
 	}
+	q.lastGateErr = time.Time{}
 	q.rv.headroom = rep.Capacity.HeadroomPct
 	for n := range q.waits {
 		if _, ok := byNum[n]; !ok {
@@ -72,4 +80,17 @@ func (q *Queue) gateReviews(ctx context.Context, byNum map[int]forge.PR, now tim
 	if slots != 0 {
 		q.rv.next = review.Prioritize(cands, slots)
 	}
+}
+
+// reportGateError hands a review gate read failure to ReviewGateErrLog, at
+// most once per gateErrEvery window, so a queue that fails open names the
+// cause without flooding the log. The queue keeps failing open either way; a
+// successful read resets the window, so the first failure of each new outage
+// is reported at once.
+func (q *Queue) reportGateError(err error, now time.Time) {
+	if q.ReviewGateErrLog == nil || !q.lastGateErr.IsZero() && now.Before(q.lastGateErr.Add(gateErrEvery)) {
+		return
+	}
+	q.lastGateErr = now
+	q.ReviewGateErrLog(err)
 }

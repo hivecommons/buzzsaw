@@ -33,6 +33,12 @@ const (
 // duplication check threshold.
 const EvComment = "comment"
 
+// EvGate is a review gate read failure that made the queue fail open, with
+// ok false and the cause in the detail; it is emitted once per report window
+// rather than per tick, so the audit log shows the outage without flooding.
+// Declared apart from the block above for the same reason as EvComment.
+const EvGate = "gate"
+
 // Event is one log line.
 type Event struct {
 	T       time.Time `json:"t"`

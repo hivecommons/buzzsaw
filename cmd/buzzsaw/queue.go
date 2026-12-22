@@ -361,6 +361,20 @@ func wireRecorderLogs(rec *obs.Recorder, stderr io.Writer) {
 	rec.CommentErrLog = func(format string, args ...any) { logger.Error(fmt.Sprintf(format, args...)) }
 }
 
+// wireGateLog sends a queue's review gate read failures, which the queue
+// rate-limits to the first of a run and then one per minute, to the same
+// sinks tick errors use: one leveled stderr line naming the variant and the
+// cause, and one gate event in the audit log, so a queue that fails open
+// (bad dashboard token, hive down, timeout) is no longer visible only as a
+// rising counter.
+func wireGateLog(q *mergeq.Queue, rec *obs.Recorder, stderr io.Writer) {
+	logger := newLogger(stderr)
+	q.ReviewGateErrLog = func(err error) {
+		logger.Warn("review gate unreadable, queue failed open", "variant", rec.Variant, "error", err)
+		rec.Log(obs.Event{Ev: obs.EvGate, OK: false, Detail: err.Error()})
+	}
+}
+
 // loop ticks q until ctx ends. Transient errors are logged with a timestamp,
 // counted in the queue's tick_errors_total, and retried.
 func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Duration, stderr io.Writer) {
@@ -479,6 +493,7 @@ func startLanes(ctx context.Context, f forge.Forge, defs []mergeq.Lane, cfg merg
 	}
 	var wg sync.WaitGroup
 	for i, d := range defs {
+		wireGateLog(p.Queue(i), recs[d.Name], stderr)
 		wg.Add(1)
 		go func(i int, rec *obs.Recorder) {
 			defer wg.Done()
@@ -586,6 +601,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	rec := obs.NewRecorder(f, w, "live")
 	wireRecorderLogs(rec, stderr)
 	q := mergeq.New(rec, cfg)
+	wireGateLog(q, rec, stderr)
 	if qf.metricsAddr != "" {
 		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures), stderr)
 	}

@@ -70,7 +70,8 @@ type Config struct {
 	// whose current head has its required reviews are batched. A PR waiting for
 	// review (pending or throttled) stays admitted; it is never ejected, and no
 	// batch is built or restacked for it. A gate error fails open so a broken
-	// review source never stalls the queue (counted in Stats.ReviewGateErrors).
+	// review source never stalls the queue (counted in Stats.ReviewGateErrors,
+	// and named through Queue.ReviewGateErrLog).
 	Review review.Gate
 }
 
