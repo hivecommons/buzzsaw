@@ -178,7 +178,7 @@ and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration la
 (`buzzsaw_queue_integrate_integrations_total`, `_builds_total`, `_conflicts_total`, `_failures_total`,
 `_orphans_removed_total`, `_trigger_errors_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
 visible in a scrape. An idle queue keeps the gauge near the poll interval; a stuck one
-(for example a revoked App token) grows it without bound, so alert on it. Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
+(for example a revoked App token) grows it without bound, so alert on it (`deploy/buzzsaw-alerts.yaml` ships a rule for it, with the procedure in `runbooks/queue.md`). Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
 Review gate health: with `-hive-url` a gate that cannot be read (missing or invalid dashboard
 token, hive down, a 15-second-per-page timeout) makes the queue fail open, so a broken review
 source never stalls it. `buzzsaw_queue_review_gate_errors_total` counts those ticks per lane;

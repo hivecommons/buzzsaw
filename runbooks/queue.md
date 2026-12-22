@@ -1,0 +1,122 @@
+# Runbook: buzzsaw queue failure modes
+
+Alert rules for these failure modes ship in
+[`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml); each section
+below quotes its rule's expression, so an operator without
+prometheus-operator can paste it into their own stack. All series come from
+the queue's `-metrics-addr` endpoint; every lane's sample carries a `lane`
+label (an unlabelled queue running alone emits none, and the same
+expressions still match). See
+[docs/design-merge-queue.md](../docs/design-merge-queue.md) for the queue
+design and [docs/review-readiness.md](../docs/review-readiness.md) for the
+review gate.
+
+## BuzzsawQueueTickErrors
+
+```promql
+increase(buzzsaw_queue_tick_errors_total[30m]) > 0
+```
+
+**Symptom.** Reconcile ticks for the labelled lane have been returning errors
+for more than 15 minutes: forge, auth, network or CI dispatch failures. PRs
+stop progressing while the errors continue.
+
+**Diagnosis.** Every failing tick is logged to stderr at error severity
+(leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), naming
+the lane and the error, so the log tells the four causes apart: a revoked
+token or bad credentials, a forge outage, a network failure, or a CI dispatch
+failure. Adjacent counters narrow it down:
+
+- `buzzsaw_queue_review_gate_errors_total` counts ticks where the review gate
+  could not be read and the queue failed open; those are hive-side dashboard
+  token problems, not forge problems, and they do not stall the queue.
+- `buzzsaw_queue_trigger_errors_total` counts CI dispatches that failed; the
+  temp branch is deleted and the batch rebuilt on a later tick, so a few are
+  tolerable, a steady climb is not.
+- `buzzsaw_queue_integrate_tick_panics_total` (with `-integrate`) counts
+  recovered panics in the integration lane's tick: a bug, not a forge
+  failure. Report it with the stack from the log.
+
+**Remediation.** Fix the named cause: rotate the token or App credentials,
+wait out or fix the forge outage, repair the network. The queue retries on
+its own every poll interval (default 30 seconds); no restart is needed. For
+a dispatch failure, check the CI listener's health before restarting
+anything.
+
+## BuzzsawQueueStuck
+
+```promql
+buzzsaw_queue_last_tick_success_seconds > 1800
+```
+
+**Symptom.** No tick has returned without an error for 30 minutes. An idle
+queue keeps this gauge near the poll interval (default 30 seconds); a stuck
+one grows it without bound, which is why the design doc says to alert on it.
+
+**Diagnosis.** The gauge rises while every tick fails, and the two big
+no-error stall modes are a spent rate budget and a revoked App token. In
+order:
+
+- `buzzsaw_queue_forge_rate_remaining` at or near zero with a distant
+  `buzzsaw_queue_forge_rate_reset_seconds` means every API call is waiting
+  for the reset, up to 15 minutes each, with no tick error. A wait longer
+  than 30 seconds logs one line naming the wait and the reset time.
+- `buzzsaw_queue_tick_errors_total` growing at the same time means the stall
+  is an erroring forge, not a rate wait; see
+  [BuzzsawQueueTickErrors](#buzzsawqueuetickerrors).
+- Neither moving means the process itself is wedged or stopped: check that
+  the queue process is running and scraping, and that the metrics endpoint
+  is not serving a stale target.
+
+The 1800 second threshold is an estimate (60 poll intervals); tune it to the
+poll interval your run uses.
+
+**Remediation.** Wait out a close reset, or move the queue to a less-shared
+token when the budget is spent by other automation. Rotate a revoked App
+token (`-app-id` credentials) and restart the run; the queue re-admits open
+PRs from the forge state. Do not raise the poll interval to make the gauge
+quieter.
+
+## BuzzsawQueueMergesStalled
+
+```promql
+buzzsaw_queue_queued > 0
+and on(lane) (increase(buzzsaw_queue_landed_total[6h]) == 0)
+```
+
+**Symptom.** The labelled lane holds admitted, unheld PRs
+(`buzzsaw_queue_queued`) while nothing has landed for 6 hours.
+
+**Diagnosis.** Review waits are the benign cause and the first thing to rule
+out: with `--hive-url` the queue waits for reviews without ejecting, so a
+lane whose PRs all wait for reviewers lands nothing by design. Read, in
+order:
+
+- `buzzsaw_queue_review_pending` and `buzzsaw_queue_review_throttled`:
+  PRs waiting for reviews, and the subset held back by reviewer headroom.
+  `buzzsaw_queue_review_oldest_wait_seconds` names how long the oldest has
+  waited.
+- `buzzsaw_queue_red_batches_total`, `buzzsaw_queue_bisects_total` and
+  `buzzsaw_queue_ejected_total` moving means CI is red and the queue is
+  working through it; the red PRs, not the queue, need attention.
+- With `-integrate`, `buzzsaw_queue_integrate_conflicts_total` climbing
+  means lanes whose changes overlap conflict at integration; those PRs need
+  a rebase or routing change, not a queue fix.
+- `buzzsaw_queue_event_log_errors_total` non-zero means the run's audit
+  trail has a hole in it and `queue report` under-reports; fix the volume,
+  then re-diagnose from the forge state.
+
+Then summarise the lane directly: `buzzsaw queue report -events queue.jsonl`
+folds the event log into per-lane columns, including the "Gate fail-open"
+column for review gate outages.
+
+The 6 hour window is an estimate; a lane that lands large batches slowly may
+need a longer one. If reviews are the cause, this alert is information, not
+an outage: add reviewers or lower the admission rate instead of restarting
+the queue.
+
+**Remediation.** Review waits: assign reviews (the review gauges fall as
+heads are reviewed). Red CI: fix or eject the failing PRs. Integration
+conflicts: rebase the conflicting lane's PRs. A queue that is genuinely
+wedged shows up as [BuzzsawQueueStuck](#buzzsawqueuestuck) first; use that
+runbook before touching this one.
