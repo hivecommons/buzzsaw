@@ -2,12 +2,12 @@
 
 The merge queue talks to a git host only through `forge.Forge` (see `docs/design-merge-queue.md`). Pick the host with `--forge`; every adapter passes the same conformance suite (`internal/mergeq/forgetest`).
 
-| `--forge` | Host | Queue (`queue run`) | `queue shadow` | `unstick` | Default token env |
-|---|---|---|---|---|---|
-| `github` (default) | github.com, GitHub Enterprise Server | yes | yes | yes | `GITHUB_TOKEN` |
-| `forgejo` | Forgejo, Codeberg | yes | no | not yet | `FORGEJO_TOKEN` |
-| `gitea` | Gitea | yes | no | not yet | `GITEA_TOKEN` |
-| `gitlab` | gitlab.com, self-managed GitLab | yes | no | not yet | `GITLAB_TOKEN` |
+| `--forge` | Host | Queue (`queue run`) | `queue shadow` | `unstick` | `loop` | Default token env |
+|---|---|---|---|---|---|---|
+| `github` (default) | github.com, GitHub Enterprise Server | yes | yes | yes | yes | `GITHUB_TOKEN` |
+| `forgejo` | Forgejo, Codeberg | yes | no | not yet | not yet | `FORGEJO_TOKEN` |
+| `gitea` | Gitea | yes | no | not yet | not yet | `GITEA_TOKEN` |
+| `gitlab` | gitlab.com, self-managed GitLab | yes | no | not yet | not yet | `GITLAB_TOKEN` |
 
 Override the token variable with `--token-env`. Self-hosted instances: pass `--api-url` or set `BUZZSAW_FORGE_URL` (the flag wins).
 
@@ -68,4 +68,4 @@ What is not covered: gitlab.com itself (needs a credentialed account and a dispo
 
 ## Limits
 
-`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` is GitHub only; other forges are rejected with a clear error.
+`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` are GitHub only; other forges are rejected with a clear error. The loop needs a forge adapter that can label PRs, and only the GitHub adapter implements that.

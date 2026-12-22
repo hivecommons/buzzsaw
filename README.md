@@ -39,12 +39,12 @@ Every command takes `--json` for machine output. `serve` exposes the same JSON o
 
 ## Forges
 
-| `--forge` | Host | Queue | Unstick |
-|---|---|---|---|
-| `github` (default) | github.com, GitHub Enterprise | yes | yes |
-| `forgejo` | Forgejo, Codeberg | yes | not yet |
-| `gitea` | Gitea | yes | not yet |
-| `gitlab` | GitLab | yes | not yet |
+| `--forge` | Host | Queue | Unstick | Loop |
+|---|---|---|---|---|
+| `github` (default) | github.com, GitHub Enterprise | yes | yes | yes |
+| `forgejo` | Forgejo, Codeberg | yes | not yet | not yet |
+| `gitea` | Gitea | yes | not yet | not yet |
+| `gitlab` | GitLab | yes | not yet | not yet |
 
 Self-hosted: `--api-url` or `BUZZSAW_FORGE_URL`. See `docs/forges.md`.
 
