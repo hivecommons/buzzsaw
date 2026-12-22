@@ -152,7 +152,14 @@ func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, a
 	}
 	var timings []review.Timing
 	if hg, ok := s.reviewGate().(*review.HiveGate); ok {
-		timings, _ = hg.Timings(ctx)
+		var terr error
+		timings, terr = hg.Timings(ctx)
+		if terr != nil {
+			// Best effort: an unreachable hive URL leaves the review clock on
+			// estimation; the failure is counted and logged so it does not
+			// look like absent timing data.
+			s.noteEnrichError(enrichReviewTimings, terr)
+		}
 	}
 	var cache ghactions.Cache = ghactions.NopCache{}
 	if !s.NoCache {

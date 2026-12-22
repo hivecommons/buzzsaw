@@ -198,8 +198,10 @@ func IssueLinks(ctx context.Context, api ghactions.API, repo string) (map[string
 	return links, nil
 }
 
-// Panel fetches runs once and builds the dashboard panel document. Issue
-// link lookup is best effort: a failure leaves the cards without links.
+// Panel fetches runs once and builds the dashboard panel document. The
+// enrichment lookups (issue links, merged PRs, queue merges, merge count) are
+// best effort: a failure leaves the panel without that data and is counted
+// and logged (noteEnrichError) rather than failing the refresh.
 func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) (panel.Panel, error) {
 	ad, runs, since, until, err := s.Fetch(ctx, now)
 	if err != nil {
@@ -217,7 +219,7 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	var links map[string]string
 	if s.Adapter == nil {
 		if tok, terr := ghactions.Token(); terr == nil {
-			links, _ = IssueLinks(ctx, ghactions.NewClient(tok), s.Repo)
+			links = s.enrichLinks(ctx, ghactions.NewClient(tok))
 		}
 	}
 	pn := panel.Build(rep, d, links)
@@ -228,12 +230,15 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	if ml, ok := ad.(ci.MergeLister); ok {
 		// Best effort: a failure leaves coverage and the scoreboard unreported.
 		q := ci.Query{Since: since, Until: until, Branch: s.Branch}
-		if prs, merr := ml.MergedPRs(ctx, q); merr == nil {
+		prs, merr := ml.MergedPRs(ctx, q)
+		if merr != nil {
+			s.noteEnrichError(enrichMergedPRs, merr)
+		} else {
 			mergedList = prs
 			var queue map[int]bool
 			if s.Adapter == nil {
 				if tok, terr := ghactions.Token(); terr == nil {
-					queue, _ = QueueMerged(ctx, ghactions.NewClient(tok), s.Repo, s.Branch, since)
+					queue = s.enrichQueue(ctx, ghactions.NewClient(tok), since)
 				}
 			}
 			pn.WithScoreboard(prs, queue, QueueMarkerSource)
@@ -242,6 +247,8 @@ func Panel(ctx context.Context, s Source, now time.Time, opts diagnose.Options) 
 	} else if mc, ok := ad.(ci.MergeCounter); ok {
 		if seen, merr := mc.MergedPRCount(ctx, ci.Query{Since: since, Until: until, Branch: s.Branch}); merr == nil {
 			pn.WithCoverage(seen)
+		} else {
+			s.noteEnrichError(enrichMergedCount, merr)
 		}
 	}
 	gate := s.withReview(ctx, &pn, until)

@@ -370,6 +370,25 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	for _, r := range repos {
 		fmt.Fprintf(w, "buzzsaw_capacity_filing_errors_total{repo=%q} %d\n", r, filing[r])
 	}
+	// Dropped best-effort enrichment lookups are counted in the app package,
+	// where the lookups happen; the repo label uses the same computed-once
+	// guard as the families above, and the source label is the closed set the
+	// app package defines. A series appears only once a lookup has failed, so
+	// an absent series means the lookup never failed, the same convention the
+	// cache surface family uses.
+	enrich := app.PanelEnrichErrors()
+	fmt.Fprintln(w, "# HELP buzzsaw_panel_enrich_failures_total Failed best-effort panel enrichment lookups (issue links, merged PRs, queue merge marking, merge count, review timings); each leaves the panel serving without that data.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_panel_enrich_failures_total counter")
+	for _, r := range repos {
+		srcs := make([]string, 0, len(enrich[r]))
+		for src := range enrich[r] {
+			srcs = append(srcs, src)
+		}
+		sort.Strings(srcs)
+		for _, src := range srcs {
+			fmt.Fprintf(w, "buzzsaw_panel_enrich_failures_total{repo=%q,source=%q} %d\n", r, src, enrich[r][src])
+		}
+	}
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_state Panel state: 0 warming, 1 fresh, 2 stale.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_state gauge")
 	for _, r := range repos {
