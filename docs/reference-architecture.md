@@ -52,8 +52,8 @@ Replicas, ports and storage are the reference design (estimate) unless a label s
 | Ingress controller (ingress-nginx or equivalent) | platform team | 443 in, TLS terminated | none | 2 |
 | Forge (Forgejo) | platform team | 3000 behind ingress; 22 for git over SSH only if clients need it | PVC for repositories | 1 per shard (not HA; see failure domains) |
 | PostgreSQL 16 | platform team | 5432, cluster internal | PVC, WAL archive, backups; replica at 1M and 5M | 1 primary per forge, 1 replica at 1M and 5M |
-| `buzzsaw queue run` | CI team | optional `/metrics` on `-metrics-addr` (for example :9102), outbound only otherwise | none (stateless) | 1 per repository and base branch, restart on failure |
-| `buzzsaw queue shadow` | CI team | optional `/metrics` on `-metrics-addr` (one sample per variant, the variant name as the `lane` label), outbound only otherwise | none (stateless) | 1 per comparison run, stop with the report |
+| `buzzsaw queue run` | CI team | `/metrics` and `/healthz` on `-metrics-addr` (for example :9102; set it for any supervised run, since the probe target exists only there), outbound only otherwise | none (stateless) | 1 per repository and base branch, restart on failure |
+| `buzzsaw queue shadow` | CI team | `/metrics` and `/healthz` on `-metrics-addr` (one sample per variant, the variant name as the `lane` label), outbound only otherwise | none (stateless) | 1 per comparison run, stop with the report |
 | Runner controller (ARC, Tekton controller, or `forgejo-runner`) | CI team | outbound only | none | 1 to 2 |
 | Runner pods | CI team | outbound only | ephemeral work dir; cache volume or object store | per tier below |
 | Secret store (Kubernetes Secrets with KMS or an external vault) | platform team | cluster internal | encrypted at rest | n/a |
@@ -300,6 +300,7 @@ flowchart TB
 | Failure | Effect | Handling | Label |
 |---|---|---|---|
 | Queue pod dies | none lasting; the next tick rebuilds from forge state | restart policy | design; stateless claim is by construction, not load-tested |
+| Queue ticks fail every poll or the loop hangs while the process lives (revoked token, forge outage) | PRs stop progressing; nothing restarts the process, because tick panics are recovered by design | `/healthz` on `-metrics-addr` answers 503 once no tick has succeeded for 3 poll intervals, so an orchestrator's probe restarts the pod; the restart policy alone cannot see these modes | design |
 | Forge request times out under load | create or merge call fails | retried on the next tick; a lost scratch PR create is reused through 409; a batch member is retried in place after a timeout or 5xx | measured, emulated |
 | Forge pod replaced | **observed in the testbed: with no volume the repositories were lost and the PostgreSQL rows pointed at nothing** (86 per hour runs, HTTP 500 and "no such file or directory" on every tick) | the reference requires a repositories PVC, volume snapshots and a database backup with WAL archive. Restore both together | the loss was measured; the mitigation is not run |
 | Runner lost | the build never reports | rerun by `buzzsaw loop` or a runner restart; a pending commit simply keeps the batch waiting | not run |
