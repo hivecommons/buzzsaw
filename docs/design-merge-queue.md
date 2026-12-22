@@ -204,6 +204,13 @@ permissions change, rate limit) the merge stands, and the failure is no longer s
 `buzzsaw_queue_land_comment_errors_total` counts it per lane, the event log records a `comment` event per notice with
 the outcome (ok false and the error for a lost one), `queue report` folds lost notices into its "Comments lost" column,
 and one stderr line at error severity names the variant, the PR and the error, like a tick error.
+Review gate: with `-hive-url` a tick whose gate read fails still fails open (every PR counts as review ready, counted
+per lane in `buzzsaw_queue_review_gate_errors_total`), and the failure now carries its cause instead of a counter only:
+the first failure is logged to stderr at error severity and then at most once a minute, naming the variant and the error
+(a bad dashboard token, the hive being down, a timeout), the event log records a `gate` event (ok false, the error) with
+each reported failure, `queue report` folds them into its "Gate errors" column, and the per-minute `stats` event carries
+`gate_errors`, the same counter. The rate limit keeps a hive that is down all night from flooding stderr or the audit
+trail; the counter still counts every failed tick.
 Testbed and simulated results for `-isolate-failures -bisect-fanout 3 -max-bisect-builds 5` are in docs/results.md.
 Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge implementing the optional `forge.RefLister`
 (fake and GitHub) has leftovers from a crashed run deleted; the integration lane runs the same sweep under its own
@@ -256,7 +263,7 @@ buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -bas
 * `run` uses the GitHub adapter for real: admitted PRs are batched on `buzzsaw/queue/N` branches, CI runs on push, red batches bisect, green ones fast-forward the base. Name every CI job the build needs in `-required-checks` (or one aggregate job): a commit with only some checks reported would otherwise look green.
 * with `-lanes N` (or a lane tier) `run` starts N queues routed by PR number; each lands on its own `<base>-lane-<i>` branch, which the operator creates first, and lane branches reach the trunk only with `-integrate`.
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head: `-admit-labels` (all required), `-admit-any-labels` (any one suffices) and `-hold-labels`, or `-label-profile hive`, which maps the Hive stage labels (`stage/010-actionable` or `stage/020-claimed` admit; `needs-human`, `stage/045-needs-decision` and `do-not-merge/hold` hold) so a shadow run on a Hive repository admits the PRs Hive itself would. Explicit label flags override the profile's values. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. `-metrics-addr` serves every variant's snapshot on one endpoint, the variant name as the `lane` label, so tick health is scrapeable during a long comparison run. Not modelled: conflicts between members, real CI flakiness, and reviewers.
-* Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, conflict, result, land, eject, cancel, moved, stats, comment). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
+* Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, conflict, result, land, eject, cancel, moved, stats, comment, gate). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90.
 
 ### Unattended auth (GitHub App)
 

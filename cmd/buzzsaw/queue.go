@@ -373,8 +373,8 @@ func loop(ctx context.Context, q *mergeq.Queue, rec *obs.Recorder, poll time.Dur
 		if now := time.Now(); !now.Before(nextStats) {
 			s := q.Stats()
 			rec.Log(obs.Event{Ev: obs.EvStats, Detail: fmt.Sprintf(
-				"inflight=%d builds=%d landed=%d ejected=%d bisects=%d invalidations=%d moved=%d",
-				q.InFlight(), s.BatchesBuilt, s.Landed, s.Ejected, s.Bisects, s.Invalidations, s.BaseMovedCount)})
+				"inflight=%d builds=%d landed=%d ejected=%d bisects=%d invalidations=%d moved=%d gate_errors=%d",
+				q.InFlight(), s.BatchesBuilt, s.Landed, s.Ejected, s.Bisects, s.Invalidations, s.BaseMovedCount, s.ReviewGateErrors)})
 			nextStats = now.Add(statsEvery)
 		}
 		select {

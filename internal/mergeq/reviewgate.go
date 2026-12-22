@@ -11,7 +11,11 @@ import (
 // gateReviews reads the review gate and records which admitted PRs are still
 // waiting for reviews on their current head. Waiting PRs stay admitted: they
 // are only kept out of new batches. With no gate, or when the gate cannot be
-// read, every PR counts as review ready.
+// read, every PR counts as review ready. A read failure is counted in
+// Stats.ReviewGateErrors and, when the queue's forge implements the optional
+// forge.ReviewGateReporter (the event log decorator does), also logged and
+// recorded as a gate event, so the failure carries its cause instead of a
+// counter only.
 func (q *Queue) gateReviews(ctx context.Context, byNum map[int]forge.PR, now time.Time) {
 	q.rv = reviewView{headroom: review.Unknown}
 	if q.cfg.Review == nil {
@@ -20,6 +24,9 @@ func (q *Queue) gateReviews(ctx context.Context, byNum map[int]forge.PR, now tim
 	rep, err := q.cfg.Review.Report(ctx)
 	if err != nil {
 		q.stats.ReviewGateErrors++
+		if g, ok := q.f.(forge.ReviewGateReporter); ok {
+			g.ReviewGateFailed(err)
+		}
 		return
 	}
 	q.rv.headroom = rep.Capacity.HeadroomPct

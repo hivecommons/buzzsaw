@@ -33,6 +33,11 @@ const (
 // duplication check threshold.
 const EvComment = "comment"
 
+// EvGate is a review gate read failure (ok always false: the queue failed
+// open for that tick). It is declared apart from the block above so that
+// block stays below the duplication check threshold, like EvComment.
+const EvGate = "gate"
+
 // Event is one log line.
 type Event struct {
 	T       time.Time `json:"t"`
@@ -57,6 +62,12 @@ type build struct {
 // a run against a full disk cannot flood stderr either.
 const eventErrEvery = time.Minute
 
+// gateErrEvery bounds how often an unreadable review gate reports through
+// ErrLog and the event log: the first failure is reported at once, later ones
+// at most once a minute, so a hive that is down all night cannot flood stderr
+// or the audit trail either. The queue's counter still counts every tick.
+const gateErrEvery = time.Minute
+
 // Recorder wraps a forge and logs every queue-relevant call.
 type Recorder struct {
 	forge.Forge
@@ -77,12 +88,13 @@ type Recorder struct {
 	// not call back into it. Nil keeps the event only.
 	CommentErrLog func(format string, args ...any)
 
-	mu        sync.Mutex
-	w         io.Writer
-	seen      map[int]bool
-	builds    map[string]*build // by sha
-	byRef     map[string]string // ref name to sha
-	lastErrAt time.Time         // last failure reported through ErrLog
+	mu            sync.Mutex
+	w             io.Writer
+	seen          map[int]bool
+	builds        map[string]*build // by sha
+	byRef         map[string]string // ref name to sha
+	lastErrAt     time.Time         // last failure reported through ErrLog
+	lastGateErrAt time.Time         // last review gate failure reported
 
 	errCount   atomic.Uint64 // event writes that failed
 	eventCount atomic.Uint64 // event writes that succeeded
@@ -277,6 +289,29 @@ func (r *Recorder) Comment(ctx context.Context, number int, body string) error {
 	return err
 }
 
+// ReviewGateFailed records that the review gate could not be read, so the
+// queue failed open for that tick: like a failing event log, the first
+// failure is reported through ErrLog at once, later ones at most once a
+// minute (gateErrEvery), naming the variant and the error, and one gate
+// event (ok false, the error) enters the audit trail with each reported
+// failure, so queue report shows the fail-open runs next to the landings
+// they gated. It is called while the recorder is locked and must not be
+// called back into. It implements forge.ReviewGateReporter.
+func (r *Recorder) ReviewGateFailed(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.Now()
+	if !r.lastGateErrAt.IsZero() && now.Before(r.lastGateErrAt.Add(gateErrEvery)) {
+		return
+	}
+	r.lastGateErrAt = now
+	if r.ErrLog != nil {
+		r.ErrLog("%s review gate unreadable, queue failed open: %v", r.Variant, err)
+	}
+	r.emit(Event{Ev: EvGate, OK: false, Detail: err.Error()})
+}
+
 var _ forge.Forge = (*Recorder)(nil)
 var _ forge.RetryReporter = (*Recorder)(nil)
 var _ forge.RateReporter = (*Recorder)(nil)
+var _ forge.ReviewGateReporter = (*Recorder)(nil)

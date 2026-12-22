@@ -162,3 +162,11 @@ type FileLister interface {
 	// ListFiles returns the paths changed by PR number.
 	ListFiles(ctx context.Context, number int) ([]string, error)
 }
+
+// ReviewGateReporter is optional: a forge decorator that keeps an event log
+// reports a review gate read failure, so a queue that fails open leaves a
+// rate-limited stderr line and a gate event in its audit trail instead of a
+// counter only.
+type ReviewGateReporter interface {
+	ReviewGateFailed(err error)
+}
