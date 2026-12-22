@@ -45,8 +45,9 @@ type Options struct {
 	AllowForks      bool
 	// TokenSource (GitHub only) replaces Token with refreshing App tokens.
 	TokenSource func(context.Context) (string, error)
-	// Log (Forgejo, Gitea and GitHub) receives adapter diagnostics: one line
-	// per retried response, or the start of a long rate-limit wait.
+	// Log receives adapter diagnostics for every forge: one line per
+	// retried response, a spent retry budget, or the start of a long
+	// rate-limit wait.
 	Log func(format string, args ...any)
 	// ListCacheTTL (Forgejo and Gitea only) is how long one open pull request list is shared between callers.
 	ListCacheTTL time.Duration
@@ -94,7 +95,7 @@ func Open(o Options) (forge.Forge, error) {
 		return forgejo.New(forgejo.Config{Kind: strings.ToLower(o.Forge), BaseURL: url, Token: o.Token, Repo: o.Repo,
 			Labels: o.Labels, DryRun: o.DryRun, Log: o.Log, ListCacheTTL: o.ListCacheTTL, GitMerge: o.GitMerge}), nil
 	case GitLab:
-		return gitlab.New(gitlab.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, Labels: o.Labels, DryRun: o.DryRun}), nil
+		return gitlab.New(gitlab.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, Labels: o.Labels, DryRun: o.DryRun, Log: o.Log}), nil
 	}
 	return nil, fmt.Errorf("unknown forge %q (want one of %s)", o.Forge, strings.Join(Names(), ", "))
 }
