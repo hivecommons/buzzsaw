@@ -13,6 +13,16 @@ import (
 
 // Queue is not safe for concurrent Tick calls.
 type Queue struct {
+	// ReviewGateErrLog, when set, receives the review gate read failures
+	// that made the queue fail open: the first failure of a run at once,
+	// then at most one per gateErrEvery window, each naming the cause (a
+	// rejected dashboard token, a refused connection, a timeout), so an
+	// operator watching a queue merge unreviewed PRs does not need to
+	// attach a debugger to tell them apart. Set it before the first Tick;
+	// it is called under the queue lock and must not call back into the
+	// queue. Nil keeps only the ReviewGateErrors counter.
+	ReviewGateErrLog func(err error)
+
 	mu       sync.Mutex
 	cfg      Config
 	curB     int // current batch target (AdaptiveBatch)
@@ -33,6 +43,8 @@ type Queue struct {
 	health   tickHealth // tick outcomes for metrics
 	waits    map[int]reviewWait
 	rv       reviewView
+
+	lastGateErr time.Time // last gate failure handed to ReviewGateErrLog
 }
 
 // validate drops every batch from the first one whose inputs changed. An

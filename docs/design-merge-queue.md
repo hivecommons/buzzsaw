@@ -179,6 +179,15 @@ and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration la
 `_orphans_removed_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
 visible in a scrape. An idle queue keeps the gauge near the poll interval; a stuck one
 (for example a revoked App token) grows it without bound, so alert on it. Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
+Review gate health: with `-hive-url` a gate that cannot be read (missing or invalid dashboard
+token, hive down, a 15-second-per-page timeout) makes the queue fail open, so a broken review
+source never stalls it. `buzzsaw_queue_review_gate_errors_total` counts those ticks per lane;
+the cause is no longer discarded: the first failure of a run and then at most one per minute is
+logged to stderr at warn severity ("review gate unreadable, queue failed open", naming the lane
+and the error) and recorded as a `gate` event in the `-events` log (ok false, cause in the
+detail, one per report window rather than per tick), which `queue report` folds into its
+"Gate fail-open" column, so a revoked token, hive downtime and a timeout are told apart next
+to the merges the outage allowed.
 Rate budget: a spent GitHub rate limit is the other stall mode (every API call waits for the reset, up to 15 minutes,
 with no tick error). The endpoint also carries `buzzsaw_queue_forge_rate_remaining` and
 `buzzsaw_queue_forge_rate_reset_seconds` (GitHub; label-free, because the budget belongs to the shared token, and

@@ -48,6 +48,22 @@ func TestSummarizeCountsFailuresAndIgnoresOtherVariants(t *testing.T) {
 	}
 }
 
+func TestSummarizeCountsGateFailOpenPerVariant(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	evs := []Event{
+		{T: t0, Variant: "a", Ev: EvGate, OK: false, Detail: "hive down"},
+		{T: t0.Add(time.Minute), Variant: "a", Ev: EvGate, OK: false, Detail: "token rejected"},
+		{T: t0.Add(2 * time.Minute), Variant: "a", Ev: EvGate, OK: true}, // a recovery marker is not a failure
+		{T: t0.Add(3 * time.Minute), Variant: "b", Ev: EvGate, OK: false},
+	}
+	if s := Summarize(evs, "a", 10); s.GateErrors != 2 {
+		t.Fatalf("gate fail-open windows = %d, want 2", s.GateErrors)
+	}
+	if s := Summarize(evs, "b", 10); s.GateErrors != 1 {
+		t.Fatalf("other variants must count their own, got %d", s.GateErrors)
+	}
+}
+
 func TestSummarizeEmptyVariantIsZero(t *testing.T) {
 	s := Summarize([]Event{{T: time.Now(), Variant: "x", Ev: EvAdmit, PR: 1}}, "none", 10)
 	if s.Admitted != 0 || s.Hours != 0 || s.MergesPerHr != 0 || s.BuildsPerMrg != 0 || s.TTMp50 != 0 {
@@ -66,13 +82,16 @@ func TestVariantsSortedAndDeduped(t *testing.T) {
 }
 
 func TestMarkdownRendersRowPerSummary(t *testing.T) {
-	out := Markdown([]Summary{{Variant: "v1", Hours: 1.5, Admitted: 3, Merged: 2, TTMp50: 90*time.Second + 400*time.Millisecond}, {Variant: "v2"}})
+	out := Markdown([]Summary{{Variant: "v1", Hours: 1.5, Admitted: 3, Merged: 2, CommentLost: 1, GateErrors: 2, TTMp50: 90*time.Second + 400*time.Millisecond}, {Variant: "v2"}})
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("want header, rule and 2 rows, got %d lines:\n%s", len(lines), out)
 	}
 	if !strings.HasPrefix(lines[2], "| v1 | 1.50 | 3 | 2 |") || !strings.Contains(lines[2], "| 1m30s |") {
 		t.Fatalf("row one wrong: %s", lines[2])
+	}
+	if !strings.Contains(lines[0], "Gate fail-open") || !strings.Contains(lines[2], "| 1 | 2 | 1m30s |") {
+		t.Fatalf("gate column missing or misplaced:\n%s", out)
 	}
 	if !strings.HasPrefix(lines[3], "| v2 | 0.00 | 0 | 0 |") {
 		t.Fatalf("row two wrong: %s", lines[3])

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"io"
 	"reflect"
@@ -13,7 +15,9 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/obs"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/review"
 )
 
 // The forge token must never default into a Tekton trigger: Tekton sends it
@@ -193,5 +197,34 @@ func TestCheckLaneBases(t *testing.T) {
 	f.CreateRef("main-lane-1", root)
 	if err := checkLaneBases(context.Background(), f, "main", laneDefs("main", 2)); err != nil {
 		t.Fatalf("existing lane branches must pass: %v", err)
+	}
+}
+
+// wireGateLog must send a review gate read failure to both operational
+// sinks: one leveled stderr line naming the variant and the cause, and one
+// gate event in the audit log, so a queue that fails open no longer shows
+// only a rising counter.
+func TestWireGateLogNamesCauseAndRecordsEvent(t *testing.T) {
+	g := review.NewFake()
+	g.SetError(errors.New("hive down"))
+	f := fake.New("main", time.Now, 0)
+	var events, stderr bytes.Buffer
+	rec := obs.NewRecorder(f, &events, "live")
+	q := mergeq.New(rec, mergeq.Config{Base: "main", BatchSize: 1, Depth: 1, Review: g})
+	wireGateLog(q, rec, &stderr)
+	if err := q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	logged := stderr.String()
+	if !strings.Contains(logged, "review gate unreadable, queue failed open") ||
+		!strings.Contains(logged, "variant=live") || !strings.Contains(logged, "hive down") {
+		t.Fatalf("stderr must name the variant and the cause: %q", logged)
+	}
+	evs, err := obs.Read(&events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Ev != obs.EvGate || evs[0].OK || evs[0].Detail != "hive down" {
+		t.Fatalf("want one gate event with ok false and the cause, got %+v", evs)
 	}
 }

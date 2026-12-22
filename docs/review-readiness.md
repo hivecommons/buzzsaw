@@ -24,7 +24,11 @@ ejection, a restack or a rebuild. A verdict recorded for an older head never cou
 1. **Queue (`mergeq.Config.Review`).** Batches are formed only from PRs that are review
    ready on their current head. PRs waiting for review stay admitted and untouched. A gate
    read error fails open (counted in `buzzsaw_queue_review_gate_errors_total`), so a broken
-   review source never stalls the queue. Batches already building are not invalidated by a
+   review source never stalls the queue; the first failure of a run and then at most one
+   per minute is also logged to stderr at warn severity and recorded as a `gate` event
+   (ok false, cause in the detail) in the `-events` log, which `queue report` folds into
+   its "Gate fail-open" column, so a revoked token, hive downtime and a timeout are told
+   apart without scraping the counter. Batches already building are not invalidated by a
    review state change.
 2. **Loop (`buzzsaw loop --hive-url`).** A branch update that would supersede a head whose
    review is done or in flight is held (`wait`). The queue merges heads onto its own base,
