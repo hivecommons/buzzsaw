@@ -50,7 +50,7 @@ func TestServeMetricsRetriesBind(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stderr := newSyncBuffer()
-	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, stderr)
+	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, nil, stderr)
 
 	deadline := time.Now().Add(5 * metricsRetryMin)
 	for !strings.Contains(stderr.String(), "retrying") {
@@ -98,7 +98,7 @@ func TestServeMetricsCarriesRuntimeAndBuildGauges(t *testing.T) {
 	l.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, io.Discard)
+	serveMetrics(ctx, addr, func(w io.Writer) { io.WriteString(w, "buzzsaw_queue_up 1\n") }, nil, io.Discard)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -117,6 +117,58 @@ func TestServeMetricsCarriesRuntimeAndBuildGauges(t *testing.T) {
 			t.Fatalf("metrics endpoint never answered: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// serveMetrics wires the health function into GET /healthz: 200 with an ok
+// body while the run is healthy, 503 with the reason when it is not, and no
+// endpoint at all without one, so no listener can answer a probe 200 without
+// checking anything.
+func TestServeMetricsHealthz(t *testing.T) {
+	cases := []struct {
+		name   string
+		health func() (bool, string)
+		code   int
+		body   string
+	}{
+		{name: "healthy", health: func() (bool, string) { return true, "ok" }, code: http.StatusOK, body: "ok\n"},
+		{name: "unhealthy carries the reason", health: func() (bool, string) {
+			return false, "last successful round 10m0s ago, bound 27m0s"
+		}, code: http.StatusServiceUnavailable, body: "last successful round 10m0s ago, bound 27m0s\n"},
+		{name: "no health function, no endpoint", health: nil, code: http.StatusNotFound, body: "404 page not found\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Skipf("cannot listen: %v", err)
+			}
+			addr := l.Addr().String()
+			l.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			serveMetrics(ctx, addr, func(io.Writer) {}, tc.health, io.Discard)
+
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				resp, err := http.Get("http://" + addr + "/healthz")
+				if err == nil {
+					body, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if resp.StatusCode != tc.code {
+						t.Fatalf("/healthz code = %d, want %d", resp.StatusCode, tc.code)
+					}
+					if string(body) != tc.body {
+						t.Fatalf("/healthz body = %q, want %q", body, tc.body)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("healthz endpoint never answered: %v", err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
 	}
 }
 
