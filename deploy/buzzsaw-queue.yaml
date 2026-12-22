@@ -1,0 +1,145 @@
+# Buzzsaw queue, the merge write path (buzzsaw queue run), as a supervised
+# Deployment. Apply into the hive's namespace:
+#   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-queue.yaml
+# Create the token secret first (write access to the target repo: contents,
+# pull_requests and issues write, checks and statuses read):
+#   kubectl -n <hive-namespace> create secret generic buzzsaw-queue-github \
+#     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+# Replace OWNER/REPO and the base branch in args before applying.
+# Supervision: the queue is stateless (every tick rebuilds its view from
+# forge state, docs/reference-architecture.md), exposes no liveness or
+# readiness endpoint, and -duration 0 (the default) runs until interrupted,
+# so the Deployment's restart policy is the supervisor and the alert rules
+# are the health signal: scrape the metrics port below (a pod-target job or
+# ServiceMonitor; no Service is defined) and apply deploy/buzzsaw-alerts.yaml,
+# whose queue rules key on metric names only and link runbooks/queue.md.
+# GitHub App auth instead of a static token: uncomment the -app-id and
+# -app-key-file args below (the key mount is commented to match), then drop
+# the GITHUB_TOKEN env and the buzzsaw-queue-github secret. The App token
+# source replaces the static token and mints refreshing installation tokens
+# scoped to -repo with the least privilege the queue needs (contents,
+# pull_requests and issues write; checks, statuses and metadata read).
+# -app-installation-id is optional, it is discovered from -repo.
+# CI trigger: the default noop relies on push-triggered CI building the temp
+# branches. For webhook or tekton add -trigger, -trigger-url and
+# -trigger-secret-env TRIGGER_SECRET (the HMAC secret), and for tekton or a
+# separate github-actions token -trigger-token-env; mount those values like
+# the token env below. The forge token is never sent to an EventListener, so
+# tekton has no trigger-token default.
+# Read-only variant: buzzsaw queue shadow (GitHub only) runs virtual queues
+# against the live repo without writing anything. Keep the env and the
+# metrics and events args, and swap the head of args for
+#   ["queue", "shadow", "-repo", "OWNER/REPO", "-base", "main"].
+# The events volume: the -events audit log (docs/event-log.md) lands on an
+# emptyDir bounded by sizeLimit, with rotation explicit so the worst case
+# ((keep + 1) files of -events-rotate-bytes) stays under the cap. queue
+# report reads the current file; copy it out with kubectl cp and feed rotated
+# files to it by hand.
+# The image is distroless static, with no git binary, so the Forgejo/Gitea
+# -git-merge mode cannot run in it; those forges run the default scratch
+# pull request mode, which writes nothing locally.
+# Image tags are published by the image workflow as sha-<short>.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buzzsaw-queue
+  labels:
+    app: buzzsaw-queue
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: buzzsaw-queue
+  template:
+    metadata:
+      labels:
+        app: buzzsaw-queue
+    spec:
+      # The image is published for linux/amd64 only.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      # Deployments allow only Always; spelled out because supervising the
+      # write path is this manifest's contract (see the header).
+      restartPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buzzsaw
+          image: ghcr.io/hivecommons/buzzsaw:sha-12bdfad
+          args:
+            - queue
+            - run
+            - -repo
+            - OWNER/REPO
+            - -base
+            - main
+            - -token-env
+            - GITHUB_TOKEN
+            - -metrics-addr
+            - 0.0.0.0:9102
+            - -events
+            - /events/queue.jsonl
+            # 128MiB: with -events-rotate-keep 4 the worst case is five
+            # files, 640MiB, under the 1Gi volume below.
+            - -events-rotate-bytes
+            - "134217728"
+            - -events-rotate-keep
+            - "4"
+            # GitHub App auth (see the header): uncomment with the App's
+            # numeric id and the key mount below, and drop the token env.
+            # - -app-id
+            # - "123456"
+            # - -app-key-file
+            # - /app-key/key.pem
+          env:
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: buzzsaw-queue-github
+                  key: token
+            # Operational log verbosity: debug, info (the default), warn or
+            # error, on stderr as leveled key=value lines.
+            # - name: BUZZSAW_LOG_LEVEL
+            #   value: info
+            # CI trigger secret for -trigger webhook or tekton (see the
+            # header); mount any trigger token the same way.
+            # - name: TRIGGER_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: buzzsaw-queue-trigger
+            #       key: secret
+          ports:
+            - name: metrics
+              containerPort: 9102
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: events
+              mountPath: /events
+            # GitHub App auth: mount the PEM read-only next to the
+            # -app-key-file arg above.
+            # - name: app-key
+            #   mountPath: /app-key
+            #   readOnly: true
+      volumes:
+        - name: events
+          emptyDir:
+            # Bounds the audit volume: rotation keeps the worst case at
+            # (keep + 1) files of -events-rotate-bytes, 640MiB here.
+            sizeLimit: 1Gi
+        # - name: app-key
+        #   secret:
+        #     secretName: buzzsaw-app-key
+        #     defaultMode: 0400

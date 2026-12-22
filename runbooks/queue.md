@@ -9,7 +9,10 @@ label (an unlabelled queue running alone emits none, and the same
 expressions still match). See
 [docs/design-merge-queue.md](../docs/design-merge-queue.md) for the queue
 design and [docs/review-readiness.md](../docs/review-readiness.md) for the
-review gate.
+review gate. The queue's Deployment manifest is
+[`deploy/buzzsaw-queue.yaml`](../deploy/buzzsaw-queue.yaml); its header
+comment carries the supervised-run wiring (write token or GitHub App key,
+metrics port, bounded events volume).
 
 ## BuzzsawQueueTickErrors
 
