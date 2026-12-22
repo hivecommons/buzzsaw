@@ -30,9 +30,7 @@ func newLogged(t *testing.T, s *scripted) (*scripted, *gitlab.Forge, *[]string) 
 // exposition and logged, so a slow GitLab is tellable from a broken queue.
 func TestRefusedMergeRetriesAreCountedAndLogged(t *testing.T) {
 	s, gl, lines := newLogged(t, &scripted{status: "mergeable", refuseMerges: 2})
-	if _, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}}); err != nil {
-		t.Fatal(err)
-	}
+	mustStageMember(t, gl)
 	if s.mergedSHA != memberSHA {
 		t.Fatalf("merge must land %q after the refusals, got %q", memberSHA, s.mergedSHA)
 	}

@@ -83,11 +83,17 @@ func newScripted(t *testing.T, status, mergeErr string) (*scripted, *gitlab.Forg
 	return s, gitlab.New(gitlab.Config{BaseURL: srv.URL + "/api/v4", Repo: "g/p", RetryPause: time.Millisecond})
 }
 
-func TestBatchMemberIsRebasedWhenNotFastForward(t *testing.T) {
-	s, gl := newScripted(t, "need_rebase", "")
+// mustStageMember stages PR 2's head as the only batch member.
+func mustStageMember(t *testing.T, gl *gitlab.Forge) {
+	t.Helper()
 	if _, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestBatchMemberIsRebasedWhenNotFastForward(t *testing.T) {
+	s, gl := newScripted(t, "need_rebase", "")
+	mustStageMember(t, gl)
 	if s.mergedSHA != rebased {
 		t.Fatalf("merge must use the rebased head %q, got %q", rebased, s.mergedSHA)
 	}
