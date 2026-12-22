@@ -33,7 +33,8 @@ func ExtractID(body string) (string, bool) {
 }
 
 // Filer creates or updates issues, deduplicating on the ID marker.
-// v0.2 implements it as `buzzsaw file`; v0.1 only defines it.
+// No command implements it yet; the planned command is `buzzsaw file`, with no
+// release target. For the shipped filing path, see IssueForge in internal/capacity.
 type Filer interface {
 	File(ctx context.Context, repo string, is Issue) (url string, created bool, err error)
 }
@@ -52,7 +53,8 @@ type Verification struct {
 // MinVerifyHeads is the least number of post-merge heads `verify` needs.
 const MinVerifyHeads = 20
 
-// Verifier re-measures after a change merged. v0.2 implements `buzzsaw verify`.
+// Verifier re-measures after a change merged. No command implements it yet; the
+// planned command is `buzzsaw verify`, with no release target.
 type Verifier interface {
 	Verify(ctx context.Context, repo, id string, minHeads int) (Verification, error)
 }
