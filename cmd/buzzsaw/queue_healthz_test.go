@@ -79,9 +79,9 @@ func TestTickHealthProbe(t *testing.T) {
 	}
 }
 
-// serveMetrics answers /healthz from the probe it is given: 200 with
+// TestServeMetricsHealthzFromTickProbe: serveMetrics answers /healthz from the probe it is given: 200 with
 // "ok" while the queue is reconciling, 503 with the detail once it is stuck.
-func TestServeMetricsHealthz(t *testing.T) {
+func TestServeMetricsHealthzFromTickProbe(t *testing.T) {
 	cases := []struct {
 		name     string
 		sinceOK  time.Duration
