@@ -23,6 +23,12 @@ spec:
       labels:
         app: buzzsaw
     spec:
+      # The API contract allows a request to run up to 9 minutes
+      # (requestTimeout) plus response-writing time, and the server drains
+      # in-flight requests for that full budget on SIGTERM before exiting.
+      # The Kubernetes default of 30s would SIGKILL the pod mid-drain, so
+      # the grace period matches the server's 10-minute drain budget.
+      terminationGracePeriodSeconds: 600
       # The image is published for linux/amd64 only.
       nodeSelector:
         kubernetes.io/arch: amd64
