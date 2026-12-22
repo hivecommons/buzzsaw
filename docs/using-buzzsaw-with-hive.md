@@ -82,15 +82,27 @@ reruns rather than a moving base. The
 `retry-inflated-heads` recommendation carries the same breakdown as metrics and
 states the verdict in its proposed change.
 
-## Feeding a Hive dashboard panel (v0.3)
+## Feeding a Hive dashboard panel
 
-`buzzsaw serve` (default 127.0.0.1:8088) exposes `GET /v1/measure`, `/v1/diagnose`,
-`/v1/size` and `/v1/panel`. The panel endpoint returns one document: merges per hour
+`buzzsaw serve` (default 127.0.0.1:8088) exposes six read-only v1 endpoints:
+`GET /v1/measure`, `/v1/diagnose`, `/v1/size`, `/v1/panel`, `/v1/unstick` and
+`/v1/loop`, plus `GET /healthz`, `GET /readyz`, `GET /metrics` and
+`GET /openapi.json`.
+
+`/v1/unstick` serves the same document as `buzzsaw unstick` (never with
+`--apply`; the endpoint cannot write, see `docs/unstick.md`) and `/v1/loop`
+serves the loop report the panel uses (always a dry run, 501 when no loop
+backend is configured, see `docs/loop.md`). Both are memoised for
+`BUZZSAW_UNSTICK_TTL` (default 2m), and both take the same query parameters:
+`repo` (required), `base` (default `main`) and `profile` (default `default`).
+
+The panel endpoint returns one document: merges per hour
 against the 250k pace line (28.5 avg, 86 peak), minutes and heads per merged PR,
 queue p50 and p90, the top five minute sinks per head, and recommendation cards.
 A card has `issue_url` when a `buzzsaw` labeled issue with the matching hidden id
-marker exists (read only, best effort). The spec is `docs/openapi.json` and the
-recommendation schema is `docs/recommendation-schema.json`.
+marker exists (read only, best effort). The authoritative endpoint spec is
+`docs/openapi.json` and the recommendation schema is
+`docs/recommendation-schema.json`.
 
 The `scoreboard` object is the impact view, derived from merged PR timestamps
 (measured, not from runs): merge rate overall, last 1h and last 6h, busiest hour,
