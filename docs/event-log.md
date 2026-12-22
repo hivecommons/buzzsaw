@@ -2,15 +2,17 @@
 
 `buzzsaw queue run`, `buzzsaw queue shadow`, `buzzsaw loop --watch` and `buzzsaw
 unstick --loop` append one JSON object per line to the file named by `-events`
-(`queue run` defaults to `-`, stdout; `queue shadow` requires the flag, and so
-do the watch loops). The file is
+(`queue run` and `queue shadow` both default to `-`, stdout; the watch loops
+log only when `-events` is given, and without the flag they record no trail at
+all). The file is
 the durable audit record of a mutating run: `queue report` summarises it, and a
 kept trail is read by hand after an incident. This document is the field-level
 reference for the line format, the closed set of event names and the variants.
 The definitions it mirrors live in `internal/mergeq/obs/obs.go` (the `Event`
 struct and the queue event names) and `cmd/buzzsaw/watch.go` (`round` and
 `action`); the golden tests `TestEventLogDocGolden` and
-`TestWatchEventNamesDocumented` fail when the code and this file drift apart.
+`TestWatchEventNamesDocumented` fail when a field or event name is added or
+renamed in the code without a matching row in this file.
 
 The file is bounded and never loses its writer: it rotates at 512 MiB (two old
 files kept; the queue's `-events-rotate-bytes` and `-events-rotate-keep` flags
@@ -19,9 +21,9 @@ full, volume unmounted) does not stop the run or the log, later events are
 still attempted. See "Event log health" in
 [design-merge-queue.md](design-merge-queue.md) for the metrics and stderr
 signals around the log. `queue report` reads the current file; a rotated file
-can be fed to it by hand. Lines the reader cannot parse are counted and named
-in the report footer, so a log truncated by a crashed run cannot shorten the
-report silently.
+can be fed to it by hand. A line the reader cannot parse is counted and named
+in the report footer rather than skipped, so a trail truncated by a crashed
+run cannot silently shorten the report.
 
 ## Line format
 
