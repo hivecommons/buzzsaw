@@ -13,7 +13,7 @@ Buzzsaw is a Go 1.24 project. See `CONTRIBUTING.md` for the full workflow.
 ## Conventions
 
 - Branch from `main`; never commit directly to it. Keep pull requests small.
-- PR titles start with an emoji: feature, bug fix, docs, proposal, breaking, other. `CONTRIBUTING.md` maps each category to its emoji (PR title emoji).
+- PR titles start with an emoji: feature, bug fix, docs, proposal, breaking, other. The "PR title emoji" section of `CONTRIBUTING.md` maps each category to its emoji.
 - Sign every commit: `git commit -s`.
 - Standard library first. Name constants instead of using magic numbers; make tunables flags or environment variables with defaults.
 - Add table-driven tests for new behavior. Use golden files under `testdata/` for output formats, and fake the GitHub client rather than calling the network.

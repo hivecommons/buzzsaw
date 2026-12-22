@@ -16,7 +16,7 @@ The title's leading emoji names the change's category. Use the emoji for
 the category the pull request belongs to:
 
 | Category | Emoji |
-| -------- | ----- |
+| --- | --- |
 | feature | ✨ sparkles |
 | bug fix | 🐛 bug |
 | docs | 📖 book |
@@ -25,7 +25,11 @@ the category the pull request belongs to:
 | other | 🌱 seedling |
 
 Any other leading emoji (for example ♻️ for a pure refactor) signals
-`other`.
+`other`. This table is this repository's own convention; no CI check
+enforces it. The unstick profiles do not take their text from here: the
+`hive` profile lists the emojis hive's `PR Type` gate accepts (a leading
+📝 fails that gate, which asks for 📖 on proposals), and the `default`
+profile defers to the target repository's own convention.
 
 ## Conventions
 
