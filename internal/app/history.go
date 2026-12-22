@@ -138,7 +138,9 @@ func backfillBuckets(ctx context.Context, now time.Time, retention time.Duration
 // the history store (backfilling an empty store) and attaches the series.
 // Everything here is best effort and read-only toward GitHub and hive. A
 // history write failure does not fail the panel: it is logged and counted
-// (noteHistoryError) and the panel serves without its history series.
+// (noteHistoryError) and the panel serves without its history series. A hive
+// timings failure is counted too (noteEnrichFailure) and the review clock
+// falls back to estimation.
 func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, ad ci.Adapter, runs []ci.Run, prs []ci.MergedPR, rv *review.Report, now time.Time) {
 	store := s.historyStore()
 	var spans func(from, to time.Time) ([][2]time.Time, bool)
@@ -152,7 +154,14 @@ func (s Source) withReviewTimeAndHistory(ctx context.Context, pn *panel.Panel, a
 	}
 	var timings []review.Timing
 	if hg, ok := s.reviewGate().(*review.HiveGate); ok {
-		timings, _ = hg.Timings(ctx)
+		// Best effort: a failure drops the review timing data and the review
+		// clock falls back to estimation, so it is counted and logged rather
+		// than looking like a hive that publishes no timings.
+		var terr error
+		if timings, terr = hg.Timings(ctx); terr != nil {
+			s.noteEnrichFailure(enrichReviewTimings, terr)
+			pn.WithEnrichmentDegraded()
+		}
 	}
 	var cache ghactions.Cache = ghactions.NopCache{}
 	if !s.NoCache {

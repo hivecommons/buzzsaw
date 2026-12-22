@@ -370,6 +370,22 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	for _, r := range repos {
 		fmt.Fprintf(w, "buzzsaw_capacity_filing_errors_total{repo=%q} %d\n", r, filing[r])
 	}
+	// Dropped best-effort enrichment lookups are counted in the app package,
+	// where the lookups run; the same computed-once repo set guards the repo
+	// label, and the source label is the closed set of lookups, so a
+	// degraded enrichment (a token without issues read scope, a repo with
+	// issues disabled, an unreachable hive URL) is visible here next to the
+	// refresh errors instead of reading as absent data. Every source of the
+	// closed set has a series per computed repo, zeros included, like the
+	// history family.
+	enrich := app.EnrichmentFailures()
+	fmt.Fprintln(w, "# HELP buzzsaw_panel_enrich_failures_total Dropped best-effort panel enrichment lookups (issue links, queue merge marking, merged PR list, merge count, review timings); each leaves a panel section absent rather than wrong.")
+	fmt.Fprintln(w, "# TYPE buzzsaw_panel_enrich_failures_total counter")
+	for _, r := range repos {
+		for _, src := range app.EnrichmentSources() {
+			fmt.Fprintf(w, "buzzsaw_panel_enrich_failures_total{repo=%q,source=%q} %d\n", r, src, enrich[r][src])
+		}
+	}
 	fmt.Fprintln(w, "# HELP buzzsaw_panel_state Panel state: 0 warming, 1 fresh, 2 stale.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_state gauge")
 	for _, r := range repos {

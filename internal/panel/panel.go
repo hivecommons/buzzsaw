@@ -119,6 +119,11 @@ type Panel struct {
 	ciMinutesPerHead, ciWallP50 float64
 	Sinks                       []Sink `json:"sinks"`
 	Recommendations             []Card `json:"recommendations"`
+	// EnrichmentDegraded is set when a best-effort enrichment lookup (issue
+	// links, queue merge marking, merged PR list or count, review timings)
+	// failed while building this document, so an absent section reads as a
+	// lookup failure rather than absent data.
+	EnrichmentDegraded bool `json:"enrichment_degraded,omitempty"`
 	// Serving metadata set by the cached /v1/panel handler.
 	State      string     `json:"state,omitempty"` // warming, fresh or stale
 	Phase      string     `json:"phase,omitempty"` // quick (run-level timing only) or full
@@ -201,3 +206,9 @@ func (p *Panel) WithCoverage(seen int) {
 		p.AttributionWarning = fmt.Sprintf("only %d of %d merged PRs in the window had runs to attribute; per-PR averages cover that subset", attributed, seen)
 	}
 }
+
+// WithEnrichmentDegraded marks the document as built with at least one
+// failed best-effort enrichment lookup, so a JSON consumer can tell a
+// missing section (scoreboard, coverage, issue links, review timings) that
+// failed to load from one the window genuinely has no data for.
+func (p *Panel) WithEnrichmentDegraded() { p.EnrichmentDegraded = true }

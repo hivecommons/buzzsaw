@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/ci"
 	"github.com/hivecommons/buzzsaw/internal/diagnose"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/measure"
@@ -587,6 +588,71 @@ func TestMetricsExportsHistoryWriteErrors(t *testing.T) {
 		t.Errorf("panel not fresh despite a history-only failure:\n%s", body)
 	}
 	if strings.Contains(body, `buzzsaw_history_write_errors_total{repo="j/nope"}`) {
+		t.Errorf("never-computed repo added a series:\n%s", body)
+	}
+	assertValidExposition(t, body)
+}
+
+// failingMergeLister is a ci.Adapter and MergeLister whose merged PR list
+// always fails, like the GitHub API a revoked token faces.
+type failingMergeLister struct {
+	*testutil.FakeAdapter
+}
+
+func (failingMergeLister) MergedPRs(context.Context, ci.Query) ([]ci.MergedPR, error) {
+	return nil, errors.New("401 bad credentials")
+}
+
+// TestMetricsExportsPanelEnrichFailures covers the enrichment failure signal
+// end to end: a panel whose merged PR list lookup keeps failing still
+// computes and serves fresh, while the dropped lookup is counted in /metrics
+// under the repo and source labels (every source of the closed set has a
+// series, zeros included, like the history family) and the served document
+// carries enrichment_degraded, so the missing scoreboard reads as a lookup
+// failure rather than absent data. A repo that never computed adds no
+// series.
+func TestMetricsExportsPanelEnrichFailures(t *testing.T) {
+	t.Setenv("BUZZSAW_CAPACITY_DISABLED", "1")
+	t.Setenv(app.HiveURLEnv, "")
+	b := Backend{Panel: func(ctx context.Context, s app.Source, o diagnose.Options) (panel.Panel, error) {
+		if s.Repo != "o/hsrv" {
+			return panel.Panel{}, os.ErrNotExist
+		}
+		s.Adapter, s.NoCache = failingMergeLister{testutil.Fixture()}, true
+		return app.Panel(ctx, s, time.Now().UTC(), o)
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=o/hsrv", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/panel?repo=j/nope", nil))
+	selector := `buzzsaw_panel_enrich_failures_total{repo="o/hsrv",source="merged_prs"}`
+	body := waitForMetrics(h, selector)
+	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(selector) + ` (\d+)$`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("enrichment failure series missing:\n%s", body)
+	}
+	if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
+		t.Errorf("merged_prs enrichment failures = %s, want at least 1", m[1])
+	}
+	for _, src := range []string{"issues", "merged_count", "merged_prs", "queue_merged", "review_timings"} {
+		if !strings.Contains(body, fmt.Sprintf(`buzzsaw_panel_enrich_failures_total{repo="o/hsrv",source=%q}`, src)) {
+			t.Errorf("source %q has no series:\n%s", src, body)
+		}
+	}
+	// The panel itself stays fresh and reports the degradation in the
+	// document: an enrichment failure must not fail the refresh.
+	if !strings.Contains(body, `buzzsaw_panel_state{repo="o/hsrv"} 1`) {
+		t.Errorf("panel not fresh despite an enrichment-only failure:\n%s", body)
+	}
+	var p panel.Panel
+	if err := json.Unmarshal([]byte(getFrom(h, "/v1/panel?repo=o/hsrv")), &p); err != nil {
+		t.Fatal(err)
+	}
+	if !p.EnrichmentDegraded {
+		t.Errorf("served panel not marked enrichment_degraded")
+	}
+	if strings.Contains(body, `buzzsaw_panel_enrich_failures_total{repo="j/nope"`) {
 		t.Errorf("never-computed repo added a series:\n%s", body)
 	}
 	assertValidExposition(t, body)

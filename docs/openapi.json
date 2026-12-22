@@ -1157,6 +1157,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "enrichment_degraded": {
+            "description": "Present when a best-effort enrichment lookup (issue links, queue merge marking, merged PR list or count, review timings) failed while building the panel, so an absent section reads as a lookup failure rather than absent data.",
+            "type": "boolean"
+          },
           "heads": {
             "type": "integer"
           },

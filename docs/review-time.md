@@ -27,7 +27,7 @@ Buzzsaw reports how long a head waits for review and how long review takes. Both
 
 GitHub exposes no review start time, so unless the hive API supplies it the start is estimated from the first hive review event on that head (comment or review carrying the head SHA). Such results are labelled `estimate`; hive supplied timestamps are `measured`. Throttle history is reconstructed from panel refresh samples (gaps over 30 minutes are not bridged) and is unknown before sampling starts.
 
-Hive review API fields read when present (all optional): `review_requested_at`, `perspectives[{started_at, done_at}]`, `throttled_intervals`. As of hive#24965 (capacity, `required_reviews_satisfied`, `restack_bound`) hive does not yet publish them; they are requested in hive#24919. Until then the start stays an `estimate`, and the capacity object is a live snapshot, not history, so it does not feed these clocks.
+Hive review API fields read when present (all optional): `review_requested_at`, `perspectives[{started_at, done_at}]`, `throttled_intervals`. As of hive#24965 (capacity, `required_reviews_satisfied`, `restack_bound`) hive does not yet publish them; they are requested in hive#24919. Until then the start stays an `estimate`, and the capacity object is a live snapshot, not history, so it does not feed these clocks. A timings read that fails (for example an unreachable `BUZZSAW_HIVE_URL`) is logged once per refresh and counted in `/metrics` as `buzzsaw_panel_enrich_failures_total{repo,source="review_timings"}`, so a review clock that falls back to `estimate` because the lookup failed is told apart from a hive that publishes no timings.
 
 ## Ingestion
 
