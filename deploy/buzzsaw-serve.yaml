@@ -6,7 +6,9 @@
 # Add "--repo", "<owner>/<repo>" to args so /readyz also fails when the first
 # panel refresh of that repo fails (for example a token revoked from the start).
 # Then set HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088 on the hive.
-# Image tags are published by the image workflow as sha-<short>.
+# Image tags are published by the image workflow as sha-<short> (and as the tag
+# name on v* tags). Upgrading to a new tag, verifying the release and rolling
+# back are documented in deploy/README.md.
 #
 # The cache volume is a PersistentVolumeClaim (buzzsaw-cache, 1Gi,
 # ReadWriteOnce) so the trend store under /cache/history and the Actions dir
