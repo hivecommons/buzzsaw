@@ -22,7 +22,10 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
@@ -47,6 +50,10 @@ const (
 	statusChecking    = "checking"
 	statusUnchecked   = "unchecked"
 	statusPreparing   = "preparing"
+	// throttleWaitMax bounds the wait honored from a 429's Retry-After, so a
+	// nonsensical header cannot stall the queue: a longer demand is waited
+	// out in steps of this length, one log line each.
+	throttleWaitMax = time.Minute
 )
 
 // Config selects the project. BaseURL is the API root, for example
@@ -60,6 +67,10 @@ type Config struct {
 	HTTP    *http.Client
 	// RetryPause overrides the wait between mergeability retries (tests).
 	RetryPause time.Duration
+	// Log, when set, receives one line per refused-merge retry round, one
+	// when a mergeability poll budget is spent, and one when a 429's
+	// Retry-After is waited out.
+	Log func(format string, args ...any)
 }
 
 // Forge is the GitLab adapter.
@@ -68,7 +79,27 @@ type Forge struct {
 	api restclient.Client
 
 	rate *forge.RateTracker
+
+	stats counters
+
+	// throttleMu guards throttleUntil: when the Retry-After carried by the
+	// latest 429 expires. The next request waits it out instead of failing
+	// against a host that asked buzzsaw to back off.
+	throttleMu    sync.Mutex
+	throttleUntil time.Time
 }
+
+// counters are the retry readings the queue exposition reports.
+type counters struct{ mergeRetries, pollExhausted atomic.Int64 }
+
+// RetryStats implements forge.RetryReporter: the refused merges retried and
+// the mergeability poll budgets spent. They reach the queue exposition
+// through the forge retry families the Forgejo adapter also reports.
+func (f *Forge) RetryStats() forge.RetryStats {
+	return forge.RetryStats{NotFoundRetries: f.stats.mergeRetries.Load(), NotFoundExhausted: f.stats.pollExhausted.Load()}
+}
+
+func (f *Forge) logf(format string, args ...any) { forge.Logf(f.c.Log, format, args...) }
 
 // New fills defaults.
 func New(c Config) *Forge {
@@ -85,15 +116,23 @@ func New(c Config) *Forge {
 		cl.HeaderName, cl.HeaderVal = "PRIVATE-TOKEN", c.Token
 	}
 	rate := forge.NewRateTracker("RateLimit-Remaining", "RateLimit-Reset")
-	cl.OnResponse = rate.Note
-	return &Forge{c: c, api: cl, rate: rate}
+	f := &Forge{c: c, rate: rate}
+	cl.OnResponse = func(resp *http.Response) {
+		rate.Note(resp)
+		f.noteThrottle(resp)
+	}
+	f.api = cl
+	return f
 }
 
 // RateBudget implements forge.RateReporter: the budget GitLab advertised in its
 // RateLimit-Remaining and RateLimit-Reset headers on the latest response.
 func (f *Forge) RateBudget() (forge.RateBudget, bool) { return f.rate.Budget() }
 
-var _ forge.RateReporter = (*Forge)(nil)
+var (
+	_ forge.RateReporter  = (*Forge)(nil)
+	_ forge.RetryReporter = (*Forge)(nil)
+)
 
 func (f *Forge) Kind() string { return "gitlab" }
 
@@ -102,8 +141,52 @@ func (f *Forge) get(ctx context.Context, path string, out any) error {
 }
 
 func (f *Forge) send(ctx context.Context, method, path string, in, out any) error {
+	if err := f.waitThrottle(ctx); err != nil {
+		return err
+	}
 	_, err := f.api.Do(ctx, method, path, in, out)
 	return err
+}
+
+// noteThrottle records when the Retry-After carried by a 429 expires, so the
+// next request waits out the host's backoff demand instead of failing the
+// tick and being retried at the poll interval against the same refusal.
+func (f *Forge) noteThrottle(resp *http.Response) {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return
+	}
+	ra, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if err != nil || ra <= 0 {
+		return
+	}
+	until := time.Now().Add(time.Duration(ra) * time.Second)
+	if max := time.Now().Add(throttleWaitMax); until.After(max) {
+		until = max
+	}
+	f.throttleMu.Lock()
+	defer f.throttleMu.Unlock()
+	if until.After(f.throttleUntil) {
+		f.throttleUntil = until
+	}
+}
+
+// waitThrottle waits out the Retry-After of the latest 429 before the next
+// request, announcing the wait with one log line the way the GitHub adapter
+// announces a rate-budget wait.
+func (f *Forge) waitThrottle(ctx context.Context) error {
+	f.throttleMu.Lock()
+	d := time.Until(f.throttleUntil)
+	f.throttleMu.Unlock()
+	if d <= 0 {
+		return nil
+	}
+	f.logf("gitlab: host answered 429, waiting %s before the next request (measured from Retry-After)", d.Round(time.Second))
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func branchURL(name string) string { return "/repository/branches/" + url.PathEscape(name) }
@@ -212,6 +295,8 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		if !refused || attempt >= mergeRetries {
 			return refused, err
 		}
+		f.stats.mergeRetries.Add(1)
+		f.logf("gitlab: merge of !%d into %s refused (HTTP %d), retrying (%d/%d)", mr.IID, target, st, attempt+1, mergeRetries)
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
@@ -228,7 +313,9 @@ type mrState struct {
 }
 
 // pollMR reads the merge request until done reports true or the poll budget
-// is spent, and returns the last state.
+// is spent, and returns the last state. A spent budget is counted and logged
+// rather than returned as an error: the caller still gets the last state, so
+// a slow mergeability check surfaces as a terminal status, not a failed tick.
 func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (mrState, error) {
 	for attempt := 0; ; attempt++ {
 		var mr mrState
@@ -236,6 +323,10 @@ func (f *Forge) pollMR(ctx context.Context, iid int, done func(mrState) bool) (m
 			return mr, err
 		}
 		if done(mr) || attempt >= mergeabilityPolls {
+			if !done(mr) {
+				f.stats.pollExhausted.Add(1)
+				f.logf("gitlab: merge request !%d mergeability still %q after %d polls (measured), continuing with the last state", iid, mr.Status, attempt+1)
+			}
 			return mr, nil
 		}
 		select {
