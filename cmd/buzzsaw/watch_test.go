@@ -204,8 +204,9 @@ func TestWatchMetricsHealthz(t *testing.T) {
 }
 
 // TestWatchHealthInterval checks the resolution order behind the /healthz
-// bound: the flag, then the environment, then the default, the same order
-// unstick.Config.fill applies.
+// bound: the flag, then the environment, then the default, resolved through
+// unstick.ResolveInterval so the probe window and the round pacing cannot
+// drift apart.
 func TestWatchHealthInterval(t *testing.T) {
 	cases := []struct {
 		name    string
