@@ -74,8 +74,8 @@ Adapters:
 | Adapter | Temp ref | CI status | Land | State |
 |---|---|---|---|---|
 | GitHub and GHE (`mergeq/github`) | `POST /git/refs` + `POST /merges` per member | combined status + check runs | `PATCH /git/refs/heads/<base>` with `force:false` | v0 |
-| Forgejo and Gitea | same endpoints (Gitea/Forgejo expose refs, merges via PR API or git push) | commit statuses | branch update API or git push | planned |
-| GitLab | branch API + merge via git push | pipelines for a ref | push fast-forward (merge-train API optional) | planned |
+| Forgejo and Gitea | same endpoints (Gitea/Forgejo expose refs, merges via PR API or git push) | commit statuses | branch update API or git push | shipped (`mergeq/forgejo`), live conformance in CI |
+| GitLab | branch API + merge via git push | pipelines for a ref | push fast-forward (merge-train API optional) | shipped (`mergeq/gitlab`), live conformance in CI |
 | Plain git remote | local clone `git merge --no-ff`, `git push` of temp branch | hook or file the CI writes | `git push` (non-force) | planned |
 
 The GitHub adapter does not use `merge_group`, so it also works on GHE and on repos where
@@ -132,8 +132,16 @@ that proves the adapters follow each host's documented API, not that a real host
 Real-host smoke tier: `internal/mergeq/forges/smoke_test.go` is read-only (DryRun refuses
 any non-GET request) and skipped by default. Run it with
 `BUZZSAW_SMOKE_FORGE=gitea BUZZSAW_SMOKE_REPO=owner/name [BUZZSAW_SMOKE_URL=...] [BUZZSAW_SMOKE_BASE=main] go test ./internal/mergeq/forges -run Smoke -v`
-plus the forge's token variable. Run once against github.com (public repo, no token). Not done:
-containerised Forgejo and Gitea in CI, a live GitLab, and write-path conformance on a real host.
+plus the forge's token variable. Run once against github.com (public repo, no token).
+
+Live conformance tier: the same suite also runs in CI against containerised hosts, and
+those runs exercise the write path (the tests create repositories and branches): Forgejo 11
+and Gitea 1.24 in the `forge-live` job of `ci.yml` on every pull request
+(`TestLiveForgejoGiteaConforms`), and GitLab CE 17.11 in the `gitlab-live` job of `live.yml`
+on pull requests touching the adapters and on demand (`TestLiveGitLabConforms`). Not done:
+write-path conformance against a production host (the CI tier runs the host software in
+containers), and the plain git remote adapter. The live results so far and how to run the
+suite against your own instance are in `docs/forges.md`.
 
 ### 6. Tiers (per `buzzsaw-plan`)
 
