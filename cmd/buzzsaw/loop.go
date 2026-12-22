@@ -89,7 +89,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	if path == "" {
 		path = bzloop.DefaultStatePath(dir, *repo)
 	}
-	st, err := bzloop.LoadState(path)
+	st, fresh, err := bzloop.LoadStateFresh(path)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -108,6 +108,15 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	}
 	defer closeEvents()
 	watchlog := newWatchLog(newWatchMetrics(loopMetricsPrefix, bzloop.DefaultAllow, true), evlog, bzloop.Killed)
+	if *apply && fresh {
+		// A missing state file on a mutating run is the one way the loop's
+		// guards silently reset: every re-admit budget, comment and action
+		// dedupe key, and the ledger start empty. One warning and one gauge
+		// make the reset visible, so an operator can tell a restart that lost
+		// the file from a genuine first run.
+		watchlog.metrics.recordStateFresh()
+		newLogger(stderr).Warn("guard state file is missing, starting from an empty state; if this is a restart rather than a first run, re-admit budgets, comment and action dedupe, and the ledger have reset", "path", path)
+	}
 	if *metricsAddr != "" {
 		serveWatch(ctx, *metricsAddr, watchlog, *interval, rotateFailures, stderr)
 	}

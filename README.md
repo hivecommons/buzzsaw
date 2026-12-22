@@ -74,6 +74,8 @@ The manifest pins an immutable image tag. To upgrade to a new release, verify it
 
 The merge queue write path has its own manifest, [`deploy/buzzsaw-queue.yaml`](deploy/buzzsaw-queue.yaml): a supervised Deployment for `buzzsaw queue run` (restart on death, the forge token or GitHub App key as a secret, the `-events` audit trail on a rotated volume, `-metrics-addr` for the queue alert rules). Its header comment carries the setup steps, and [`deploy/README.md`](deploy/README.md) covers first-time setup, the read-only `queue shadow` soak to try before the mutating run, and how the pod is supervised. Read [`docs/ci-triggers.md`](docs/ci-triggers.md) before running the queue against a real repository.
 
+To run the supervised loop governor, [`deploy/buzzsaw-loop.yaml`](deploy/buzzsaw-loop.yaml) applies a one-replica Deployment (with a `/healthz` liveness probe on the `--metrics-addr` listener and a Service to scrape) plus a PersistentVolumeClaim for the guard state and event log, which must survive restarts or every re-admit budget, comment and action dedupe key, and the ledger resets (see the State section of `docs/loop.md`). Its header comment carries the setup steps: the token secret needs write access to Pull Requests, Issues, Actions and Labels on the target repo, and `--repo` must be set before the first `--apply` run.
+
 The metrics those components expose have consumers shipped next to them:
 [`deploy/buzzsaw-alerts.yaml`](deploy/buzzsaw-alerts.yaml) is a PrometheusRule
 alerting on the top serve and queue failure modes (sustained `/readyz` 503, a

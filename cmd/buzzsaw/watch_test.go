@@ -116,11 +116,23 @@ func TestWatchMetricsExposition(t *testing.T) {
 			},
 		},
 		{
+			name:       "a run that started from a missing state file reports it",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.recordStateFresh()
+			},
+			want: []string{
+				"buzzsaw_loop_state_fresh_start 1",
+			},
+		},
+		{
 			name:    "no state gauges until a size is recorded",
 			prefix:  "buzzsaw_unstick_",
 			actions: []string{"merge"},
 			record:  func(m *watchMetrics) {},
-			notWant: []string{"state_entries", "state_file_bytes"},
+			notWant: []string{"state_entries", "state_file_bytes", "state_fresh_start"},
 		},
 	}
 	for _, tc := range cases {
@@ -399,11 +411,16 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 11 {
-		t.Errorf("loop families stated %d times, want 11:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 12 {
+		t.Errorf("loop families stated %d times, want 12:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
+	}
+	// the run started from a missing state file with -apply, so the reset it
+	// would silently cause is stated instead: one gauge on the exposition
+	if !strings.Contains(body, "buzzsaw_loop_state_fresh_start 1") {
+		t.Errorf("a run that started from a missing state file must report state_fresh_start in:\n%s", body)
 	}
 
 	// the same listener serves the probe: a run whose rounds keep succeeding
@@ -426,6 +443,12 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("watch run did not stop after the kill switch; stderr:\n%s", stderr.String())
+	}
+
+	// the same missing state file warned once at start, the log line an
+	// operator reads to tell a state-losing restart from a first run
+	if !strings.Contains(stderr.String(), "guard state file is missing") {
+		t.Errorf("a mutating run that starts from a missing state file must warn on stderr:\n%s", stderr.String())
 	}
 
 	b, err := os.ReadFile(events)
