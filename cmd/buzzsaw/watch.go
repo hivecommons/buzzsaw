@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -175,6 +176,46 @@ func gauge(b bool) float64 {
 	return 0
 }
 
+// healthIntervalMultiple bounds how old the last fully successful watch round
+// may be before /healthz answers 503: three pacing intervals, one for the wait
+// between rounds and two for the round itself, so a healthy idle cycle never
+// trips the probe while a run whose rounds hang or fail every time does.
+const healthIntervalMultiple = 3
+
+// watchHealthBound derives the /healthz bound from the pacing interval.
+func watchHealthBound(interval time.Duration) time.Duration {
+	return healthIntervalMultiple * interval
+}
+
+// watchHealthInterval resolves the pacing interval a supervised run waits
+// between rounds: the flag value, then the environment, then the default, the
+// same order unstick.Config.fill applies, so /healthz derives its bound from
+// the interval the run actually paces at even when the flag is left at 0.
+func watchHealthInterval(flagged time.Duration) time.Duration {
+	if flagged > 0 {
+		return flagged
+	}
+	return unstick.EnvDur(unstick.IntervalEnv, unstick.DefaultInterval())
+}
+
+// healthz returns the /healthz probe for a supervised watch run: healthy while
+// the last fully successful round is within bound of the clock, the same
+// signal last_round_success_seconds exposes, so an orchestrator can act on it
+// without scraping metrics. A round that fails leaves lastOK behind and a hung
+// round stops updating it, so both answer 503 while the process still serves
+// the endpoint; a probe that cannot connect means the process died.
+func (m *watchMetrics) healthz(bound time.Duration) func() (bool, string) {
+	return func() (bool, string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		since := m.now().Sub(m.lastOK)
+		if since <= bound {
+			return true, "ok"
+		}
+		return false, fmt.Sprintf("last successful round %s ago, bound %s", since.Round(time.Second), bound)
+	}
+}
+
 // watchEventErrEvery bounds how often a failing event log reports through
 // errLog: the first failure is reported at once, later ones at most once a
 // minute, so a run against a full disk cannot flood stderr either. Same bound
@@ -308,4 +349,14 @@ func (l *watchLog) round(results []unstick.ApplyResult, ok bool) {
 	killed := l.killed()
 	l.metrics.round(results, killed, ok)
 	l.events.round(results, killed, ok)
+}
+
+// serveWatch serves one watch governor's signals on addr until ctx ends: the
+// Prometheus exposition and the /healthz probe, whose bound derives from the
+// pacing interval the command's --interval flag resolved. It is the shared
+// shape of `loop --watch` and `unstick --loop`; rotateFailures reads the
+// event log's rotation failure count and is nil when the log cannot rotate.
+func serveWatch(ctx context.Context, addr string, log *watchLog, flaggedInterval time.Duration, rotateFailures func() uint64, stderr io.Writer) {
+	serveMetrics(ctx, addr, withRotateFailures(log.metrics.writePrometheus, rotateFailures),
+		log.metrics.healthz(watchHealthBound(watchHealthInterval(flaggedInterval))), stderr)
 }

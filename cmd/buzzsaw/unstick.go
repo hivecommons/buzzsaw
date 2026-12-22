@@ -36,7 +36,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
 	loop := fs.Bool("loop", false, "with --apply: repeat every interval until nothing is actionable or the kill switch engages")
-	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics on this address while unstick runs (for example :9103)")
+	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics and a /healthz probe on this address while unstick runs (for example :9103); pass it on any supervised --apply --loop run so the probe target exists")
 	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	format := fs.String("format", unstick.FormatJSON, "output format: "+strings.Join(unstick.Formats(), " or ")+" (markdown is the weekly dry-run report)")
@@ -81,9 +81,10 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signalContext()
 	defer stop()
 	// The watch log gives --loop the same health signal buzzsaw loop --watch
-	// has: metrics on -metrics-addr and, with -events, a JSON-lines history.
-	// unstick reads no review gate, so the exposition has no review-gate
-	// family and its action label set is the executor's closed action list.
+	// has: metrics and a /healthz probe on -metrics-addr and, with -events, a
+	// JSON-lines history. unstick reads no review gate, so the exposition has
+	// no review-gate family and its action label set is the executor's closed
+	// action list.
 	evlog, closeEvents, rotateFailures, err := openWatchEvents(*eventsFile, "unstick", stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "unstick:", err)
@@ -93,7 +94,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	watchlog := newWatchLog(newWatchMetrics(unstickMetricsPrefix,
 		[]string{unstick.ActMerge, unstick.ActRerunFailed, unstick.ActUpdateBranch}, false), evlog, unstick.Killed)
 	if *metricsAddr != "" {
-		serveMetrics(ctx, *metricsAddr, withRotateFailures(watchlog.metrics.writePrometheus, rotateFailures), stderr)
+		serveWatch(ctx, *metricsAddr, watchlog, *interval, rotateFailures, stderr)
 	}
 	for round := 1; ; round++ {
 		rep, err := unstick.Collect(ctx, f, cfg)
