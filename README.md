@@ -85,6 +85,7 @@ expressions in the runbooks, ready to paste into their own stack.
 - [`docs/ci-triggers.md`](docs/ci-triggers.md): how CI starts on queue temp branches. Read this first: it is a prerequisite for `queue run`.
 - [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md): the forge adapter boundary.
 - [`docs/results.md`](docs/results.md): measured results.
+- [`docs/slo.md`](docs/slo.md): service objectives for the serve API and the merge queue pace line, each tied to an existing metric.
 - [`docs/reference-architecture.md`](docs/reference-architecture.md): reference architecture for 250k, 1M and 5M merges per year.
 - [`docs/hive-runbook-unstick.md`](docs/hive-runbook-unstick.md): runbook for unsticking PRs on Hive.
 - [`docs/event-log.md`](docs/event-log.md): field-level schema of the `-events` JSON-lines audit trail shared by `queue`, `loop` and `unstick`.
