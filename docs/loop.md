@@ -21,6 +21,8 @@ buzzsaw loop --repo OWNER/REPO --profile hive --apply --watch
 
 Dry run is the default and never writes to the forge or to the state file. `--apply` runs step 0 of the paced plan only; `--watch` repeats it every interval. The loop never merges. The queue owns merging.
 
+The loop needs a forge adapter that can label PRs, and only GitHub has one so far, as for `unstick` (see the forge matrix in the README). Other forges are rejected with a clear error.
+
 ## Routing
 
 The queue label is `queue`, the ejection label is `queue/failed` (from the queue policy). A PR is ejected when it carries the failed label.
