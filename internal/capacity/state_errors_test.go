@@ -44,8 +44,8 @@ func TestSaveStateRoundTripCreatesDirAndLeavesNoTemp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if got.Active != want.Active || got.Severity != want.Severity || got.LastAction != want.LastAction {
-		t.Fatalf("round trip: got %+v, want %+v", got, want)
+	if !got.Active || got.Severity != SeverityCritical || got.LastAction != ActionOpen {
+		t.Fatalf("round trip lost fields: got %+v", got)
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
