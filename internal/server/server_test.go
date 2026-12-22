@@ -3,6 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -295,5 +299,107 @@ func TestConfiguredKeyMatchesPlainRequest(t *testing.T) {
 	}
 	if got, want := configuredKey("o/r"), panelKey(src, diagnose.Options{}); got != want {
 		t.Fatalf("configuredKey = %q; want %q", got, want)
+	}
+}
+
+// TestServeDrain covers the budget Serve gives in-flight requests once its
+// context is cancelled: a request that finishes within drainTimeout is served
+// to its caller, and only a budget spent while a request is still in flight
+// reports context.DeadlineExceeded.
+func TestServeDrain(t *testing.T) {
+	tests := []struct {
+		name    string
+		drain   time.Duration // drainTimeout override for the case
+		hold    time.Duration // when the handler releases the request once the drain started; 0 holds past the verdict
+		wantErr error         // what drain reports
+		wantOK  bool          // the caller receives the response
+	}{
+		{"in-flight request finishes within the budget", 5 * time.Second, 300 * time.Millisecond, nil, true},
+		{"budget expires while the request is still held", 150 * time.Millisecond, 0, context.DeadlineExceeded, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			old := drainTimeout
+			drainTimeout = tc.drain
+			t.Cleanup(func() { drainTimeout = old })
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			// The fallback bounds the hold, so a drain that wrongly waits for
+			// the handler fails in seconds instead of hanging the test.
+			h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(started)
+				select {
+				case <-release:
+				case <-time.After(10 * time.Second):
+				}
+				fmt.Fprintln(w, "ok")
+			})
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+			srv := &http.Server{Handler: h, ReadHeaderTimeout: readTimeout, WriteTimeout: writeTimeout}
+			go func() { _ = srv.Serve(ln) }()
+			t.Cleanup(func() { _ = srv.Close() })
+
+			type clientResult struct {
+				resp *http.Response
+				err  error
+			}
+			crc := make(chan clientResult, 1)
+			go func() {
+				resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+				crc <- clientResult{resp, err}
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("request never reached the handler")
+			}
+			drc := make(chan error, 1)
+			go func() { drc <- drain(srv) }()
+			if tc.hold > 0 {
+				time.Sleep(tc.hold)
+				close(release)
+			}
+			select {
+			case err := <-drc:
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("drain error %v, want %v", err, tc.wantErr)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("drain never returned")
+			}
+			if tc.hold == 0 {
+				close(release)
+			}
+			select {
+			case cr := <-crc:
+				if cr.err != nil {
+					if tc.wantOK {
+						t.Errorf("caller error %v", cr.err)
+					}
+					return
+				}
+				defer cr.resp.Body.Close()
+				b, err := io.ReadAll(cr.resp.Body)
+				if tc.wantOK && (err != nil || string(b) != "ok\n") {
+					t.Errorf("caller got %q, %v; want %q", b, err, "ok\n")
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("caller never returned")
+			}
+		})
+	}
+}
+
+// TestDrainTimeoutCoversRequestBudget pins the invariant the drain budget
+// exists for: it must cover the request budget every /v1 handler runs under,
+// so a shutdown never aborts a request the API contract permits.
+func TestDrainTimeoutCoversRequestBudget(t *testing.T) {
+	if drainTimeout < requestTimeout {
+		t.Fatalf("drainTimeout %s is below the %s request budget", drainTimeout, requestTimeout)
 	}
 }
