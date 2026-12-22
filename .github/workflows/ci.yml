@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 permissions:
   contents: read
 jobs:
@@ -26,6 +27,36 @@ jobs:
         with:
           name: coverage
           path: coverage.out
+  # Publish the container image only after build, lint and tests pass on the
+  # same ref. Runs on pushes to main (sha-<short>) and v* tags (sha-<short>
+  # plus the tag name); never on pull requests.
+  publish-image:
+    needs: build-test-lint
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build static binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/buzzsaw-linux-amd64 ./cmd/buzzsaw
+      - name: Build and push
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN_IMG: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          IMG=ghcr.io/hivecommons/buzzsaw
+          TAGS="-t $IMG:sha-${GITHUB_SHA::7}"
+          if [ "$REF_TYPE" = "tag" ]; then TAGS="$TAGS -t $IMG:$REF_NAME"; fi
+          docker build $TAGS .
+          echo "$GH_TOKEN_IMG" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+          docker push --all-tags $IMG
   forge-live:
     name: forge-live (${{ matrix.kind }})
     runs-on: ubuntu-latest
