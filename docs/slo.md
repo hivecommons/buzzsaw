@@ -2,11 +2,11 @@
 
 This page states what an operator should consider healthy versus degraded for Buzzsaw's two user-facing surfaces: the `serve` HTTP API and the merge queue's landing pace. It closes the gap found in #278: the surfaces were instrumented but no document stated an objective, and the unstick runbook told the operator to act on "the pace line" without defining it anywhere. Every objective below is tied to a series or field that already exists, so evaluating all of them needs only a `/metrics` scrape and a `/v1/panel` request. No new instrumentation is required and no existing signal is weakened.
 
-Following the labels of [results.md](results.md): an objective is an `estimate`, a target an operator holds a deployment to and may retune per site; a number read from a scrape or a report is `measured` and must carry its window. Every objective below is an estimate.
+Extending the labels of [results.md](results.md) (measured, testbed, simulated) with one this page adds: an objective is an `estimate`, a target an operator holds a deployment to and may retune per site; a number read from a scrape or a report is `measured` and must carry its window. Every objective below is an estimate.
 
 ## Surfaces
 
-- The serve API: `GET /v1/panel`, `GET /v1/unstick` and `GET /v1/loop`, consumed by the hive through `HIVE_BUZZSAW_URL`, plus the supporting endpoints `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/v1/measure`, `/v1/diagnose` and `/v1/size`. `/v1/panel` is served from the background-refreshed panel cache (`BUZZSAW_PANEL_REFRESH`, default 10m) and `/v1/unstick` and `/v1/loop` from a memo (`BUZZSAW_UNSTICK_TTL`, default 2m), so a request to those three never waits on GitHub.
+- The serve API: `GET /v1/panel`, `GET /v1/unstick` and `GET /v1/loop`, consumed by the hive through `HIVE_BUZZSAW_URL`, plus the supporting endpoints `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, `/v1/measure`, `/v1/diagnose` and `/v1/size`. `/v1/panel` is served from the background-refreshed panel cache (`BUZZSAW_PANEL_REFRESH`, default 10m), so a request to it never waits on GitHub. `/v1/unstick` and `/v1/loop` are served from a memo (`BUZZSAW_UNSTICK_TTL`, default 2m): while an entry is fresh the request returns without touching GitHub, but a cold or TTL-expired request runs the computation synchronously in the handler and waits on GitHub, bounded by the 9-minute request timeout those handlers carry.
 - The merge queue: the pace at which labeled PRs land on the base branch, reported by `buzzsaw queue report` and by the scoreboard in `/v1/panel`.
 
 ## Objectives
@@ -23,15 +23,17 @@ Degraded: state 2 at any scrape. A stale panel means either a failed refresh (se
 
 Objective (estimate): `/readyz` answers 200 at every probe once the first refresh of each configured repo has completed. There is no budgeted allowance of 503s: a single 503 means every counted panel is stale or failing to refresh (for example a revoked token or a spent rate limit), which is an incident to investigate, not traffic to absorb.
 
-SLI: `buzzsaw_http_requests_total{route="/readyz",code="503"}` from `/metrics`. The probe reads cache state only, so checking it never spends GitHub rate limit.
+SLI: `buzzsaw_http_requests_total{route="GET /readyz",code="503"}` from `/metrics` (the route label is the registered pattern with its method prefix). The probe reads cache state only, so checking it never spends GitHub rate limit.
 
 ### 3. Cached endpoint latency
 
-Objective (estimate): `/v1/panel`, `/v1/unstick` and `/v1/loop` answer with a mean latency under 1 second per route. These endpoints serve a cached snapshot, so their latency is serialization, not GitHub. The 1 second is a starting target, not a measurement: read your own `rate(buzzsaw_http_request_duration_seconds_sum{route=...}) / rate(buzzsaw_http_request_duration_seconds_count{route=...})` over an hour and tighten the number to what the deployment actually shows.
+Objective (estimate): `/v1/panel` answers with a mean latency under 1 second. It is served from the background-refreshed panel cache on every request, so its latency is serialization, not GitHub. The 1 second is a starting target, not a measurement: read your own `rate(buzzsaw_http_request_duration_seconds_sum{route="GET /v1/panel"}) / rate(buzzsaw_http_request_duration_seconds_count{route="GET /v1/panel"})` over an hour and tighten the number to what the deployment actually shows.
 
-SLIs: `buzzsaw_http_request_duration_seconds_sum{route}` and `buzzsaw_http_request_duration_seconds_count{route}` from `/metrics`.
+SLIs: `buzzsaw_http_request_duration_seconds_sum{route}` and `buzzsaw_http_request_duration_seconds_count{route}` from `/metrics`; the route label is the registered pattern with its method prefix, so the `/v1/panel` series is `route="GET /v1/panel"`.
 
-The computing endpoints `/v1/measure`, `/v1/diagnose` and `/v1/size` wait on GitHub by design, bounded by the 9 minute request timeout, so they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective.
+`/v1/unstick` and `/v1/loop` serve a memoised result while it is fresh (`BUZZSAW_UNSTICK_TTL`, default 2m), and such requests are serialization-only too. But a cold or TTL-expired request runs the computation synchronously in the handler and waits on GitHub by design, bounded by the 9-minute request timeout, and the duration series does not label a memo hit against a compute — so a mean over the whole route includes those multi-minute waits and the 1-second objective above does not apply to these two routes as scraped. To tell a by-design wait from degradation while it happens, `buzzsaw_unstick_inflight` and `buzzsaw_loop_inflight` (with `buzzsaw_unstick_oldest_inflight_seconds` and `buzzsaw_loop_oldest_inflight_seconds`) show a computation in flight. Like the computing endpoints, they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective.
+
+The computing endpoints `/v1/measure`, `/v1/diagnose` and `/v1/size` wait on GitHub on every request, bounded by the 9 minute request timeout, so they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective.
 
 ### 4. API error rate
 
