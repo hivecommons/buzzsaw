@@ -2,7 +2,7 @@
 
 This page states what an operator should consider healthy versus degraded for Buzzsaw's two user-facing surfaces: the `serve` HTTP API and the merge queue's landing pace. It closes the gap found in #278: the surfaces were instrumented but no document stated an objective, and the unstick runbook told the operator to act on "the pace line" without defining it anywhere. Every objective below is tied to a series or field that already exists, so evaluating all of them needs only a `/metrics` scrape and a `/v1/panel` request. No new instrumentation is required and no existing signal is weakened.
 
-Extending the labels of [results.md](results.md) (measured, testbed, simulated) with one this page adds: an objective is an `estimate`, a target an operator holds a deployment to and may retune per site; a number read from a scrape or a report is `measured` and must carry its window. Every objective below is an estimate.
+Labels follow [results.md](results.md) (measured, testbed, simulated) and the legend in [reference-architecture.md](reference-architecture.md), which already defines `estimate` as a derived number rather than a run. This page reuses that word for its objectives: an objective is an `estimate`, a target an operator holds a deployment to and may retune per site; a number read from a scrape or a report is `measured` and must carry its window. Every objective below is an estimate.
 
 ## Surfaces
 
@@ -33,7 +33,7 @@ SLIs: `buzzsaw_http_request_duration_seconds_sum{route}` and `buzzsaw_http_reque
 
 `/v1/unstick` and `/v1/loop` serve a memoised result while it is fresh (`BUZZSAW_UNSTICK_TTL`, default 2m), and such requests are serialization-only too. But a cold or TTL-expired request runs the computation synchronously in the handler and waits on GitHub by design, bounded by the 9-minute request timeout, and the duration series does not label a memo hit against a compute — so a mean over the whole route includes those multi-minute waits and the 1-second objective above does not apply to these two routes as scraped. To tell a by-design wait from degradation while it happens, `buzzsaw_unstick_inflight` and `buzzsaw_loop_inflight` (with `buzzsaw_unstick_oldest_inflight_seconds` and `buzzsaw_loop_oldest_inflight_seconds`) show a computation in flight. Like the computing endpoints, they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective.
 
-The computing endpoints `/v1/measure`, `/v1/diagnose` and `/v1/size` wait on GitHub on every request, bounded by the 9 minute request timeout, so they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective.
+The computing endpoints `/v1/measure` and `/v1/diagnose` wait on GitHub on every request, bounded by the 9 minute request timeout, so they carry a correctness contract ([openapi.json](openapi.json)), not a latency objective. `/v1/size` is not one of them: it computes locally from the query parameters (the capacity model in `internal/size`, with no GitHub call and no request timeout), so like `/v1/panel` its latency is serialization and the 1 second objective applies to `route="GET /v1/size"` too.
 
 ### 4. API error rate
 
