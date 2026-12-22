@@ -13,6 +13,34 @@
 # name an image built from a commit that already has every flag in args: serve
 # parses with flag.ContinueOnError and exits on an unknown flag, so an image
 # older than a flag crash-loops the pod instead of serving.
+#
+# The cache volume is a PersistentVolumeClaim (buzzsaw-cache, 1Gi,
+# ReadWriteOnce) so the trend store under /cache/history and the Actions dir
+# cache survive pod replacement (image rollouts, node drains, evictions). The
+# claim needs a default StorageClass for dynamic provisioning, or a
+# pre-provisioned PV bound by name. If the namespace cannot offer a PVC, swap
+# the volume for an emptyDir (see the commented alternative in the volumes
+# block) and accept the tradeoff: every pod deletion wipes the trend series,
+# the next panel refresh re-backfills it over the retention span
+# (BUZZSAW_HISTORY_RETENTION, default 7d) spending GitHub rate budget, and
+# live throttle samples, which the backfill cannot re-derive, are lost.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: buzzsaw-cache
+  labels:
+    app: buzzsaw
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # Same bound the emptyDir alternative carries as its sizeLimit: the
+      # cache also caps its own entry count (BUZZSAW_DIR_CACHE_MAX, default
+      # 4096 entries, evicting the oldest); 1Gi leaves headroom over that
+      # cap's worst case.
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,16 +52,34 @@ spec:
   selector:
     matchLabels:
       app: buzzsaw
+  # The cache PVC is ReadWriteOnce, so it cannot attach to two nodes at
+  # once: the old pod must terminate before the new one starts, or a
+  # rolling update hangs in Multi-Attach. Recreate gives exactly that,
+  # and the PVC keeps history and dir cache alive across the replacement.
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
         app: buzzsaw
     spec:
+      # The API contract allows a request to run up to 9 minutes
+      # (requestTimeout) plus response-writing time, and the server drains
+      # in-flight requests for that full budget on SIGTERM before exiting.
+      # The Kubernetes default of 30s would SIGKILL the pod mid-drain, so
+      # the grace period matches the server's 10-minute drain budget.
+      terminationGracePeriodSeconds: 600
       # The image is published for linux/amd64 only.
       nodeSelector:
         kubernetes.io/arch: amd64
       securityContext:
         runAsNonRoot: true
+        # The cache PVC mounts root-owned; fsGroup (the distroless nonroot
+        # group, matching the image's USER 65532) lets the process write to
+        # it. OnRootMismatch skips the recursive chown of the cached files
+        # on every pod start.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -81,12 +127,17 @@ spec:
               mountPath: /cache
       volumes:
         - name: cache
-          emptyDir:
-            # Bounds the cache volume so it cannot consume node disk without
-            # limit. The cache also caps its own entry count
-            # (BUZZSAW_DIR_CACHE_MAX, default 4096 entries, evicting the
-            # oldest); 1Gi leaves headroom over that cap's worst case.
-            sizeLimit: 1Gi
+          persistentVolumeClaim:
+            claimName: buzzsaw-cache
+        # No PVC available in the target namespace? Swap the entry above for
+        # an emptyDir and accept the tradeoff named in the header comment:
+        # every pod deletion wipes the trend store and the Actions dir cache,
+        # the next panel refresh re-backfills the trend over the retention
+        # span (BUZZSAW_HISTORY_RETENTION, default 7d) spending GitHub rate
+        # budget, and live throttle samples are lost permanently.
+        # - name: cache
+        #   emptyDir:
+        #     sizeLimit: 1Gi
 ---
 apiVersion: v1
 kind: Service

@@ -35,6 +35,16 @@ const (
 	maxPagesCap = 100
 )
 
+// drainTimeout is the budget in-flight requests get to finish once Serve
+// starts shutting down: requestTimeout plus a margin for writing the
+// response, so a SIGTERM from an image rollout or node drain never aborts a
+// request the API contract itself permits (the memoized /v1/unstick and
+// /v1/loop computations are documented to run minutes). The Deployment in
+// deploy/buzzsaw-serve.yaml sets terminationGracePeriodSeconds to the same
+// 600 seconds, so the kubelet waits the drain out instead of SIGKILLing
+// mid-request. Tests may lower it.
+var drainTimeout = requestTimeout + time.Minute
+
 // repoPattern limits repo to two GitHub path segments before it reaches an adapter.
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
 
@@ -243,14 +253,24 @@ func Serve(ctx context.Context, addr string, h http.Handler) error {
 		logger.Error("listen failed", "error", err)
 		return err
 	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		defer cancel()
-		err := srv.Shutdown(sctx)
-		if err != nil {
-			logger.Error("shutdown failed", "error", err)
-		}
-		return err
+		return drain(srv)
 	}
+}
+
+// drain shuts the server down, giving in-flight requests drainTimeout to
+// finish. Shutdown aborts nothing on its own: it only stops accepting new
+// connections and waits, so as long as the budget covers the request budget
+// the shutdown that ends the process is what a caller sees, not a severed
+// connection. Only a budget spent while a request is still in flight
+// reports context.DeadlineExceeded.
+func drain(srv *http.Server) error {
+	sctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancel()
+	err := srv.Shutdown(sctx)
+	if err != nil {
+		logger.Error("shutdown failed", "error", err)
+	}
+	return err
 }
 
 func sourceFrom(q url.Values) (app.Source, error) {

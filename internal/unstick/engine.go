@@ -58,6 +58,11 @@ func EnvDur(name string, def time.Duration) time.Duration { return envDur(name, 
 // TTL is the serve-side result cache lifetime.
 func TTL() time.Duration { return envDur(TTLEnv, defaultTTL) }
 
+// DefaultInterval is the pacing interval used when neither the interval flag
+// nor IntervalEnv sets one, so callers can derive bounds from the interval a
+// run actually paces at without repeating the default.
+func DefaultInterval() time.Duration { return defaultInterval }
+
 // Config is one run's settings. Zero values take the environment, then defaults.
 type Config struct {
 	Repo  string

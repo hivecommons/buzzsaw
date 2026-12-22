@@ -2335,10 +2335,11 @@
     },
     "/v1/size": {
       "get": {
-        "description": "Accepts the same parameters as `buzzsaw size`, using underscores: merges_per_year, tier, peak_factor, heads_per_pr, min_per_head, runner_cpu, runner_mem_gib, node_cpu, node_mem_gib, queue_wait_min, h1, m1, m2, batch, pass_rate, utilization, node_cost_hr, ci_wall_min, stale_prob, donor_share, runners_per_node. Defaults are unverified assumptions.",
+        "description": "Accepts the same parameters as `buzzsaw size`, using underscores in place of dashes. Each override replaces the tier preset's value for that input; omitted inputs keep the preset. Defaults are unverified assumptions. The CLI flags --job-cap, --self-hosted-capacity and --observed-peak-jobs have no HTTP equivalent.",
         "operationId": "size",
         "parameters": [
           {
+            "description": "merges per year; the default tier is the nearest to this rate",
             "in": "query",
             "name": "merges_per_year",
             "schema": {
@@ -2347,6 +2348,7 @@
             }
           },
           {
+            "description": "preset: 250k, 1m or 5m (default: nearest to merges_per_year)",
             "in": "query",
             "name": "tier",
             "schema": {
@@ -2356,6 +2358,158 @@
                 "5m"
               ],
               "type": "string"
+            }
+          },
+          {
+            "description": "peak to average merge-rate ratio (default from tier preset)",
+            "in": "query",
+            "name": "peak_factor",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "today: heads (CI runs of a new SHA) per merged PR (default from tier preset)",
+            "in": "query",
+            "name": "heads_per_pr",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "today: runner minutes per head (default from tier preset)",
+            "in": "query",
+            "name": "min_per_head",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "CPU requested by one runner pod (default from tier preset)",
+            "in": "query",
+            "name": "runner_cpu",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "memory GiB requested by one runner pod (default from tier preset)",
+            "in": "query",
+            "name": "runner_mem_gib",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "allocatable CPU per node (default from tier preset)",
+            "in": "query",
+            "name": "node_cpu",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "allocatable memory GiB per node (default from tier preset)",
+            "in": "query",
+            "name": "node_mem_gib",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "target wait W from PR ready to merged, minutes (default from tier preset)",
+            "in": "query",
+            "name": "queue_wait_min",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "heads per PR at stage 1 with a queue (default from tier preset)",
+            "in": "query",
+            "name": "h1",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "runner minutes per stage-1 head (default from tier preset)",
+            "in": "query",
+            "name": "m1",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "runner minutes of the full suite per batch (default from tier preset)",
+            "in": "query",
+            "name": "m2",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "merge-queue batch size B (default from tier preset)",
+            "in": "query",
+            "name": "batch",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "per-PR pass probability p (default from tier preset)",
+            "in": "query",
+            "name": "pass_rate",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "target runner utilization U (default from tier preset)",
+            "in": "query",
+            "name": "utilization",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "node cost in USD per hour (default from tier preset)",
+            "in": "query",
+            "name": "node_cost_hr",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "CI wall time in minutes (default from tier preset)",
+            "in": "query",
+            "name": "ci_wall_min",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "probability one landing makes a PR stale (default from tier preset)",
+            "in": "query",
+            "name": "stale_prob",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "share of stage-1 work absorbed by donors, 0 to 1 (default from tier preset)",
+            "in": "query",
+            "name": "donor_share",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "description": "override runners per node (default: derived from CPU and memory)",
+            "in": "query",
+            "name": "runners_per_node",
+            "schema": {
+              "type": "integer"
             }
           }
         ],

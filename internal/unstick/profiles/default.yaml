@@ -61,7 +61,7 @@ check_rules:
     class: own-trivial
     action: fix-title
     confidence: 0.9
-    proposal: Start the PR title with an emoji prefix, for example a sparkles, bug, book, memo, warning or seedling emoji.
+    proposal: Start the PR title with the emoji prefix the repository's own convention requires, for example a sparkles, bug, book, memo, warning or seedling emoji.
     reason: "%s failed: the PR title does not follow the title convention"
   - id: changelog
     check_regex: '(?i)changelog|news fragment'
