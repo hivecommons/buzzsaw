@@ -90,16 +90,19 @@ latency rises and the rate budget spends faster.
 log line is rate-limited to one per minute and names the directory
 (`--cache-dir`, `/cache` in
 [`deploy/buzzsaw-serve.yaml`](../deploy/buzzsaw-serve.yaml)). Check the
-volume: the manifest bounds the cache at an `emptyDir` with `sizeLimit: 1Gi`,
+volume: the manifest provisions the cache as a `PersistentVolumeClaim`
+(`buzzsaw-cache`, 1Gi, ReadWriteOnce) writable through the pod's `fsGroup`,
 and the cache itself caps entries at `BUZZSAW_DIR_CACHE_MAX` (default 4096),
-so sustained errors mean the volume is full or read-only, not that the entry
-cap was hit.
+so sustained errors mean the volume is full, read-only or lost its `fsGroup`
+permissions, not that the entry cap was hit.
 
 **Remediation.** Free or repair the volume. On the shipped manifest the cache
-lives on an `emptyDir`, so it dies with the pod: restarting the pod clears
-it, at the cost of the history store that lives under
-`<cache-dir>/history/`. If trend continuity matters, move the cache to a
-persistent volume first (see
+survives pod replacement on the `buzzsaw-cache` claim, including the history
+store that lives under `<cache-dir>/history/`; the Deployment's `Recreate`
+strategy trades a short outage on rollout for that survival. An operator who
+swapped the volume for an `emptyDir` (the manifest's commented alternative)
+loses the cache with the pod instead: restarting the pod clears it. If trend
+continuity matters, keep the persistent volume (see
 [BuzzsawHistoryWriteErrors](#buzzsawhistorywriteerrors)).
 Cache contents are disposable; history is not.
 
@@ -122,5 +125,10 @@ parsed is logged once; that loss is visible in the log, not in this counter.
 [BuzzsawCacheSaveErrors](#buzzsawcachesaveerrors). On restart the store
 backfills from merged PRs and run data (a 24h window value per hour), so a
 short outage costs the buckets in between, not the whole trend; queue and
-review stats are backfilled only where derivable. Keep the cache dir on a
-persistent volume if the trend must survive pod restarts.
+review stats are backfilled only where derivable. The shipped manifest keeps
+the cache dir on the `buzzsaw-cache` claim so the trend survives pod
+replacement; on an `emptyDir` volume every pod deletion instead wipes the
+store, and the next refresh re-backfills it over the whole retention span
+(`BUZZSAW_HISTORY_RETENTION`, default 7d) spending GitHub rate budget.
+Throttle samples recorded live are not derivable from GitHub data, so a wipe
+loses them permanently.
