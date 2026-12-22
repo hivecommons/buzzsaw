@@ -24,9 +24,13 @@ use a fake. The HTTP client retries with backoff and waits out rate limits
 on disk. Runs whose `pull_requests` field is empty (common for fork PRs) are
 attributed through the PR list by head repo and branch within the PR lifetime.
 
-## Tekton (planned for v0.2)
+## Tekton adapter (planned)
 
-A Tekton adapter reads `PipelineRun` and `TaskRun` custom resources:
+The merge queue already drives Tekton CI: the `tekton` trigger POSTs to a Tekton
+Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines
+as Code starting on push to `buzzsaw/queue/**` (`docs/ci-triggers.md`). What is
+planned is the `ci.Adapter` for `measure` and `diagnose`, which reads
+`PipelineRun` and `TaskRun` custom resources:
 
 | Normalized | Tekton |
 |---|---|
@@ -36,7 +40,7 @@ A Tekton adapter reads `PipelineRun` and `TaskRun` custom resources:
 | head and PR | labels or params set by the trigger (for example Pipelines as Code annotations) |
 
 The adapter will be selected with `--adapter tekton` and read with a kubeconfig.
-No Tekton code ships in v0.1.
+It is not implemented yet.
 
 ## Recommendations and the filing interfaces
 

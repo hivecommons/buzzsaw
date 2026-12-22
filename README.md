@@ -2,7 +2,7 @@
 
 **Buzzsaw cuts CI minutes.** It measures what your CI really costs, diagnoses where the minutes go, and sizes the runners and merge queue you need to hit a target merge rate.
 
-Open source (Apache-2.0), GitHub Actions first, Tekton next.
+Open source (Apache-2.0), GitHub Actions first; the merge queue drives Tekton CI today, the Tekton adapter is next.
 
 ## Why
 
@@ -61,7 +61,7 @@ Use `buzzsaw size --tier 250k|1m|5m`. **The sizing defaults are unverified assum
 
 ## Status
 
-Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0 and v0.4.0 (notes in `docs/release-notes-v0.3.md` and `docs/release-notes-v0.4.md`). The Tekton adapter is still planned. See `docs/`.
+Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `serve` exposes `GET /v1/panel` for the Hive dashboard CI panel. Released: v0.3.0 and v0.4.0 (notes in `docs/release-notes-v0.3.md` and `docs/release-notes-v0.4.md`). The merge queue drives Tekton CI today: the `tekton` trigger posts to a Tekton Triggers EventListener, and the default `noop` trigger covers Tekton Pipelines as Code (`docs/ci-triggers.md`). The Tekton adapter for `measure` and `diagnose` (reading PipelineRuns) is still planned. See `docs/`.
 
 ## Deploy
 
