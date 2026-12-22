@@ -30,6 +30,9 @@ type scripted struct {
 	mergeErr  string
 	calls     []string
 	mergedSHA string
+	// mergeStatus, when non-zero, is the HTTP status every merge PUT is
+	// answered with instead of a merge (a refused merge).
+	mergeStatus int
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +65,10 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.mergedSHA = body["sha"]
+		if s.mergeStatus != 0 {
+			write(s.mergeStatus, map[string]string{"message": "Method Not Allowed"})
+			return
+		}
 		write(200, nil)
 	default:
 		write(404, nil)

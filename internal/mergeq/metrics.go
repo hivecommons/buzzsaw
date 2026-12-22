@@ -147,8 +147,8 @@ type labelled struct {
 
 // forgeFamilies are adapter-wide, so they are written once without a lane label.
 var forgeFamilies = []family{
-	{"forge_not_found_retries_total", "counter", "Retries after a 404 on a scratch pull request.", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundRetries) }},
-	{"forge_not_found_exhausted_total", "counter", "404s still returned after the last retry (a tick error).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundExhausted) }},
+	{"forge_not_found_retries_total", "counter", "Retries after the host refused an operation: a 404 on a scratch pull request (Forgejo) or a refused merge (GitLab).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundRetries) }},
+	{"forge_not_found_exhausted_total", "counter", "Refusals still standing after the last retry (a tick error), or mergeability poll budgets spent without a verdict (GitLab).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundExhausted) }},
 	{"forge_unnumbered_pulls_total", "counter", "Pull request creations answered without a number and recovered by lookup.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Unnumbered) }},
 	{"forge_reused_pulls_total", "counter", "Scratch pull requests found already open and merged instead of recreated.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Reused) }},
 }

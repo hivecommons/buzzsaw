@@ -107,8 +107,14 @@ type RefLister interface {
 
 // RetryStats are cumulative counts of host responses an adapter retried.
 type RetryStats struct {
-	NotFoundRetries   int64 // retries after a 404 on a scratch pull request
-	NotFoundExhausted int64 // 404s still returned after the last retry
+	// NotFoundRetries counts host refusals the adapter waited out and
+	// retried in place: a 404 on a scratch pull request (Forgejo) or a
+	// refused merge (GitLab).
+	NotFoundRetries int64
+	// NotFoundExhausted counts refusals still standing after the last retry
+	// (a tick error), or a mergeability poll budget spent without a verdict
+	// (GitLab).
+	NotFoundExhausted int64
 	Unnumbered        int64 // pull request creations answered 2xx without a pull request number
 	Reused            int64 // scratch pull requests found already open and merged instead of recreated
 }
