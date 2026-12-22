@@ -45,6 +45,17 @@ func run(t *testing.T, q *mergeq.Queue, c *clock, d time.Duration) {
 	}
 }
 
+// wantExposition fails the test when a Prometheus exposition is missing any
+// wanted sample.
+func wantExposition(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("exposition missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func addQueued(f *fake.Forge, n int, files map[string]string, prio int) {
 	f.AddPR(n, base, files, prio)
 	f.Enqueue(n)
@@ -396,7 +407,9 @@ func TestSimulate86PerHourWithFailures(t *testing.T) {
 // When a CI dispatch fails and the temp branch delete fails too, the counter
 // climbs, the trigger error still propagates and names the leaked branch, and
 // the exposition carries the family; once the delete succeeds again the
-// counter stops climbing.
+// counter stops climbing. The failed dispatch is counted in TriggerErrors and
+// not in BatchesBuilt, so builds_total keeps counting only builds CI actually
+// started.
 func TestQueueTriggerCleanupErrorCounted(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
 	f := fake.New(base, c.now, ciDelay)
@@ -414,14 +427,15 @@ func TestQueueTriggerCleanupErrorCounted(t *testing.T) {
 		t.Fatalf("tick error %v, want the failed delete named", err)
 	}
 	s := q.Stats()
-	if s.CleanupErrors != 1 || s.BatchesBuilt != 1 {
-		t.Fatalf("cleanup errors %d builds %d, want 1 and 1", s.CleanupErrors, s.BatchesBuilt)
+	if s.CleanupErrors != 1 || s.TriggerErrors != 1 || s.BatchesBuilt != 0 {
+		t.Fatalf("cleanup errors %d trigger errors %d builds %d, want 1, 1 and 0", s.CleanupErrors, s.TriggerErrors, s.BatchesBuilt)
 	}
 	var sb strings.Builder
 	q.Snapshot().WritePrometheus(&sb, "")
-	if !strings.Contains(sb.String(), "buzzsaw_queue_cleanup_errors_total 1\n") {
-		t.Errorf("exposition missing the cleanup counter:\n%s", sb.String())
-	}
+	wantExposition(t, sb.String(),
+		"buzzsaw_queue_cleanup_errors_total 1\n",
+		"buzzsaw_queue_trigger_errors_total 1\n",
+		"buzzsaw_queue_builds_total 0\n")
 	// The next fill builds a fresh branch; its delete succeeds, so the error is
 	// the trigger's alone and the counter stops climbing.
 	err = q.Tick(context.Background())
@@ -431,7 +445,7 @@ func TestQueueTriggerCleanupErrorCounted(t *testing.T) {
 	if strings.Contains(err.Error(), "delete ") {
 		t.Fatalf("second tick error %v, want no delete failure", err)
 	}
-	if s := q.Stats(); s.CleanupErrors != 1 {
-		t.Fatalf("cleanup errors %d after a good delete, want 1", s.CleanupErrors)
+	if s := q.Stats(); s.CleanupErrors != 1 || s.TriggerErrors != 2 || s.BatchesBuilt != 0 {
+		t.Fatalf("cleanup errors %d trigger errors %d builds %d after a good delete, want 1, 2 and 0", s.CleanupErrors, s.TriggerErrors, s.BatchesBuilt)
 	}
 }

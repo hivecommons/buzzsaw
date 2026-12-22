@@ -178,7 +178,7 @@ func TestTickErrorsIgnoreCancellation(t *testing.T) {
 // erroring.
 func TestIntegratorStatsExposed(t *testing.T) {
 	s := mergeq.IntegratorSnapshot{Stats: mergeq.IntegratorStats{
-		Integrations: 3, Builds: 2, Conflicts: 1, Failures: 4, OrphansRemoved: 5, CleanupErrors: 6,
+		Integrations: 3, Builds: 2, Conflicts: 1, Failures: 4, OrphansRemoved: 5, TriggerErrors: 7, CleanupErrors: 6,
 	}}
 	var sb strings.Builder
 	s.WritePrometheus(&sb)
@@ -190,6 +190,7 @@ func TestIntegratorStatsExposed(t *testing.T) {
 		"buzzsaw_queue_integrate_conflicts_total 1\n",
 		"buzzsaw_queue_integrate_failures_total 4\n",
 		"buzzsaw_queue_integrate_orphans_removed_total 5\n",
+		"buzzsaw_queue_integrate_trigger_errors_total 7\n",
 		"buzzsaw_queue_integrate_cleanup_errors_total 6\n",
 	} {
 		if !strings.Contains(out, want) {

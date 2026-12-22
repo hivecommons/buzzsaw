@@ -278,10 +278,13 @@ func (q *Queue) fill(ctx context.Context, byNum map[int]forge.PR) error {
 			}
 			return err
 		}
-		q.stats.BatchesBuilt++
 		if err := q.trigger(ctx, name, sha, members.list); err != nil {
 			return err
 		}
+		// Counted only once the dispatch started a build: a batch whose CI was
+		// never triggered is torn down and rebuilt, so counting it here would
+		// read as progress exactly when the trigger is broken.
+		q.stats.BatchesBuilt++
 		q.pipeline = append(q.pipeline, &batch{name: name, sha: sha, parent: parent, members: members.list, fixed: members.fixed, isolated: isolate})
 	}
 	return nil
@@ -294,6 +297,7 @@ func (q *Queue) trigger(ctx context.Context, name, sha string, members []forge.P
 		nums[i] = m.Number
 	}
 	if err := q.cfg.Trigger.Trigger(ctx, citrigger.Target{Ref: name, SHA: sha, Base: q.cfg.Base, PRs: nums}); err != nil {
+		q.stats.TriggerErrors++
 		return cleanupAfterTrigger(ctx, q.f, name, err, &q.stats.CleanupErrors)
 	}
 	return nil

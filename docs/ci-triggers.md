@@ -14,7 +14,7 @@ Pick one with `buzzsaw queue run -trigger KIND`.
 | `tekton` | POST to a Tekton Triggers EventListener | `-trigger-url`, `-trigger-secret-env`, `-trigger-token-env` |
 | `webhook` | signed JSON POST for Jenkins or any custom system | `-trigger-url`, `-trigger-secret-env` |
 
-Every HTTP trigger delivers the same fields: `ref`, `sha`, `base` and `prs` (an empty list is `[]`). Credentials are never written into error messages.
+Every HTTP trigger delivers the same fields: `ref`, `sha`, `base` and `prs` (an empty list is `[]`). Credentials are never written into error messages: the GitHub Actions and Tekton triggers quote a bounded prefix (300 bytes) of a non-2xx response body, so the host's reason reaches the tick's error log, with each credential the adapter sent redacted first; the GitLab trigger drops the body entirely, because its host can quote the private token in prose.
 
 ### Webhook
 

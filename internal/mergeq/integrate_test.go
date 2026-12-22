@@ -203,7 +203,9 @@ func TestIntegratorDeletesEarlierRunRefsOnFirstTick(t *testing.T) {
 // When the CI dispatch fails and the temp branch delete fails too, the counter
 // climbs, the trigger error still propagates and the leaked branch is named in
 // the tick error (which the loop logs with a timestamp); once the delete
-// succeeds again the counter stops climbing.
+// succeeds again the counter stops climbing. The failed dispatch is counted in
+// TriggerErrors and not in Builds, so builds_total keeps counting only builds
+// CI actually started.
 func TestIntegratorTriggerCleanupErrorCounted(t *testing.T) {
 	f, c, defs := laneSetup(1)
 	// Move the lane tip off the trunk so a build starts.
@@ -225,9 +227,19 @@ func TestIntegratorTriggerCleanupErrorCounted(t *testing.T) {
 	if !strings.Contains(err.Error(), "delete buzzsaw/integrate/thisrun-1") {
 		t.Fatalf("tick error %v, want the failed delete named", err)
 	}
-	if n := g.Stats().CleanupErrors; n != 1 {
-		t.Fatalf("cleanup errors %d, want 1", n)
+	st := g.Stats()
+	if st.CleanupErrors != 1 {
+		t.Fatalf("cleanup errors %d, want 1", st.CleanupErrors)
 	}
+	if st.TriggerErrors != 1 || st.Builds != 0 {
+		t.Fatalf("trigger errors %d builds %d, want 1 and 0: a failed dispatch must not count as a build", st.TriggerErrors, st.Builds)
+	}
+	var sb strings.Builder
+	g.Snapshot().WritePrometheus(&sb)
+	wantExposition(t, sb.String(),
+		"buzzsaw_queue_integrate_cleanup_errors_total 1\n",
+		"buzzsaw_queue_integrate_trigger_errors_total 1\n",
+		"buzzsaw_queue_integrate_builds_total 0\n")
 	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-1"); !ok {
 		t.Fatal("the branch the failed delete left behind should still exist")
 	}
@@ -240,8 +252,12 @@ func TestIntegratorTriggerCleanupErrorCounted(t *testing.T) {
 	if strings.Contains(err.Error(), "delete ") {
 		t.Fatalf("second tick error %v, want no delete failure", err)
 	}
-	if n := g.Stats().CleanupErrors; n != 1 {
-		t.Fatalf("cleanup errors %d after a good delete, want 1", n)
+	st = g.Stats()
+	if st.CleanupErrors != 1 {
+		t.Fatalf("cleanup errors %d after a good delete, want 1", st.CleanupErrors)
+	}
+	if st.TriggerErrors != 2 || st.Builds != 0 {
+		t.Fatalf("trigger errors %d builds %d after a good delete, want 2 and 0", st.TriggerErrors, st.Builds)
 	}
 	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-2"); ok {
 		t.Fatal("the second branch should have been deleted")

@@ -12,7 +12,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -37,7 +39,31 @@ func (Noop) Trigger(context.Context, Target) error { return nil }
 const (
 	signatureHeader = "X-Buzzsaw-Signature-256"
 	webhookTimeout  = 15 * time.Second
+	maxErrBody      = 300
+	redactedCred    = "[redacted]"
 )
+
+// statusError reports a non-2xx dispatch response, quoting a bounded prefix of
+// the body so the host's reason (a workflow that does not declare
+// workflow_dispatch, a missing input, an unknown ref) reaches the tick's error
+// log instead of only the status line. cred lists the credentials the adapter
+// sent with the request; each is redacted first, because a misbehaving endpoint
+// can echo what it was given. The GitLab adapter passes the body up unread
+// instead: its host can quote the private token in prose, which no list of
+// known values can redact.
+func statusError(what string, resp *http.Response, cred ...string) error {
+	b, rerr := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+	msg := strings.TrimSpace(string(b))
+	for _, c := range cred {
+		if c != "" {
+			msg = strings.ReplaceAll(msg, c, redactedCred)
+		}
+	}
+	if rerr != nil || msg == "" {
+		return fmt.Errorf("citrigger: %s returned %s", what, resp.Status)
+	}
+	return fmt.Errorf("citrigger: %s returned %s: %s", what, resp.Status, msg)
+}
 
 // Webhook POSTs the target as JSON, signed with HMAC-SHA256 when Secret is set.
 type Webhook struct {

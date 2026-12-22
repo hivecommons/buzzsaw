@@ -168,15 +168,15 @@ PRs must target the lane branch they route to. Lane runs share one event log (th
 
 Queue core options (all opt-in): `-adaptive-batch` and `-min-batch` (halve B on red, grow on green),
 `-parallel-bisect` (build both bisect halves on the base tip instead of stacked), `-isolate-failures` (a red batch's members leave the pool and are bisected by isolation builds on the base tip while the pool keeps landing; `-bisect-fanout` default 2, `-max-bisect-builds` caps isolation builds per red batch, `-isolation-slots` caps concurrent isolation builds; a PR that is red alone is ejected and its head SHA remembered so it is not re-batched), `-metrics-addr` (Prometheus text at `/metrics`).
-Tick health: `buzzsaw_queue_tick_errors_total` counts reconcile ticks that returned an error (forge, auth or network
-failure) and `buzzsaw_queue_last_tick_success_seconds` is the measured time since the last tick that returned none (since
+Tick health: `buzzsaw_queue_tick_errors_total` counts reconcile ticks that returned an error (forge, auth, network or CI
+dispatch failure) and `buzzsaw_queue_last_tick_success_seconds` is the measured time since the last tick that returned none (since
 start when none has), both per lane. A panic in the integration lane's tick is recovered by its loop (the lane loops
 already recovered theirs), logged to stderr with its stack and retried, and counted in
 `buzzsaw_queue_integrate_tick_panics_total`, so a scrape can tell a reconcile-path bug from a failing forge. With
 `-integrate` the endpoint also carries `buzzsaw_queue_integrate_tick_errors_total`
 and `buzzsaw_queue_integrate_last_tick_success_seconds`, plus the integration lane's own counters
 (`buzzsaw_queue_integrate_integrations_total`, `_builds_total`, `_conflicts_total`, `_failures_total`,
-`_orphans_removed_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
+`_orphans_removed_total`, `_trigger_errors_total`, `_cleanup_errors_total`), so a lane whose builds all go red or conflict without erroring is
 visible in a scrape. An idle queue keeps the gauge near the poll interval; a stuck one
 (for example a revoked App token) grows it without bound, so alert on it. Tick errors are also logged to stderr at error severity (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), and a metrics listener that fails to bind is retried with backoff (1s doubling to 1m).
 Review gate health: with `-hive-url` a gate that cannot be read (missing or invalid dashboard
@@ -219,7 +219,15 @@ Temp branches are named `prefix/<runid>-<seq>`. On the first tick, a forge imple
 `buzzsaw/integrate` prefix, so a restart mid-build does not leak its branches (and the scratch pull requests behind
 them on Forgejo and Gitea) forever. When a CI dispatch fails and the rollback delete of the temp branch fails too,
 the failure is counted in `buzzsaw_queue_cleanup_errors_total` (and its `buzzsaw_queue_integrate_` counterpart) and
-named in the logged tick error instead of being discarded. Forgejo, Gitea and GitLab do not list refs yet, so an
+named in the logged tick error instead of being discarded. A failed dispatch has its own signal too:
+`buzzsaw_queue_trigger_errors_total` (and its `buzzsaw_queue_integrate_` counterpart) counts every CI trigger the
+queue could not start (a `workflow_dispatch` 422, an EventListener that is down), so it is distinguishable from a forge
+outage in `tick_errors_total`, and `builds_total` counts a batch only once its dispatch started a build, so a trigger
+that fails every batch no longer reads as build progress. The GitHub Actions and Tekton triggers quote a bounded
+prefix (300 bytes) of the error response body in the tick's error log, so the host's reason (a workflow that does not
+declare `workflow_dispatch`, a missing input, an unknown ref) is visible instead of only the status line; each
+credential the adapter sent is redacted first, because a misbehaving endpoint can echo what it was given. The GitLab
+trigger keeps dropping the body: its host can quote the private token in prose. Forgejo, Gitea and GitLab do not list refs yet, so an
 operator must delete orphans there. After a restart PRs lose their original enqueue time (adapters do not set `EnqueuedAt`),
 so ordering falls back to priority, then PR number.
 
