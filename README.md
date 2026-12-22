@@ -67,6 +67,15 @@ Standalone commands: measure, diagnose, size, serve, queue, unstick and loop. `s
 
 To run `serve` for a Hive dashboard panel without building locally, use the published image `ghcr.io/hivecommons/buzzsaw` (built by the image workflow on every push to `main` as `sha-<short>`, and on `v*` tags; `linux/amd64` only). The Kubernetes manifest [`deploy/buzzsaw-serve.yaml`](deploy/buzzsaw-serve.yaml) applies a Deployment and Service for that image. Its header comment carries the setup steps: create the `buzzsaw-github` token secret (read access to Actions on the target repo), then apply the manifest into the hive's namespace. Point the hive at the service with `HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088`.
 
+The metrics those components expose have consumers shipped next to them:
+[`deploy/buzzsaw-alerts.yaml`](deploy/buzzsaw-alerts.yaml) is a PrometheusRule
+alerting on the top serve and queue failure modes (sustained `/readyz` 503, a
+spent GitHub rate budget, failing cache and history writes, queue tick errors,
+a stuck queue, and a lane that lands nothing while holding PRs), and each
+alert links its entry in [`runbooks/`](runbooks/) covering symptom, diagnosis
+and remediation. Operators without prometheus-operator find the same
+expressions in the runbooks, ready to paste into their own stack.
+
 ## More documentation
 
 - [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.

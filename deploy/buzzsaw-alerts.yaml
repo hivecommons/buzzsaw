@@ -1,0 +1,97 @@
+# Alert rules for the failure modes buzzsaw's metrics already expose. Apply
+# into the same namespace as the serve Deployment:
+#   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-alerts.yaml
+# This is a PrometheusRule (prometheus-operator); the operator picks rules up
+# only when their labels match its ruleSelector, so check yours and adjust the
+# labels below if it selects on others. Without prometheus-operator, paste the
+# expressions from the runbooks (runbooks/serve.md, runbooks/queue.md) into
+# your own rule files; they are the same expressions.
+# The queue rules match whichever scrape job carries the queue's
+# -metrics-addr endpoint, and the serve rules the serve /metrics endpoint;
+# both key on metric names only, never on job or instance labels.
+# Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
+# from the Service's endpoints, so a Prometheus scraping through the Service
+# loses the target while the pod is unready. Scrape the pods directly (for
+# example with a ServiceMonitor or pod-target job) if you need this alert to
+# hold through a long outage; the kubelet's readiness probes keep the 503
+# counter growing either way, because they hit the pod, not the Service.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: buzzsaw-alerts
+  labels:
+    app: buzzsaw
+spec:
+  groups:
+    - name: buzzsaw.serve
+      rules:
+        - alert: BuzzsawReadyzFailing
+          expr: sum(increase(buzzsaw_http_requests_total{route="GET /readyz",code="503"}[10m])) > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw serve /readyz answers 503
+            description: Every counted panel is stale or failing to refresh, so readiness is failing (for example a revoked token or a spent rate limit).
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawreadyzfailing
+        - alert: BuzzsawGitHubRateExhausted
+          expr: |
+            (buzzsaw_github_rate_remaining < 100 and buzzsaw_github_rate_reset_seconds > 600)
+            or
+            (buzzsaw_queue_forge_rate_remaining < 100 and buzzsaw_queue_forge_rate_reset_seconds > 600)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw GitHub rate budget at the floor with a distant reset
+            description: The shared token budget is at or below the rate floor (default 100) and the reset is more than 10 minutes away, so every API call waits.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawgithubrateexhausted
+        - alert: BuzzsawCacheSaveErrors
+          expr: increase(buzzsaw_cache_save_errors_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw disk cache writes are failing
+            description: Cache writes are failing (a full or unwritable cache volume); served panels fall back to slower fresh computations.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawcachesaveerrors
+        - alert: BuzzsawHistoryWriteErrors
+          expr: sum by (repo) (increase(buzzsaw_history_write_errors_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw history store writes are failing
+            description: Trend-store writes for the labelled repo are failing (full or read-only cache volume); its panels serve without the history section.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawhistorywriteerrors
+    - name: buzzsaw.queue
+      rules:
+        - alert: BuzzsawQueueTickErrors
+          expr: increase(buzzsaw_queue_tick_errors_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw queue reconcile ticks are erroring
+            description: Ticks are returning errors (forge, auth, network or CI dispatch failure) for the labelled lane.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuetickerrors
+        - alert: BuzzsawQueueStuck
+          expr: buzzsaw_queue_last_tick_success_seconds > 1800
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw queue has not completed a tick in 30 minutes
+            description: No tick has returned without an error for 30 minutes. An idle queue keeps this gauge near the poll interval (default 30 seconds); a stuck one, for example on a spent rate budget, grows it without bound.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuestuck
+        - alert: BuzzsawQueueMergesStalled
+          expr: |
+            buzzsaw_queue_queued > 0
+            and on(lane) (increase(buzzsaw_queue_landed_total[6h]) == 0)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw queue holds PRs but has landed none for 6 hours
+            description: The labelled lane holds admitted PRs while nothing has landed for 6 hours. Review waits are a benign cause; check the review gauges before acting.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuemergesstalled

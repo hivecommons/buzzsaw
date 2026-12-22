@@ -1,0 +1,126 @@
+# Runbook: buzzsaw serve failure modes
+
+Alert rules for these failure modes ship in
+[`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml); each section
+below quotes its rule's expression, so an operator without
+prometheus-operator can paste it into their own stack. All series come from
+the serve `/metrics` endpoint.
+
+## BuzzsawReadyzFailing
+
+```promql
+sum(increase(buzzsaw_http_requests_total{route="GET /readyz",code="503"}[10m])) > 0
+```
+
+**Symptom.** `GET /readyz` answers 503 for more than 10 minutes: every
+counted panel is stale or failing to refresh. The Kubernetes readiness probe
+fails with the same answer, so the pod leaves the Service's endpoints and
+`HIVE_BUZZSAW_URL` consumers see connection errors instead of panels.
+
+**Diagnosis.** `/readyz` fails from cache state only, once every counted
+panel is stale or failing. Counted panels are the `serve --repo` repos when
+set (they refresh from startup and are never evicted), otherwise every panel
+that has computed at least once. Read the refresh picture from `/metrics`:
+
+- `buzzsaw_panel_state{repo}` (0 warming, 1 fresh, 2 stale) and
+  `buzzsaw_panel_last_success_seconds{repo}` name which repos are stale.
+- `buzzsaw_panel_refresh_errors_total{repo}` counts failed refreshes.
+- `buzzsaw_github_rate_remaining` near zero points at a spent rate budget
+  (see [BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted)); an absent
+  series means the budget was never observed, not that it is spent.
+- The request log lines (`level=ERROR ... status=503`) and the refresh error
+  log lines name the failure cause; `kubectl -n <hive-namespace> logs
+  deploy/buzzsaw` shows them.
+
+**Remediation.** Fix the named cause: a revoked or expired token means
+recreating the `buzzsaw-github` secret and restarting the Deployment; a spent
+rate budget means waiting out the reset (the gauge
+`buzzsaw_github_rate_reset_seconds` names it) or moving the serve instance to
+a less-shared token. Panels recover on the next refresh
+(`BUZZSAW_PANEL_REFRESH`, default 10m); readiness follows without a restart.
+
+**Scraping caveat.** While the pod is unready a Prometheus scraping through
+the Service loses the target, so this alert holds only when the pods are
+scraped directly (see the header comment in
+[`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml)). The kubelet's
+readiness probes keep the 503 counter growing either way, because they hit
+the pod, not the Service.
+
+## BuzzsawGitHubRateExhausted
+
+```promql
+(buzzsaw_github_rate_remaining < 100
+  and buzzsaw_github_rate_reset_seconds > 600)
+or
+(buzzsaw_queue_forge_rate_remaining < 100
+  and buzzsaw_queue_forge_rate_reset_seconds > 600)
+```
+
+**Symptom.** The shared GitHub core rate budget is at or below the rate floor
+(`BUZZSAW_RATE_FLOOR`, default 100) for more than 10 minutes with the reset
+more than 10 minutes away. Every API call waits for the reset, so panels go
+stale and the queue's ticks stall without an error.
+
+**Diagnosis.** The two gauges are measured from response headers and omitted
+until a response has carried the rate-limit headers: an absent series means
+the budget has not been observed, not that it is spent. A wait longer than 30
+seconds logs one line naming the wait and the reset time, so a grep for
+`rate` on the log confirms the stall. The second pair of series is
+the queue's own budget (a different process and token when `-app-id` is
+used), which is why the rule covers both.
+
+**Remediation.** Wait out the reset when it is close; the
+`_reset_seconds` gauge names it. Reduce the budget's spend: lower
+`BUZZSAW_JOB_BUDGET` (default 300 job fetches per refresh) or serve fewer
+repos from one instance. For a budget shared with other automation, move
+buzzsaw to its own token. Do not raise the rate floor to make the alert
+quieter; the floor protects the budget.
+
+## BuzzsawCacheSaveErrors
+
+```promql
+increase(buzzsaw_cache_save_errors_total[30m]) > 0
+```
+
+**Symptom.** Disk cache writes have been failing for more than 15 minutes.
+Served panels keep working but every request pays a fresh computation, so
+latency rises and the rate budget spends faster.
+
+**Diagnosis.** The counter is label-free and counts every failed write; the
+log line is rate-limited to one per minute and names the directory
+(`--cache-dir`, `/cache` in
+[`deploy/buzzsaw-serve.yaml`](../deploy/buzzsaw-serve.yaml)). Check the
+volume: the manifest bounds the cache at an `emptyDir` with `sizeLimit: 1Gi`,
+and the cache itself caps entries at `BUZZSAW_DIR_CACHE_MAX` (default 4096),
+so sustained errors mean the volume is full or read-only, not that the entry
+cap was hit.
+
+**Remediation.** Free or repair the volume. On the shipped manifest the cache
+lives on an `emptyDir`, so it dies with the pod: restarting the pod clears
+it, at the cost of the history store that lives under
+`<cache-dir>/history/`. If trend continuity matters, move the cache to a
+persistent volume first (see
+[BuzzsawHistoryWriteErrors](#buzzsawhistorywriteerrors)).
+Cache contents are disposable; history is not.
+
+## BuzzsawHistoryWriteErrors
+
+```promql
+sum by (repo) (increase(buzzsaw_history_write_errors_total[30m])) > 0
+```
+
+**Symptom.** Trend-store writes for the labelled repo have been failing for
+more than 15 minutes. Its panels serve without the history section, so the
+dashboard loses the trend lines.
+
+**Diagnosis.** The store is `<cache-dir>/history/<repo>@<branch>.json`; a
+failed write (full or read-only volume) is logged once per refresh and
+counted here. A store file discarded at startup because it cannot be read or
+parsed is logged once; that loss is visible in the log, not in this counter.
+
+**Remediation.** Free or repair the volume, as for
+[BuzzsawCacheSaveErrors](#buzzsawcachesaveerrors). On restart the store
+backfills from merged PRs and run data (a 24h window value per hour), so a
+short outage costs the buckets in between, not the whole trend; queue and
+review stats are backfilled only where derivable. Keep the cache dir on a
+persistent volume if the trend must survive pod restarts.
