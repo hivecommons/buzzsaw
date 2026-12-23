@@ -5,10 +5,31 @@ Thanks for helping cut CI minutes.
 ## Workflow
 
 1. Fork or branch from `main`. Never commit directly to `main`.
-2. Keep pull requests small and focused. Titles start with an emoji: feature, bug fix, docs, proposal, breaking, other.
+2. Keep pull requests small and focused. Titles start with an emoji: feature, bug fix, docs, proposal, breaking, other. The table below maps each category to its emoji.
 3. Sign every commit with the Developer Certificate of Origin: `git commit -s`.
 4. Run `make check` (build, gofmt, vet, duplication check, tests) before pushing.
 5. Add table-driven tests for new behavior. Use golden files under `testdata/` for output formats, and fake the GitHub client rather than calling the network.
+
+## PR title emoji
+
+The title's leading emoji names the change's category. Use the emoji for
+the category the pull request belongs to:
+
+| Category | Emoji |
+| --- | --- |
+| feature | ✨ sparkles |
+| bug fix | 🐛 bug |
+| docs | 📖 book |
+| proposal | 📝 memo |
+| breaking | ⚠️ warning |
+| other | 🌱 seedling |
+
+Any other leading emoji (for example ♻️ for a pure refactor) signals
+`other`. This table is this repository's own convention; no CI check
+enforces it. The unstick profiles do not take their text from here: the
+`hive` profile lists the emojis hive's `PR Type` gate accepts (a leading
+📝 fails that gate, which asks for 📖 on proposals), and the `default`
+profile defers to the target repository's own convention.
 
 ## Conventions
 
@@ -28,6 +49,19 @@ descriptive (`fixed-memo-cache-cap.md`).
 The fragment body is prose, wrapped to the same width as the rest of the
 documentation: say what changed and why an operator cares, following the
 style of the existing fragments. Docs-only changes need no fragment.
+
+## OpenAPI document
+
+`docs/openapi.json` is generated, not hand-written: the server merges the
+hand-written `docs/openapi.base.json` with `docs/recommendation-schema.json`
+(`internal/server.Spec()`), serves the merged document at `GET /openapi.json`,
+and `buzzsaw serve --print-openapi` prints it without starting a server.
+
+`TestOpenAPIGolden` in `internal/server` compares the checked-in file against
+the generated document on every test run, so `make test` and CI fail when a PR
+edits either source file without regenerating the output. Regenerate it with
+`UPDATE_GOLDEN=1 go test ./internal/server` and commit the updated
+`docs/openapi.json` as part of the same change.
 
 ## Duplication check
 

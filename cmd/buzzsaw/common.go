@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
@@ -23,8 +24,12 @@ func sourceFlags(fs *flag.FlagSet, s *app.Source) {
 	fs.BoolVar(&s.NoCache, "no-cache", false, "disable the local cache")
 }
 
+// signalContext cancels on SIGINT and SIGTERM. SIGTERM is what a Kubernetes
+// rollout or node drain sends; without it registered, the runtime's default
+// action exits the process at once and serve's drain of in-flight requests
+// never runs.
 func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt)
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func writeJSON(w io.Writer, v any) error {

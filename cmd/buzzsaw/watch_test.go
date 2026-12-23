@@ -155,6 +155,86 @@ func TestWatchMetricsExposition(t *testing.T) {
 	}
 }
 
+// TestWatchMetricsHealthz checks the /healthz probe's verdict against the
+// clock: healthy while the last fully successful round is within the bound,
+// 503 with a reason once it is older, and healthy again after the next
+// successful round, so a supervisor sees a run whose rounds hang or fail
+// every time without the process having to die first.
+func TestWatchMetricsHealthz(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	interval := 9 * time.Minute
+	cases := []struct {
+		name string
+		age  time.Duration // clock advance since start
+		// rounds are the ok flags of rounds recorded after the advance, so a
+		// case can leave the signal stale or refresh it.
+		rounds []bool
+		ok     bool
+	}{
+		{name: "last success one interval ago", age: interval, ok: true},
+		{name: "last success just inside the bound", age: watchHealthBound(interval), ok: true},
+		{name: "last success past the bound", age: watchHealthBound(interval) + time.Second, ok: false},
+		{name: "failed rounds do not refresh the signal", age: watchHealthBound(interval) + time.Second,
+			rounds: []bool{false, false}, ok: false},
+		{name: "a successful round recovers the probe", age: watchHealthBound(interval) + time.Second,
+			rounds: []bool{false, true}, ok: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newWatchMetrics("buzzsaw_loop_", bzloop.DefaultAllow, true)
+			clock, advance := fixedWatchClock(start)
+			m.now = clock
+			m.lastOK = start
+			advance(tc.age)
+			for _, ok := range tc.rounds {
+				m.round(nil, false, ok)
+			}
+			ok, detail := m.healthz(watchHealthBound(interval))()
+			if ok != tc.ok {
+				t.Fatalf("healthz = %t (%q), want %t", ok, detail, tc.ok)
+			}
+			if ok != (detail == "ok") {
+				t.Fatalf("detail %q does not match the verdict", detail)
+			}
+			if !ok && !strings.Contains(detail, "bound") {
+				t.Fatalf("unhealthy detail %q does not name the bound", detail)
+			}
+		})
+	}
+}
+
+// TestWatchHealthInterval checks the resolution order behind the /healthz
+// bound: the flag, then the environment, then the default, resolved through
+// unstick.ResolveInterval so the probe window and the round pacing cannot
+// drift apart.
+func TestWatchHealthInterval(t *testing.T) {
+	cases := []struct {
+		name    string
+		flagged time.Duration
+		env     string
+		want    time.Duration
+	}{
+		{name: "flag wins over the environment", flagged: 5 * time.Minute, env: "2m", want: 5 * time.Minute},
+		{name: "environment fills a zero flag", flagged: 0, env: "2m", want: 2 * time.Minute},
+		{name: "default when neither sets one", flagged: 0, want: unstick.DefaultInterval()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env == "" {
+				t.Setenv(unstick.IntervalEnv, "")
+			} else {
+				t.Setenv(unstick.IntervalEnv, tc.env)
+			}
+			if got := watchHealthInterval(tc.flagged); got != tc.want {
+				t.Fatalf("watchHealthInterval(%v) = %v, want %v", tc.flagged, got, tc.want)
+			}
+		})
+	}
+	if got := watchHealthBound(9 * time.Minute); got != 27*time.Minute {
+		t.Fatalf("watchHealthBound(9m) = %v, want 27m", got)
+	}
+}
+
 // TestWatchEventsRound checks the event log: one round event plus one event
 // per apply result, in the queue's event schema so obs.Read parses it.
 func TestWatchEventsRound(t *testing.T) {
@@ -324,6 +404,18 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
+	}
+
+	// the same listener serves the probe: a run whose rounds keep succeeding
+	// answers 200, the signal a supervisor points its liveness check at
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("healthz probe failed: %v", err)
+	}
+	hb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(hb) != "ok\n" {
+		t.Fatalf("/healthz = %d %q, want 200 %q", resp.StatusCode, hb, "ok\n")
 	}
 
 	// the kill switch ends the run, so the test leaves no goroutine behind

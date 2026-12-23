@@ -34,6 +34,13 @@ separately in `job_capacity.self_hosted_min_per_merged_pr`, never folded into
 `compute_cost_per_year_usd`. `--observed-peak-jobs` takes an optional measured
 cross-check, shown as a note next to the modeled estimate.
 
+Every other `buzzsaw size` tuning flag is also accepted over HTTP, as a
+`GET /v1/size` query parameter with underscores in place of dashes
+(`--heads-per-pr` becomes `heads_per_pr`); the served `/openapi.json`
+documents the full list and each override replaces the tier preset's value.
+These three job-count cap flags are CLI only: there is no `job_cap`,
+`self_hosted_capacity` or `observed_peak_jobs` query parameter.
+
 Reference caps (`--job-cap`, shown in `size -h`; a plan can raise them):
 
 | Plan | Typical job cap |

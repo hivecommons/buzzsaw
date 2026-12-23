@@ -4,14 +4,14 @@ Status: proposal, for Hive maintainers to adopt or reject. It is not a Hive PR. 
 
 ## When to run it
 
-- Open PR backlog above a threshold you choose (the drain started at 68), or merges per hour fall below the pace line on the Buzzsaw panel.
+- Open PR backlog above a threshold you choose (the drain started at 68), or merges per hour fall below the pace line on the Buzzsaw panel (the pace line and its objective are defined in [docs/slo.md](slo.md)).
 - A shared CI dependency fails for many PRs at once (Docker Hub buildkit pull failures, runner capability loss, registry 429).
 
 ## Steps
 
 1. **Dry run**: `buzzsaw unstick --repo hivecommons/hive --profile hive > unstick.json`. Read `summary` first: `merge_ready`, `unlockable`, class counts, `budget.stopped`.
 2. **Check the base**: if many PRs are `base-broken`, the cause is not fixed. Fix CI on main first (registry credentials, runner pool); do not rerun.
-3. **Apply one batch**: `buzzsaw unstick ... --apply`. Look at `applied`. Repeat after the interval, or use `--loop` under supervision.
+3. **Apply one batch**: `buzzsaw unstick ... --apply --ack-owner hive`. Look at `applied`. Repeat after the interval, or use `--loop` under supervision. The `hive` profile is governed (`ownership: {governor: hive}`), so `--apply` refuses with an ownership error unless the governor is acknowledged by name: `--ack-owner hive` records that hive's own queue owns red and merge management on the repository. The same acknowledgement can be supplied with `BUZZSAW_UNSTICK_ACK_OWNER=hive`. Like the kill switch in step 5, it is deliberate and explicit, so a scheduled dry run cannot drift into applying (see [Ownership](unstick.md#ownership)).
 4. **Humans handle the rest**: `own-trivial` (retitle with an emoji, rename the changelog fragment, fill template fields, add doc rows), `conflict` (ask the author to rebase), `real-failure` (author fixes tests or coverage), `needs-human` (forks, bot PRs, holds, Dockerfile changes).
 5. **Stop**: create the file named by `BUZZSAW_UNSTICK_KILL_FILE` or set `BUZZSAW_UNSTICK_DISABLE=1`.
 

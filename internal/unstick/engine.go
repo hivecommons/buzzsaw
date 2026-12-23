@@ -55,8 +55,23 @@ func EnvInt(name string, def int) int { return envInt(name, def) }
 // EnvDur reads a positive duration from the environment, or returns def.
 func EnvDur(name string, def time.Duration) time.Duration { return envDur(name, def) }
 
+// ResolveInterval returns the pacing interval after defaults: a positive d
+// stands, else IntervalEnv, else the built-in default. The watch loops size
+// their /healthz probe window from the same resolved value their rounds wait.
+func ResolveInterval(d time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return envDur(IntervalEnv, defaultInterval)
+}
+
 // TTL is the serve-side result cache lifetime.
 func TTL() time.Duration { return envDur(TTLEnv, defaultTTL) }
+
+// DefaultInterval is the pacing interval used when neither the interval flag
+// nor IntervalEnv sets one, so callers can derive bounds from the interval a
+// run actually paces at without repeating the default.
+func DefaultInterval() time.Duration { return defaultInterval }
 
 // Config is one run's settings. Zero values take the environment, then defaults.
 type Config struct {
@@ -89,9 +104,7 @@ func (c *Config) fill() {
 	if c.MaxPerInterval <= 0 {
 		c.MaxPerInterval = envInt(BatchEnv, defaultBatch)
 	}
-	if c.Interval <= 0 {
-		c.Interval = envDur(IntervalEnv, defaultInterval)
-	}
+	c.Interval = ResolveInterval(c.Interval)
 	if c.Budget <= 0 {
 		c.Budget = envInt(BudgetEnv, defaultBudget)
 	}

@@ -267,10 +267,15 @@ func (q *queueFlags) queueConfig(fs *flag.FlagSet, trig citrigger.Trigger) (merg
 }
 
 // serveMetrics exposes the queue's counters until ctx ends; write renders the
-// exposition, for one queue or one endpoint shared by lanes. A listener that
-// fails to bind is retried with backoff rather than dropped, so the queue never
-// runs on unobserved for the rest of the run.
-func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stderr io.Writer) {
+// exposition, for one queue or one endpoint shared by lanes. health, when
+// non-nil, also serves GET /healthz so a supervisor has a probe target that
+// checks the run's own health signal rather than mere process liveness; nil
+// registers no probe, because a /healthz that answers 200 without checking
+// anything would hide exactly the failures the endpoint exists to catch (the
+// queue's probe is issue 298). A listener that fails to bind is retried with
+// backoff rather than dropped, so the queue never runs on unobserved for the
+// rest of the run.
+func serveMetrics(ctx context.Context, addr string, write func(io.Writer), health func() (bool, string), stderr io.Writer) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -279,6 +284,18 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), stder
 		ghapp.WriteMetrics(w)
 		write(w)
 	})
+	if health != nil {
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+			ok, detail := health()
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			if !ok {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprintln(w, detail)
+				return
+			}
+			fmt.Fprintln(w, "ok")
+		})
+	}
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
 	go func() {
 		<-ctx.Done()
@@ -590,7 +607,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if qf.metricsAddr != "" {
-			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures), stderr)
+			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures), nil, stderr)
 		}
 		if g != nil {
 			go integrateLoop(ctx, g, qf.poll, stderr)
@@ -603,7 +620,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	q := mergeq.New(rec, cfg)
 	wireGateLog(q, rec, stderr)
 	if qf.metricsAddr != "" {
-		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures), stderr)
+		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures), nil, stderr)
 	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0
@@ -690,7 +707,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 	if qf.metricsAddr != "" {
-		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(variantsExposition(queues, vs), rotateFailures), stderr)
+		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(variantsExposition(queues, vs), rotateFailures), nil, stderr)
 	}
 	wg.Wait()
 	return 0
