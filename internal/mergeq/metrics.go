@@ -232,3 +232,5 @@ func (p *Partitioned) WritePrometheus(w io.Writer) {
 	}
 	WriteSnapshots(w, snaps...)
 }
+
+func (q *Queue) SinceLastTickSuccess() time.Duration { return q.Snapshot().SinceLastTickSuccess }
