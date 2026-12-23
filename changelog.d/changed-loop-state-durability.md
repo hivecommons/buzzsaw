@@ -18,4 +18,7 @@ that survives the process, via `--state`, `BUZZSAW_LOOP_STATE` or
 a one-replica Deployment (`restartPolicy: Always`, `Recreate` strategy for
 the ReadWriteOnce claim) with the `/healthz` liveness probe on
 `--metrics-addr` and the state file and event log on a PersistentVolumeClaim,
-mirroring the serve manifest's security context and resource limits.
+mirroring the serve manifest's security context and resource limits, with
+`fsGroup: 65532` (`fsGroupChangePolicy: OnRootMismatch`) so the nonroot image
+can write the state file and event log to a root-owned volume, the same
+pattern the serve and queue manifests use.

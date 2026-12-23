@@ -62,6 +62,12 @@ spec:
         kubernetes.io/arch: amd64
       securityContext:
         runAsNonRoot: true
+        # The state PVC mounts root-owned; fsGroup (the distroless nonroot
+        # group, matching the image's USER 65532) lets the process write
+        # the guard state and event log to it. OnRootMismatch skips the
+        # recursive chown of the state files on every pod start.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
