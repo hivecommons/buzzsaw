@@ -4,7 +4,7 @@ Status: proposal, for Hive maintainers to adopt or reject. It is not a Hive PR. 
 
 ## When to run it
 
-- Open PR backlog above a threshold you choose (the drain started at 68), or merges per hour fall below the pace line on the Buzzsaw panel.
+- Open PR backlog above a threshold you choose (the drain started at 68), or merges per hour fall below the pace line on the Buzzsaw panel (the pace line and its objective are defined in [docs/slo.md](slo.md)).
 - A shared CI dependency fails for many PRs at once (Docker Hub buildkit pull failures, runner capability loss, registry 429).
 
 ## Steps

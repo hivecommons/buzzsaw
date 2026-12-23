@@ -52,6 +52,10 @@ type watchMetrics struct {
 	// state is the guard state's size after the last round, nil until set
 	// (unstick keeps none).
 	state *stateSize
+	// stateFresh records that the run started from a missing guard state
+	// file, so a restart that silently reset the guards is distinguishable
+	// from a first run (loop only; unstick keeps no state).
+	stateFresh bool
 	// eventErrs reads the event log's write failure count for the exposition;
 	// nil until a watch log bridges metrics and events, and then the family
 	// reports zero.
@@ -104,6 +108,16 @@ func (m *watchMetrics) recordState(entries, ledger int, bytes int64) {
 	m.state = &stateSize{entries: entries, ledger: ledger, bytes: bytes}
 }
 
+// recordStateFresh records that the run started from a missing guard state
+// file, so the exposition answers whether the guards began empty: with the
+// start warning, an operator can tell a state-losing restart from a first
+// run.
+func (m *watchMetrics) recordStateFresh() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stateFresh = true
+}
+
 // reviewGateError records one round whose review gate could not be read, so
 // the loop failed open and did not hold branch updates.
 func (m *watchMetrics) reviewGateError() {
@@ -135,6 +149,9 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 		m.metric(w, "state_entries", "gauge", "PR entries in the persisted guard state.", float64(m.state.entries))
 		m.metric(w, "state_ledger_entries", "gauge", "Unstick ledger entries in the persisted guard state.", float64(m.state.ledger))
 		m.metric(w, "state_file_bytes", "gauge", "Size of the guard state file in bytes (0 when not yet written).", float64(m.state.bytes))
+	}
+	if m.stateFresh {
+		m.metric(w, "state_fresh_start", "gauge", "The run started from a missing guard state file (1), so re-admit budgets, comment and action dedupe, and the ledger began empty; with the start warning this tells a state-losing restart from a first run.", 1)
 	}
 	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))
 	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.now().Sub(m.lastOK).Seconds())
@@ -188,14 +205,12 @@ func watchHealthBound(interval time.Duration) time.Duration {
 }
 
 // watchHealthInterval resolves the pacing interval a supervised run waits
-// between rounds: the flag value, then the environment, then the default, the
-// same order unstick.Config.fill applies, so /healthz derives its bound from
-// the interval the run actually paces at even when the flag is left at 0.
+// between rounds, so /healthz derives its bound from the interval the run
+// actually paces at even when the flag is left at 0. It is
+// unstick.ResolveInterval, the same resolution unstick.Config.fill applies,
+// so the probe window and the round pacing share one source of truth.
 func watchHealthInterval(flagged time.Duration) time.Duration {
-	if flagged > 0 {
-		return flagged
-	}
-	return unstick.EnvDur(unstick.IntervalEnv, unstick.DefaultInterval())
+	return unstick.ResolveInterval(flagged)
 }
 
 // healthz returns the /healthz probe for a supervised watch run: healthy while

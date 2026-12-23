@@ -132,21 +132,31 @@ func DefaultStatePath(dir, repo string) string {
 
 // LoadState reads path; a missing file is an empty state.
 func LoadState(path string) (*State, error) {
+	st, _, err := LoadStateFresh(path)
+	return st, err
+}
+
+// LoadStateFresh reads path the way LoadState does, and also reports whether
+// the file was missing, so a mutating caller can tell a first run (fresh, the
+// file never existed) from a restart that lost the guards (fresh, but the run
+// is a restart). A lost file resets every in-memory guard: re-admit budgets,
+// comment and action dedupe, and the ledger.
+func LoadStateFresh(path string) (*State, bool, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return NewState(), nil
+		return NewState(), true, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	st := NewState()
 	if err := json.Unmarshal(b, st); err != nil {
-		return nil, fmt.Errorf("loop: state file %s: %w", path, err)
+		return nil, false, fmt.Errorf("loop: state file %s: %w", path, err)
 	}
 	if st.PRs == nil {
 		st.PRs = map[int]*PRState{}
 	}
-	return st, nil
+	return st, false, nil
 }
 
 // Save writes the state atomically.

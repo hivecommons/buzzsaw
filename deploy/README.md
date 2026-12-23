@@ -1,0 +1,237 @@
+# Deploying and releasing buzzsaw
+
+`deploy/` ships two manifests, and both pin an immutable image tag, so what
+runs in the cluster is exactly the commit the pin names:
+
+- `deploy/buzzsaw-serve.yaml`, the read-only panel server (`buzzsaw serve`)
+  for a Hive dashboard;
+- `deploy/buzzsaw-queue.yaml`, the merge queue write path (`buzzsaw queue
+  run`) that batches and lands merges on a real base branch.
+
+This document is the operator release loop for both: first-time setup lives
+in each manifest's header comment, and everything below covers upgrading to
+a new image, verifying the new release, and rolling back, plus how the queue
+Deployment is set up and supervised.
+
+## Pick the image tag
+
+The ci workflow's publish-image job publishes `ghcr.io/hivecommons/buzzsaw` (linux/amd64
+only) in two shapes:
+
+- on every push to `main`, as `sha-<short>`, where `<short>` is the first 7
+  hex characters of the commit SHA (`git rev-parse --short=7 <commit>` in
+  this repository gives the tag for that commit);
+- on `v*` tags, as the tag name itself (`v0.4.0` and so on).
+
+Prefer a `v*` release tag when one exists for the code you want: it names a
+reviewed release and survives `git log` greps. Between releases, use the
+`sha-<short>` tag of the `main` commit being deployed. Either way the tag is
+immutable, so the same pin always deploys the same bytes. How a `v*` tag is
+cut, and where its release notes come from, is documented in
+[`docs/release.md`](../docs/release.md).
+
+## Upgrade
+
+1. Set the pin in `deploy/buzzsaw-serve.yaml` and `deploy/buzzsaw-queue.yaml`
+   to the chosen tag (keep both on the same release, so the panel and the
+   queue observe the same behaviour):
+
+   ```yaml
+   image: ghcr.io/hivecommons/buzzsaw:v0.4.0
+   ```
+
+2. Commit the pin bump. The pin's git history is also how you find the
+   previous tag when you need to roll back, so keep every bump as its own
+   commit.
+
+3. Apply and wait for the rollout:
+
+   ```sh
+   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
+   kubectl -n <hive-namespace> rollout status deploy/buzzsaw
+   kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
+   kubectl -n <namespace> rollout status deploy/buzzsaw-queue
+   ```
+
+The Deployment's readiness probe polls `/readyz` every 10 seconds, so the
+rollout only completes once the new pod answers ready. With `serve --repo`
+configured, `/readyz` answers 503 while the configured repos' panels are
+stale or failing to refresh (for example a revoked token or a spent rate
+limit), so a rollout stuck in NotReady points at the token or the forge
+rather than at the image.
+
+## Verify
+
+From a machine with cluster access, forward the service and check the
+endpoints:
+
+```sh
+kubectl -n <hive-namespace> port-forward deploy/buzzsaw 8088:8088
+curl -fsS localhost:8088/readyz
+curl -fsS localhost:8088/metrics | grep buzzsaw_build_info
+curl -fsS 'localhost:8088/v1/panel?repo=OWNER/REPO'
+```
+
+- `/readyz` answers 200 when the deployment is serving.
+- `/metrics` reports the deployed release as
+  `buzzsaw_build_info{version="<tag>"}` (the ci workflow's publish-image job stamps the build
+  with the same tag it publishes the image under), so the label must match
+  the pin you just set.
+- `/v1/panel?repo=OWNER/REPO` returns fresh panel data for a configured
+  repo. The first request after a restart can answer `state: warming`; the
+  background refresh (`BUZZSAW_PANEL_REFRESH`, default 10m) fills it in, and
+  configured repos refresh from startup.
+
+Also confirm the running pod actually uses the new tag:
+
+```sh
+kubectl -n <hive-namespace> get deploy buzzsaw \
+  -o jsonpath='{.spec.template.spec.containers[0].image}'
+```
+
+## Roll back
+
+Because image tags are immutable per commit, reverting the pin and
+re-applying is deterministic: the previous tag deploys the exact previous
+bytes.
+
+1. Find the previous tag in the manifest's history:
+
+   ```sh
+   git log -p -- deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml
+   ```
+
+2. Set the pin back to that tag, commit, and re-apply:
+
+   ```sh
+   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
+   kubectl -n <hive-namespace> rollout status deploy/buzzsaw
+   kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
+   kubectl -n <namespace> rollout status deploy/buzzsaw-queue
+   ```
+
+For an immediate mitigation before the pin revert lands, `kubectl -n
+<hive-namespace> rollout undo deploy/buzzsaw` (or `kubectl -n <namespace>
+rollout undo deploy/buzzsaw-queue`) returns the Deployment to its previous
+revision. Follow it with the pin revert anyway, so the manifest in git
+remains the record of what is running.
+
+## The merge queue Deployment
+
+`deploy/buzzsaw-queue.yaml` runs `buzzsaw queue run` as a single-replica
+Deployment with `restartPolicy: Always`. The queue runs until interrupted
+(`-duration 0` is the default), so the pod is the supervision: a crashed or
+evicted pod is replaced and the next tick rebuilds its view from forge
+state, losing nothing lasting (`docs/reference-architecture.md`, "Failure
+domains and scaling path"). There is no HTTP probe, because the queue
+serves `/metrics` but no `/healthz` yet (that endpoint is issue 298); the
+run's health reaches the alert rules in `deploy/buzzsaw-alerts.yaml`
+through the metrics instead, and a pod that crash-loops is visible as
+restarts on the Deployment itself.
+
+### First-time setup
+
+1. Read `docs/ci-triggers.md` first: CI must start on `buzzsaw/queue/**`
+   temp refs and report a status on the temp commit, or builds stay pending
+   and the batches behind them wait (the stuck-queue alert in
+   `deploy/buzzsaw-alerts.yaml` is what surfaces it).
+
+2. Edit the container args in the manifest: `-repo OWNER/REPO`, `-base` and
+   `-required-checks` (the checks CI writes on the temp commit). The queue
+   has no default repository, so the manifest does not apply as-is.
+
+3. Create the forge token secret. The queue needs write access (merge the
+   batch, comment on PRs), a wider scope than the serve panel's read token,
+   so it is a separate secret from the panel's:
+
+   ```sh
+   kubectl -n <namespace> create secret generic buzzsaw-queue-github \
+     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+   ```
+
+   Prefer a dedicated token scoped to contents, pull_requests and issues
+   write over a personal token with full access.
+
+4. Apply and watch the first ticks:
+
+   ```sh
+   kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
+   kubectl -n <namespace> rollout status deploy/buzzsaw-queue
+   kubectl -n <namespace> logs deploy/buzzsaw-queue
+   ```
+
+### Shadow first: a read-only soak
+
+Before letting the queue mutate anything, the same pod can run the
+read-only variant: replace the `run` arg with `shadow` (plus `-variants`
+if you want other virtual queue shapes) and re-apply. The pod then runs
+virtual queues against the live repo with the same token, event log and
+metrics wiring, and nothing it does reaches the forge as a write. Soak it
+for a poll cycle or a day, check `/metrics` and the event log below, then
+switch the arg back to `run` and re-apply. `queue shadow` supports
+`-forge github` only.
+
+### Authentication
+
+The default wiring reads the forge token from the `GITHUB_TOKEN` variable
+(the queue adapter's default for the github forge) backed by the
+`buzzsaw-queue-github` secret. On GitHub, App auth is the recommended
+shape: create a GitHub App with contents, pull_requests and issues write
+plus checks, statuses and metadata read, then mount its private key as a
+secret and set the App id:
+
+```sh
+kubectl -n <namespace> create secret generic buzzsaw-queue-app-key \
+  --from-file=app-key.pem=app.pem
+```
+
+Uncomment the `app-key` volume, its mount and the `BUZZSAW_APP_ID` variable
+in the manifest, and add `-app-key-file /secrets/app-key.pem` to the args.
+The queue then mints and refreshes short-lived installation tokens scoped
+to `-repo` (`docs/reference-architecture.md`, "Security"). For forgejo,
+gitea or gitlab, name the forge's token variable (`FORGEJO_TOKEN` and
+similar) instead and add `-forge` to the args.
+
+### The event log and its volume
+
+The `-events` audit trail (schema in `docs/event-log.md`) is the durable
+record of what the run did: `queue report` summarises it, and a kept trail
+is read by hand after an incident. The manifest writes it to a
+PersistentVolumeClaim so it survives pod replacement, bounded by rotation:
+`-events-rotate-bytes 536870912` (512 MiB, the default) with
+`-events-rotate-keep 2` old files kept is 1536 MiB at the cap, which the 2Gi
+claim sizes with headroom. Check the growth rate with
+`buzzsaw_queue_event_log_bytes_total` on `/metrics`, and feed a rotated file
+to `queue report` by hand when you need the older window.
+
+### Metrics
+
+The manifest sets `-metrics-addr 0.0.0.0:9102`. The queue alert rules in
+`deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a lane landing
+nothing) match whichever scrape job carries this endpoint, so point your
+scrape config at the pods: a pod-target job, or a Service selecting
+`app: buzzsaw-queue` on port 9102 if you scrape through Services. To read
+the endpoint by hand:
+
+```sh
+kubectl -n <namespace> port-forward deploy/buzzsaw-queue 9102:9102
+curl -fsS localhost:9102/metrics | grep buzzsaw_queue_tick_errors_total
+```
+
+`buzzsaw_queue_last_tick_success_seconds` is the run's own health signal:
+how long ago the last tick succeeded. `buzzsaw_build_info{version="<tag>"}`
+must match the image pin.
+
+### Stop or pause the queue
+
+Scaling the Deployment to zero stops the queue; the in-flight tick's forge
+calls are cancelled on SIGTERM and the loop exits. Nothing in the repository
+holds queue state, so a paused queue simply stops batching: labelled PRs
+wait, and unlabelled merges proceed outside the queue as usual.
+
+```sh
+kubectl -n <namespace> scale deploy/buzzsaw-queue --replicas=0
+```
+
+The events PVC is not deleted with the Deployment; delete it by name when
+you decommission the queue for good and no longer need the audit trail.

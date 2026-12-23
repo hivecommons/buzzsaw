@@ -72,6 +72,14 @@ The cool-down applies to an unchanged head. A new head from the author skips it,
 
 Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under the user cache directory). Per PR it keeps re-admit count, last admit time, ejection head and time, touch head and time, comment keys, the parked flag and the append-only ledger. Only `--apply` saves it.
 
+The state file is the only thing that makes the guards hold across restarts, so on a supervised `--apply --watch` run it must live on storage that survives the process: name a file on a persistent volume with `--state` or `BUZZSAW_LOOP_STATE`, or point `--cache-dir` at one. The default, the user cache directory, sits inside the container filesystem in a container run and is lost with the pod. A restart that loses the file starts from an empty state, which resets, per PR:
+
+- the re-admit budget, so a PR that already spent it gets a full new budget before it is parked again;
+- the comment and action dedupe, so the same diagnosis comment and the same unstick action (for example update-branch) are repeated on the same head;
+- the ledger, so later merges can no longer be credited to unstick actions.
+
+Only parking partially survives a lost file, because the park label lives on the forge too. A missing state file on an `--apply` run is therefore visible rather than silent: the loop logs one warning at start naming the path, and `buzzsaw_loop_state_fresh_start` reports 1 on `/metrics` for the rest of the run, so an operator can tell a state-losing restart (the file was there yesterday) from a first run (it never was). `deploy/buzzsaw-loop.yaml` is the supervised-run contract: a Deployment with `restartPolicy: Always`, a `/healthz` liveness probe on `--metrics-addr`, and the state file on a PersistentVolumeClaim.
+
 ## Observability
 
 `--watch --apply` with the default interval can run for hours, and the per-round JSON report on stdout is a snapshot: nothing aggregates rounds over time. Two flags close that gap, both reusing the queue's machinery:
@@ -82,6 +90,8 @@ Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under
   - `actions_applied_total{action}` and `action_failures_total{action}` (counters): apply results by action. The label set is the closed action list (`admit`, `readmit`, `rerun-failed`, `update-branch`, `comment`, `park`), stated once with zeros so scrapes stay stable.
   - `action_warnings_total{action}` (counter): side-effect failures on applied actions, the failures the round report records as warnings.
   - `review_gate_errors_total` (counter): rounds where the review gate could not be read and branch updates were not held.
+  - `state_entries`, `state_ledger_entries` and `state_file_bytes` (gauges): the persisted guard state's footprint after the last round, so unbounded growth is visible before the file becomes a problem.
+  - `state_fresh_start` (gauge): 1 when the run started from a missing guard state file, so a restart that reset the re-admit budgets, the comment and action dedupe, and the ledger is distinguishable from a first run; stated only on a run that started empty (see State).
   - `killed` (gauge): the kill switch at the last round.
   - `last_round_success_seconds` (gauge, measured at exposition): seconds since the last round that collected and applied without error; it grows from start, so a stalled or thrashing loop is distinguishable from a productive one from outside the process.
 - `--events FILE` appends the governor's history as JSON lines in the queue's event schema (`internal/mergeq/obs`, variant `loop`; field-level reference: [event-log.md](event-log.md)): one `round` event per round and one `action` event per apply result, so the history survives the process the way the queue's does. `-` writes to stdout. The file is bounded like the queue's: it rotates at 512 MiB (two old files kept), the same defaults `buzzsaw queue run` ships. A rotation that fails leaves writing in the old file and is counted in `buzzsaw_events_rotate_failures_total` on `/metrics`, with one stderr line a minute at most naming the error. A write that fails (disk full, volume unmounted) does not stop the run or the log: later events are still attempted, each failure is counted in `buzzsaw_loop_event_log_errors_total` on `/metrics`, and the first failure plus at most one a minute go to stderr naming the variant and the error.

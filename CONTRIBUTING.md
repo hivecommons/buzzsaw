@@ -50,6 +50,26 @@ The fragment body is prose, wrapped to the same width as the rest of the
 documentation: say what changed and why an operator cares, following the
 style of the existing fragments. Docs-only changes need no fragment.
 
+Fragments are consumed at release time: `make changelog VERSION=vX.Y.Z`
+folds every fragment into `docs/release-notes-vX.Y.md` (a patch release
+gets its own `docs/release-notes-vX.Y.Z.md`) and deletes the consumed
+files, and `make lint` fails when a fragment is misnamed, empty, or still
+present from before the latest `v*` tag. The full procedure, including
+what a `v*` tag triggers, is in [`docs/release.md`](docs/release.md).
+
+## OpenAPI document
+
+`docs/openapi.json` is generated, not hand-written: the server merges the
+hand-written `docs/openapi.base.json` with `docs/recommendation-schema.json`
+(`internal/server.Spec()`), serves the merged document at `GET /openapi.json`,
+and `buzzsaw serve --print-openapi` prints it without starting a server.
+
+`TestOpenAPIGolden` in `internal/server` compares the checked-in file against
+the generated document on every test run, so `make test` and CI fail when a PR
+edits either source file without regenerating the output. Regenerate it with
+`UPDATE_GOLDEN=1 go test ./internal/server` and commit the updated
+`docs/openapi.json` as part of the same change.
+
 ## Duplication check
 
 `make lint` runs the pinned `dupl` tool on Go files, including tests, with a
