@@ -1,5 +1,5 @@
 The deploy manifest is now validated in CI. `deploy/buzzsaw-serve.yaml`
-pins the served image by hand (`sha-<short>` from the image workflow), but
+pins the served image by hand (`sha-<short>` from the `publish-image` job), but
 no check ever looked at it: a pull request that broke the deployment
 artifact, an invalid manifest, or a pin to
 a tag that was never published, passed every check and only failed later at

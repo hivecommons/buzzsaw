@@ -243,6 +243,46 @@ func TestCheckDriftFailsOnSurvivingFragment(t *testing.T) {
 	}
 }
 
+func TestCheckDriftIgnoresTagBeingBuilt(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	commit := func(msg string) {
+		gitRun(t, dir, "add", "-A")
+		gitRun(t, dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", msg)
+	}
+	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-old.md"), "consumed by v0.4.0")
+	gitRun(t, dir, "init")
+	commit("old fragment")
+	gitRun(t, dir, "tag", "v0.4.0")
+	if err := os.Remove(filepath.Join(dir, fragmentDir, "fixed-old.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-new.md"), "lands in v0.5.0")
+	commit("consume old, add new")
+	// v0.5.0 is cut before its notes PR, so its fragment is still in the
+	// tree. Outside a build of that tag, the fragment is drift.
+	gitRun(t, dir, "tag", "v0.5.0")
+	t.Setenv("GITHUB_REF_TYPE", "branch")
+	t.Setenv("GITHUB_REF_NAME", "v0.5.0")
+	err := checkDrift(dir, []string{"fixed-new.md"})
+	if err == nil || !strings.Contains(err.Error(), "v0.5.0") {
+		t.Fatalf("err = %v, want fixed-new.md reported against v0.5.0", err)
+	}
+	// CI building the v0.5.0 tag compares against v0.4.0 instead.
+	t.Setenv("GITHUB_REF_TYPE", "tag")
+	if err := checkDrift(dir, []string{"fixed-new.md"}); err != nil {
+		t.Fatalf("err = %v, want nil while building the tag itself", err)
+	}
+	// A fragment that also survived v0.4.0 is still drift during that build.
+	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-old.md"), "survived v0.4.0")
+	err = checkDrift(dir, []string{"fixed-new.md", "fixed-old.md"})
+	if err == nil || !strings.Contains(err.Error(), "fixed-old.md") || strings.Contains(err.Error(), "fixed-new.md") {
+		t.Fatalf("err = %v, want only fixed-old.md reported against v0.4.0", err)
+	}
+}
+
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", "-C", dir)

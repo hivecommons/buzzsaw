@@ -10,7 +10,7 @@
 // files) and the consumed fragments are deleted. A patch release (vX.Y.Z
 // with Z above 0) gets its own file, docs/release-notes-vX.Y.Z.md. With -o
 // the notes go to that path instead and the fragments stay, which is how
-// the image workflow builds a release body for a tag without committing to
+// the ci workflow's release job builds a release body for a tag without committing to
 // the repository.
 //
 // Check mode is the lint gate:
@@ -123,18 +123,29 @@ func checkFragments(dir string) error {
 
 // checkDrift fails when a fragment that already existed at the latest v*
 // tag is still present: that fragment survived the release it should have
-// been folded into. Git failures (no repository, shallow checkout without
-// tags) skip the drift check with a note instead of failing, so the lint
-// gate stays usable everywhere.
+// been folded into. On a tag push CI builds that very tag (GitHub Actions
+// sets GITHUB_REF_TYPE=tag and GITHUB_REF_NAME to it), so that tag is left
+// out of the comparison: its fragments are the ones the release is about
+// to fold in, not drift. Git
+// failures (no repository, shallow checkout without tags) skip the drift
+// check with a note instead of failing, so the lint gate stays usable
+// everywhere.
 func checkDrift(dir string, names []string) error {
 	tags, err := git(dir, "tag", "--list", "v*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "assemble-changelog: git tag failed (%v), skipping release drift check\n", err)
 		return nil
 	}
+	var building string
+	if os.Getenv("GITHUB_REF_TYPE") == "tag" {
+		building = os.Getenv("GITHUB_REF_NAME")
+	}
 	var latest string
 	var latestV [3]int
 	for _, tag := range strings.Fields(tags) {
+		if tag == building {
+			continue
+		}
 		v, ok := parseVersion(tag)
 		if !ok {
 			continue

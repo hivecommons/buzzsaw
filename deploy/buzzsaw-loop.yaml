@@ -15,7 +15,8 @@
 # restarts on failure by way of a Deployment, /healthz fails when the last
 # successful round is stale, and a restart from a missing state file says
 # so on stderr and in buzzsaw_loop_state_fresh_start on /metrics.
-# Image tags are published by the image workflow as sha-<short>.
+# Image tags are published by the ci workflow's publish-image job as
+# sha-<short>, only after build, lint and tests pass.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

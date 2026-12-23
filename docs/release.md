@@ -46,10 +46,10 @@ git tag v0.5.0 <merge-commit>
 git push origin v0.5.0
 ```
 
-Pushing a `v*` tag triggers `.github/workflows/image.yml`:
+Pushing a `v*` tag triggers `.github/workflows/ci.yml`:
 
-- the `publish` job builds and pushes `ghcr.io/hivecommons/buzzsaw` with
-  the tag name;
+- the `publish-image` job builds and pushes `ghcr.io/hivecommons/buzzsaw`
+  with the tag name, only after build, lint and tests pass on the tag;
 - the `release` job creates the GitHub release for the tag. Its body is
   the notes file for that version (`docs/release-notes-vX.Y.md`, or
   `docs/release-notes-vX.Y.Z.md` for a patch release) when the notes PR
@@ -64,7 +64,10 @@ Pushing a `v*` tag triggers `.github/workflows/image.yml`:
 `make lint` on every PR. The check fails when a fragment is misnamed or
 empty, and when a fragment that already existed at the latest `v*` tag is
 still present, which means a release was cut without consuming it. Fix
-that by assembling the notes for the next release as above. The drift
+that by assembling the notes for the next release as above. When CI runs
+on a `v*` tag push, that tag is left out of the comparison, so a tag cut
+before its notes PR does not report its own fragments as drift and the
+`release` job can still assemble its body from them. The drift
 comparison needs the release tags, so CI fetches them (`fetch-tags` on
 the checkout step); without tags available the check skips the drift part
 with a note and still validates fragment naming.

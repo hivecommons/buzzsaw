@@ -12,8 +12,9 @@
 # The pod template's prometheus.io annotations let annotation-based collectors
 # find the /metrics exposition on port 8088; see the README Deploy section.
 #
-# Image tags are published by the image workflow as sha-<short> (and as the tag
-# name on v* tags). Upgrading to a new tag, verifying the release and rolling
+# Image tags are published by the ci workflow's publish-image job as
+# sha-<short> (and as the tag name on v* tags), only after build, lint and
+# tests pass. Upgrading to a new tag, verifying the release and rolling
 # back are documented in deploy/README.md. The pin must name an image built from
 # a commit that already has every flag in args: serve parses with
 # flag.ContinueOnError and exits on an unknown flag, so an image older than a

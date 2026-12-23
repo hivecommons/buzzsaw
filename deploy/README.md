@@ -15,7 +15,7 @@ Deployment is set up and supervised.
 
 ## Pick the image tag
 
-The image workflow publishes `ghcr.io/hivecommons/buzzsaw` (linux/amd64
+The ci workflow's publish-image job publishes `ghcr.io/hivecommons/buzzsaw` (linux/amd64
 only) in two shapes:
 
 - on every push to `main`, as `sha-<short>`, where `<short>` is the first 7
@@ -74,7 +74,7 @@ curl -fsS 'localhost:8088/v1/panel?repo=OWNER/REPO'
 
 - `/readyz` answers 200 when the deployment is serving.
 - `/metrics` reports the deployed release as
-  `buzzsaw_build_info{version="<tag>"}` (the image workflow stamps the build
+  `buzzsaw_build_info{version="<tag>"}` (the ci workflow's publish-image job stamps the build
   with the same tag it publishes the image under), so the label must match
   the pin you just set.
 - `/v1/panel?repo=OWNER/REPO` returns fresh panel data for a configured
