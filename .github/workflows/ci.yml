@@ -45,13 +45,16 @@ jobs:
       - name: Check the pinned image tag resolves in ghcr
         run: |
           set -euo pipefail
-          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:[^[:space:]]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2-)"
+          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:[^[:space:]]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2- || true)"
           if [ -z "$pin" ]; then
             echo "deploy/buzzsaw-serve.yaml pins no ghcr.io/hivecommons/buzzsaw image tag" >&2
             exit 1
           fi
           echo "Pinned image tag (measured): $pin"
-          token="$(curl -sf 'https://ghcr.io/token?scope=repository:hivecommons/buzzsaw:pull' | jq -r .token)"
+          if ! token="$(curl -sf 'https://ghcr.io/token?scope=repository:hivecommons/buzzsaw:pull' | jq -r .token)"; then
+            echo "could not get an anonymous ghcr pull token" >&2
+            exit 1
+          fi
           curl -sf -o /dev/null \
             -H "Authorization: Bearer $token" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json" \
@@ -63,7 +66,7 @@ jobs:
       - name: Check the pinned short sha is reachable from main
         run: |
           set -euo pipefail
-          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:sha-[0-9a-f]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2-)"
+          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:sha-[0-9a-f]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2- || true)"
           if [ -z "$pin" ]; then
             echo "no sha-<short> pin found; the reachability check covers sha pins only"
             exit 0

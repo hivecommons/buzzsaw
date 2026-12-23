@@ -1,7 +1,7 @@
 The deploy manifest is now validated in CI. `deploy/buzzsaw-serve.yaml`
 pins the served image by hand (`sha-<short>` from the image workflow), but
 no check ever looked at it: a pull request that broke the deployment
-artifact, an invalid manifest, a renamed `serve` flag in `args`, or a pin to
+artifact, an invalid manifest, or a pin to
 a tag that was never published, passed every check and only failed later at
 `kubectl apply` or as an `ImagePullBackOff` on rollout (the pin to
 `sha-e3e6378`, whose image build had failed, shipped exactly this way). The
