@@ -22,7 +22,10 @@ consumes them, and cuts the tag.
    which groups every fragment in `changelog.d/` under Added, Changed and
    Fixed headings in `docs/release-notes-v0.5.md` (major.minor, the shape
    the existing notes files use) and deletes the fragments it folded in.
-   It refuses to overwrite a notes file that already exists.
+   It refuses to overwrite a notes file that already exists. A patch
+   release (`vX.Y.Z` with `Z` above 0) gets its own notes file:
+   `make changelog VERSION=v0.5.1` writes `docs/release-notes-v0.5.1.md`
+   and leaves `docs/release-notes-v0.5.md` untouched.
 
 3. Read the assembled notes before opening the PR. Fragments are written
    by the author of each change, so edit for flow, fix wording that reads
@@ -48,10 +51,12 @@ Pushing a `v*` tag triggers `.github/workflows/image.yml`:
 - the `publish` job builds and pushes `ghcr.io/hivecommons/buzzsaw` with
   the tag name;
 - the `release` job creates the GitHub release for the tag. Its body is
-  `docs/release-notes-vX.Y.md` when the notes PR landed before the tag,
-  and otherwise the same assembly run directly on the fragments in the
-  tag (nothing is committed back). The job fails when neither exists, so
-  a tag cut with no notes at all is visible instead of silent.
+  the notes file for that version (`docs/release-notes-vX.Y.md`, or
+  `docs/release-notes-vX.Y.Z.md` for a patch release) when the notes PR
+  landed before the tag, and otherwise the same assembly run directly on
+  the fragments in the tag (nothing is committed back). The job fails
+  when neither exists, so a tag cut with no notes at all is visible
+  instead of silent.
 
 ## Drift check
 

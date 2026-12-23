@@ -7,9 +7,11 @@
 //
 // Every fragment is grouped under its category heading in
 // docs/release-notes-v0.5.md (major.minor, matching the existing notes
-// files) and the consumed fragments are deleted. With -o the notes go to
-// that path instead and the fragments stay, which is how the image workflow
-// builds a release body for a tag without committing to the repository.
+// files) and the consumed fragments are deleted. A patch release (vX.Y.Z
+// with Z above 0) gets its own file, docs/release-notes-vX.Y.Z.md. With -o
+// the notes go to that path instead and the fragments stay, which is how
+// the image workflow builds a release body for a tag without committing to
+// the repository.
 //
 // Check mode is the lint gate:
 //
@@ -41,6 +43,10 @@ const fragmentDir = "changelog.d"
 // notes files already use.
 const notesFileFormat = "docs/release-notes-v%d.%d.md"
 
+// patchNotesFileFormat is the notes file of a patch release (vX.Y.Z with Z
+// above 0), so it never collides with the notes of the release it patches.
+const patchNotesFileFormat = "docs/release-notes-v%d.%d.%d.md"
+
 // categoryPrefixes are the fragment filename categories, in assembly order.
 var categoryPrefixes = []string{"added", "changed", "deprecated", "fixed", "removed", "security"}
 
@@ -49,10 +55,11 @@ var fragmentName = regexp.MustCompile(`^(?:` + strings.Join(categoryPrefixes, "|
 var versionRe = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$`)
 
 type options struct {
-	dir     string
-	version string
-	out     string
-	check   bool
+	dir       string
+	version   string
+	out       string
+	check     bool
+	notesPath bool
 }
 
 func main() {
@@ -61,6 +68,7 @@ func main() {
 	flag.StringVar(&opts.version, "version", "", "release being cut, vX.Y or vX.Y.Z (assemble mode)")
 	flag.StringVar(&opts.out, "o", "", "write the assembled notes to this path (or - for stdout) instead of docs/release-notes-vX.Y.md, and keep the fragments")
 	flag.BoolVar(&opts.check, "check", false, "check fragment naming and release drift instead of assembling")
+	flag.BoolVar(&opts.notesPath, "notes-path", false, "print the notes file path for -version and exit")
 	flag.Parse()
 	if err := run(opts); err != nil {
 		log.Fatal(err)
@@ -73,6 +81,14 @@ func run(opts options) error {
 			return fmt.Errorf("-check takes no -version or -o")
 		}
 		return checkFragments(opts.dir)
+	}
+	if opts.notesPath {
+		rel, err := notesPathFor(opts.version)
+		if err != nil {
+			return err
+		}
+		fmt.Println(rel)
+		return nil
 	}
 	return assemble(opts.dir, opts.version, opts.out)
 }
@@ -159,6 +175,9 @@ func notesPathFor(version string) (string, error) {
 	v, ok := parseVersion(version)
 	if !ok {
 		return "", fmt.Errorf("-version must look like vX.Y or vX.Y.Z, got %q", version)
+	}
+	if v[2] > 0 {
+		return fmt.Sprintf(patchNotesFileFormat, v[0], v[1], v[2]), nil
 	}
 	return fmt.Sprintf(notesFileFormat, v[0], v[1]), nil
 }

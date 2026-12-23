@@ -1,7 +1,8 @@
 Releases: changelog fragments now have an assembly step, and `v*` tags cut
 a GitHub release. `make changelog VERSION=vX.Y.Z` folds every
 `changelog.d/` fragment into `docs/release-notes-vX.Y.md` (grouped into
-Added, Changed and Fixed sections) and deletes the fragments it consumed,
+Added, Changed and Fixed sections; a patch release gets its own
+`docs/release-notes-vX.Y.Z.md`) and deletes the fragments it consumed,
 so the notes an operator reads between releases can no longer rot unseen in
 the fragment directory. `make lint` now fails when a fragment is misnamed,
 empty, or still present from before the latest `v*` tag, which keeps
