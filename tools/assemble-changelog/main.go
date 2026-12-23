@@ -153,12 +153,22 @@ func checkDrift(dir string, names []string) error {
 	return nil
 }
 
+// notesPathFor returns the notes file for a release, relative to the
+// repository root.
+func notesPathFor(version string) (string, error) {
+	v, ok := parseVersion(version)
+	if !ok {
+		return "", fmt.Errorf("-version must look like vX.Y or vX.Y.Z, got %q", version)
+	}
+	return fmt.Sprintf(notesFileFormat, v[0], v[1]), nil
+}
+
 // assemble folds every fragment into the release notes for version and
 // deletes the fragments, unless out names another destination.
 func assemble(dir, version, out string) error {
-	v, ok := parseVersion(version)
-	if !ok {
-		return fmt.Errorf("-version must look like vX.Y or vX.Y.Z, got %q", version)
+	rel, err := notesPathFor(version)
+	if err != nil {
+		return err
 	}
 	names, err := fragmentNames(dir)
 	if err != nil {
@@ -183,7 +193,7 @@ func assemble(dir, version, out string) error {
 	notesPath := out
 	consume := false
 	if notesPath == "" {
-		notesPath = filepath.Join(dir, fmt.Sprintf(notesFileFormat, v[0], v[1]))
+		notesPath = filepath.Join(dir, rel)
 		consume = true
 		if _, err := os.Stat(notesPath); err == nil {
 			return fmt.Errorf("%s already exists", notesPath)

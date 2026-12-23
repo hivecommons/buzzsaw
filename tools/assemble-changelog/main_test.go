@@ -66,7 +66,8 @@ func TestAssembleVersionNames(t *testing.T) {
 	}{
 		{"v0.5.0", "docs/release-notes-v0.5.md"},
 		{"v0.5", "docs/release-notes-v0.5.md"},
-		{"v1.20.3", "docs/release-notes-v1.20.md"},
+		{"v1.20.3", "docs/release-notes-v1.20.3.md"},
+		{"v1.20.0", "docs/release-notes-v1.20.md"},
 	} {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, fragmentDir, "fixed-one.md"), "one fix")
@@ -76,6 +77,53 @@ func TestAssembleVersionNames(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(tc.want))); err != nil {
 			t.Errorf("version %s: %v", tc.version, err)
 		}
+	}
+}
+
+func TestNotesPathFor(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    string
+	}{
+		{"v0.5", "docs/release-notes-v0.5.md"},
+		{"v0.5.0", "docs/release-notes-v0.5.md"},
+		{"v0.5.1", "docs/release-notes-v0.5.1.md"},
+		{"v1.20.3", "docs/release-notes-v1.20.3.md"},
+	} {
+		got, err := notesPathFor(tc.version)
+		if err != nil {
+			t.Errorf("notesPathFor(%q): %v", tc.version, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("notesPathFor(%q) = %q, want %q", tc.version, got, tc.want)
+		}
+	}
+	if _, err := notesPathFor("v5"); err == nil {
+		t.Error(`notesPathFor("v5") succeeded, want error`)
+	}
+}
+
+func TestAssemblePatchReleaseGetsOwnNotesFile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "docs", "release-notes-v0.5.md"), "v0.5.0 notes")
+	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-one.md"), "one fix")
+	if err := assemble(dir, "v0.5.1", ""); err != nil {
+		t.Fatalf("assemble v0.5.1 beside the v0.5 notes: %v", err)
+	}
+	patch, err := os.ReadFile(filepath.Join(dir, "docs", "release-notes-v0.5.1.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(patch), "one fix") {
+		t.Errorf("patch notes = %q, want the fragment text", patch)
+	}
+	minor, err := os.ReadFile(filepath.Join(dir, "docs", "release-notes-v0.5.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(minor) != "v0.5.0 notes" {
+		t.Errorf("v0.5 notes = %q, want them untouched", minor)
 	}
 }
 
