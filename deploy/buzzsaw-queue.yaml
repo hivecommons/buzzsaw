@@ -1,0 +1,231 @@
+# Buzzsaw queue: the merge queue write path as a supervised pod. Apply into
+# the target namespace:
+#   kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
+# Unlike buzzsaw-serve.yaml (the read-only panel), this Deployment runs
+# "buzzsaw queue run", which lands merges on a real base branch through
+# temporary branches. Read docs/ci-triggers.md first: CI must start on
+# buzzsaw/queue/** temp refs and report a status on the temp commit, or
+# builds stay pending and the batches behind them wait (the stuck-queue
+# alert in deploy/buzzsaw-alerts.yaml is what surfaces it).
+#
+# Before applying, edit the container args:
+#   1. -repo OWNER/REPO and -base BRANCH name the repository and base branch
+#      the queue lands on (the queue has no default repo).
+#   2. -required-checks names the checks CI writes on the temp commit; with
+#      it empty a commit with only some checks reported looks green, so name
+#      them or publish one aggregate job (docs/ci-triggers.md, "Reporting
+#      back").
+# Then create the forge token secret. The queue needs write access (merge the
+# batch, comment on PRs), a wider scope than the serve panel's read token:
+#   kubectl -n <namespace> create secret generic buzzsaw-queue-github \
+#     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+# Prefer a dedicated token scoped to contents, pull_requests and issues write
+# over a personal token with full access. On GitHub, App auth is the
+# recommended shape instead of a long-lived token: see the commented
+# buzzsaw-queue-app-key block below and the security section of
+# docs/reference-architecture.md.
+#
+# Safe first step: the queue also runs read-only. Replace the "run" arg with
+# "shadow" (plus -variants if wanted) and the same pod, token, event log and
+# metrics wiring observes virtual queues against the live repo without
+# mutating anything; soak it, watch /metrics and the event log, then switch
+# the arg back to "run". deploy/README.md covers the full procedure.
+#
+# The event log volume is a PersistentVolumeClaim (buzzsaw-queue-events, 2Gi,
+# ReadWriteOnce) so the -events audit trail and its rotated predecessors
+# survive pod replacement. Rotation bounds the volume:
+# -events-rotate-bytes 512 MiB (the default, spelled out here) times
+# -events-rotate-keep 2 old files plus the current file is 1536 MiB at the
+# cap, so 2Gi leaves headroom. Without a PVC, swap the volume for an emptyDir
+# (commented alternative in the volumes block) and accept the tradeoff: every
+# pod deletion wipes the audit trail the queue report and incident reviews
+# read. Image tags and the upgrade, verify and rollback loop are documented
+# in deploy/README.md; the pin below matches deploy/buzzsaw-serve.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: buzzsaw-queue-events
+  labels:
+    app: buzzsaw-queue
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # Sized for the rotation cap plus headroom, see the header comment.
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buzzsaw-queue
+  labels:
+    app: buzzsaw-queue
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: buzzsaw-queue
+  # The events PVC is ReadWriteOnce, so the old pod must terminate before
+  # the new one starts or a rolling update hangs in Multi-Attach. Recreate
+  # gives exactly that, and the PVC keeps the audit trail alive across the
+  # replacement.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: buzzsaw-queue
+    spec:
+      # The queue is stateless by construction: a pod that dies mid-tick
+      # loses nothing lasting, the next rebuilds its view from forge state
+      # (docs/reference-architecture.md, "Failure domains"). Always is the
+      # Deployment default, spelled out because "how is this supervised" is
+      # the first operational question for a run that never exits on its
+      # own (-duration 0).
+      restartPolicy: Always
+      # The image is published for linux/amd64 only.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        # The events PVC mounts root-owned; fsGroup (the distroless nonroot
+        # group, matching the image's USER 65532) lets the process write to
+        # it. OnRootMismatch skips the recursive chown of the event files on
+        # every pod start.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buzzsaw
+          image: ghcr.io/hivecommons/buzzsaw:sha-12bdfad
+          args:
+            - queue
+            - run
+            # Edit these two before applying; the queue has no default repo.
+            - -repo
+            - OWNER/REPO
+            - -base
+            - main
+            # Name the checks CI writes on the temp commit, or publish one
+            # aggregate job; empty means a partly reported commit looks
+            # green (docs/ci-triggers.md, "Reporting back").
+            - -required-checks
+            - ci
+            # Audit trail: file on the events volume, bounded by rotation.
+            # These two flags match the defaults (512 MiB per file, 2 old
+            # files kept) and are spelled out so the PVC size above can be
+            # read against them.
+            - -events
+            - /events/events.jsonl
+            - -events-rotate-bytes
+            - "536870912"
+            - -events-rotate-keep
+            - "2"
+            # Metrics and scrape target for the queue alert rules in
+            # deploy/buzzsaw-alerts.yaml.
+            - -metrics-addr
+            - 0.0.0.0:9102
+            # GitHub App auth instead of the token secret: mount the key
+            # (commented volumes block below), set the App id env and add
+            # "-app-key-file", "/secrets/app-key.pem". The queue mints and
+            # refreshes short-lived installation tokens scoped to -repo.
+            # - -app-key-file
+            # - /secrets/app-key.pem
+            # CI trigger other than the default noop push trigger: pick the
+            # kind and wire its secret (docs/ci-triggers.md, "Starting CI").
+            # Tekton and webhook also need -trigger-url; tekton needs
+            # -trigger-token-env because the forge token is never sent to an
+            # EventListener.
+            # - -trigger
+            # - tekton
+            # - -trigger-url
+            # - http://buzzsaw-trigger.default.svc:8080
+            # - -trigger-secret-env
+            # - BUZZSAW_TRIGGER_SECRET
+            # - -trigger-token-env
+            # - BUZZSAW_TRIGGER_TOKEN
+          env:
+            # GITHUB_TOKEN is the queue adapter's default token variable for
+            # the github forge (serve's panel client uses GH_TOKEN; the two
+            # commands read different variables). For forgejo, gitea or
+            # gitlab, name the forge's variable (FORGEJO_TOKEN and so on)
+            # and add "-forge" to the args.
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: buzzsaw-queue-github
+                  key: token
+            # Operational log verbosity: debug, info (the default), warn or
+            # error. The level tags every line so a log pipeline can route
+            # on severity; tick errors and event log write failures log at
+            # error either way.
+            # - name: BUZZSAW_LOG_LEVEL
+            #   value: info
+            # GitHub App id when using -app-key-file (App auth above).
+            # - name: BUZZSAW_APP_ID
+            #   value: "123456"
+            # Webhook or tekton HMAC secret when -trigger-secret-env names
+            # it; create it with:
+            #   kubectl -n <namespace> create secret generic buzzsaw-trigger \
+            #     --from-literal=secret="$(openssl rand -hex 32)"
+            # - name: BUZZSAW_TRIGGER_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: buzzsaw-trigger
+            #       key: secret
+          ports:
+            - name: metrics
+              containerPort: 9102
+          # No HTTP probes: the queue serves /metrics but no /healthz yet
+          # (the queue's own health endpoint is issue 298), and a probe on
+          # the metrics port would only prove the listener bound, not that
+          # ticks succeed. Supervision is the restart policy plus the
+          # metrics: buzzsaw_queue_tick_errors_total and
+          # buzzsaw_queue_last_tick_success_seconds carry the run's health
+          # to the alert rules in deploy/buzzsaw-alerts.yaml.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: events
+              mountPath: /events
+            # Writable /tmp for the Forgejo/Gitea -git-merge scratch
+            # repositories (os.MkdirTemp); harmless for the GitHub adapter.
+            - name: tmp
+              mountPath: /tmp
+            # App auth: mount the private key PEM.
+            # - name: app-key
+            #   mountPath: /secrets
+            #   readOnly: true
+      volumes:
+        - name: events
+          persistentVolumeClaim:
+            claimName: buzzsaw-queue-events
+        # No PVC available in the target namespace? Swap the entry above for
+        # an emptyDir and accept the tradeoff named in the header comment:
+        # every pod deletion wipes the audit trail; queue report on a fresh
+        # file starts from the restart, and incident reviews lose the
+        # history before it.
+        # - name: events
+        #   emptyDir:
+        #     sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        # App auth: create the secret from the App's private key PEM with:
+        #   kubectl -n <namespace> create secret generic buzzsaw-queue-app-key \
+        #     --from-file=app-key.pem=app.pem
+        # - name: app-key
+        #   secret:
+        #     secretName: buzzsaw-queue-app-key

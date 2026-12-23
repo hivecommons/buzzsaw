@@ -43,7 +43,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
 	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages")
-	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics on this address while the loop runs (for example :9103)")
+	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics and a /healthz probe on this address while the loop runs (for example :9103); pass it on any supervised --watch --apply run so the probe target exists")
 	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	if err := fs.Parse(args); err != nil {
@@ -96,10 +96,11 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	// The watch log serves the loop's health while it runs: metrics on
-	// -metrics-addr and, with -events, a JSON-lines history that survives the
-	// process. A run with the default interval can last hours, so the per-round
-	// stdout report alone cannot answer whether it is making progress.
+	// The watch log serves the loop's health while it runs: metrics and a
+	// /healthz probe on -metrics-addr and, with -events, a JSON-lines history
+	// that survives the process. A run with the default interval can last
+	// hours, so the per-round stdout report alone cannot answer whether it is
+	// making progress.
 	evlog, closeEvents, rotateFailures, err := openWatchEvents(*eventsFile, "loop", stdout, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "loop:", err)
@@ -108,7 +109,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	defer closeEvents()
 	watchlog := newWatchLog(newWatchMetrics(loopMetricsPrefix, bzloop.DefaultAllow, true), evlog, bzloop.Killed)
 	if *metricsAddr != "" {
-		serveMetrics(ctx, *metricsAddr, withRotateFailures(watchlog.metrics.writePrometheus, rotateFailures), stderr)
+		serveWatch(ctx, *metricsAddr, watchlog, *interval, rotateFailures, stderr)
 	}
 	for round := 1; ; round++ {
 		// A dry run observes into a copy and never persists anything.

@@ -15,13 +15,15 @@
 
 ```sh
 buzzsaw loop --repo OWNER/REPO --profile hive            # dry run, read only
-buzzsaw loop --repo OWNER/REPO --profile hive --apply    # allowlisted writes, one paced batch
-buzzsaw loop --repo OWNER/REPO --profile hive --apply --watch
+buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive    # allowlisted writes, one paced batch
+buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive --watch
 ```
 
 Dry run is the default and never writes to the forge or to the state file. `--apply` runs step 0 of the paced plan only; `--watch` repeats it every interval. The loop never merges. The queue owns merging.
 
 The loop needs a forge adapter that can label PRs, and only GitHub has one so far, as for `unstick` (see the forge matrix in the README). Other forges are rejected with a clear error.
+
+The `hive` profile is governed: it names `hive` as the governor that owns red and merge management (see "Ownership" in docs/unstick.md). `--apply` on a governed profile must acknowledge that governor by name with `--ack-owner hive`, or every unstick-side action is skipped; see the ownership acknowledgement bullet under Safety.
 
 ## Routing
 
@@ -59,6 +61,7 @@ The cool-down applies to an unchanged head. A new head from the author skips it,
 ## Safety
 
 - Kill switch: `BUZZSAW_LOOP_DISABLE=1`, a file named by `BUZZSAW_LOOP_KILL_FILE`, or the unstick kill switch. It is checked before every write.
+- Ownership acknowledgement: a profile that names a governor with `ownership` (the `hive` profile names `hive`) needs that governor acknowledged by name before `--apply` will run its unstick-side actions: `--ack-owner NAME`, or `BUZZSAW_UNSTICK_ACK_OWNER=NAME`. Without the acknowledgement `rerun-failed` and `update-branch` are refused by the unstick executor and come back as `skipped` with detail `ownership not acknowledged, no action taken`, once per action in the round report; there is no error at startup. The queue-side actions (`admit`, `readmit`, `comment`, `park`) are executed by the loop's host and still apply. The acknowledgement is deliberate and explicit, the same shape as the kill switch (docs/unstick.md).
 - Allowlist: `--allow` (default `admit,readmit,rerun-failed,update-branch,comment,park`). Every action is checked against it before it runs. The rules profile must also allow `rerun-failed` and `update-branch` for the unstick executor.
 - Admit and re-admit are revalidated against fresh PR state immediately before the write.
 - Pacing reuses the unstick batch size, interval and budget (`--batch`, `--interval`, `--budget`).
@@ -83,7 +86,9 @@ Guard state lives in a JSON file (`--state`, `BUZZSAW_LOOP_STATE`, default under
   - `last_round_success_seconds` (gauge, measured at exposition): seconds since the last round that collected and applied without error; it grows from start, so a stalled or thrashing loop is distinguishable from a productive one from outside the process.
 - `--events FILE` appends the governor's history as JSON lines in the queue's event schema (`internal/mergeq/obs`, variant `loop`; field-level reference: [event-log.md](event-log.md)): one `round` event per round and one `action` event per apply result, so the history survives the process the way the queue's does. `-` writes to stdout. The file is bounded like the queue's: it rotates at 512 MiB (two old files kept), the same defaults `buzzsaw queue run` ships. A rotation that fails leaves writing in the old file and is counted in `buzzsaw_events_rotate_failures_total` on `/metrics`, with one stderr line a minute at most naming the error. A write that fails (disk full, volume unmounted) does not stop the run or the log: later events are still attempted, each failure is counted in `buzzsaw_loop_event_log_errors_total` on `/metrics`, and the first failure plus at most one a minute go to stderr naming the variant and the error.
 
-`buzzsaw unstick --apply --loop` takes the same two flags with the same shape, prefixed `buzzsaw_unstick_` (it reads no review gate, so there is no review-gate family, and its action label set is the executor's: `merge`, `rerun-failed`, `update-branch`).
+The same `--metrics-addr` listener also serves `GET /healthz`, the target a supervisor's liveness probe needs on a run this long. It answers 200 while the last fully successful round is within three pacing intervals (`--interval`, so the wait between rounds plus a slow round never trips a healthy idle loop) and 503 with a one-line reason naming the age and the bound once that is older: the same signal `buzzsaw_loop_last_round_success_seconds` exposes, on a path an orchestrator can act on without scraping metrics. A round that fails does not refresh the signal and a hung round stops updating it, so a loop failing or hanging every round fails the probe while the process still serves it; a probe that cannot connect means the process died. Pass `--metrics-addr` on any supervised `--watch --apply` run, so the probe target always exists.
+
+`buzzsaw unstick --apply --loop` takes the same two flags with the same shape, prefixed `buzzsaw_unstick_` (it reads no review gate, so there is no review-gate family, and its action label set is the executor's: `merge`, `rerun-failed`, `update-branch`), and serves the same `/healthz` probe with its bound derived from its own `--interval`.
 
 Both expositions also carry the Go runtime and build gauges every buzzsaw `/metrics` endpoint shares (see the README): `buzzsaw_go_goroutines`, `buzzsaw_go_heap_alloc_bytes`, `buzzsaw_process_uptime_seconds` and `buzzsaw_build_info{version}`, label-free except the closed one-value version label and measured at exposition, so process health and the running build are scrapeable from a watch loop the way they are from serve.
 
