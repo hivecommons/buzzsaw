@@ -349,7 +349,7 @@ func queuesSinceOK(queues []*mergeq.Queue) func() time.Duration {
 	return func() time.Duration {
 		var d time.Duration
 		for _, q := range queues {
-			d = max(d, q.Snapshot().SinceLastTickSuccess)
+			d = max(d, q.SinceLastTickSuccess())
 		}
 		return d
 	}
@@ -367,7 +367,7 @@ func lanesSinceOK(p *mergeq.Partitioned, g *mergeq.Integrator) func() time.Durat
 	if g == nil {
 		return q
 	}
-	return func() time.Duration { return max(q(), g.Snapshot().SinceLastTickSuccess) }
+	return func() time.Duration { return max(q(), g.SinceLastTickSuccess()) }
 }
 
 func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
@@ -672,7 +672,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	wireGateLog(q, rec, stderr)
 	if qf.metricsAddr != "" {
 		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures),
-			tickHealthProbe(func() time.Duration { return q.Snapshot().SinceLastTickSuccess }, qf.poll), stderr)
+			tickHealthProbe(func() time.Duration { return q.SinceLastTickSuccess() }, qf.poll), stderr)
 	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0
