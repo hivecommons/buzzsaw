@@ -1,0 +1,134 @@
+# Buzzsaw loop: the supervised mutating governor for one repository. Apply
+# into the hive's namespace:
+#   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-loop.yaml
+# Create the token secret first (write access to Pull Requests, Issues,
+# Actions and Labels on the target repo: the loop comments, labels, reruns
+# failed jobs and updates branches, all behind its allowlist):
+#   kubectl -n <hive-namespace> create secret generic buzzsaw-loop-github \
+#     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
+# Then set "--repo", "<owner>/<repo>" in args (and review --profile and
+# --ack-owner against docs/loop.md before the first --apply run).
+# The guard state must survive restarts (docs/loop.md, State): it lives on
+# the buzzsaw-loop-state claim below, mounted at /state, together with the
+# event log. Losing it resets re-admit budgets, comment and action dedupe,
+# and the ledger, so the volume is the manifest's reason to exist. The pod
+# restarts on failure by way of a Deployment, /healthz fails when the last
+# successful round is stale, and a restart from a missing state file says
+# so on stderr and in buzzsaw_loop_state_fresh_start on /metrics.
+# Image tags are published by the image workflow as sha-<short>.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: buzzsaw-loop-state
+  labels:
+    app: buzzsaw-loop
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # The state file is kilobytes; the event log rotates at 512 MiB with
+      # two old files kept (docs/loop.md, Observability), so 2 Gi leaves
+      # headroom over that bound.
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buzzsaw-loop
+  labels:
+    app: buzzsaw-loop
+spec:
+  replicas: 1
+  # One governor per repository: a second replica would race the first for
+  # the same writes. Recreate, not RollingUpdate, because the state claim is
+  # ReadWriteOnce and a replacement pod must wait for the old one to release
+  # the volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: buzzsaw-loop
+  template:
+    metadata:
+      labels:
+        app: buzzsaw-loop
+    spec:
+      # A Deployment's pods are restartPolicy: Always: a crashed or probe-
+      # killed loop comes back, which is the supervised-run contract.
+      restartPolicy: Always
+      # The image is published for linux/amd64 only.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        # The state PVC mounts root-owned; fsGroup (the distroless nonroot
+        # group, matching the image's USER 65532) lets the process write
+        # the guard state and event log to it. OnRootMismatch skips the
+        # recursive chown of the state files on every pod start.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buzzsaw
+          image: ghcr.io/hivecommons/buzzsaw:sha-12bdfad
+          args: ["loop", "--repo", "OWNER/REPO", "--profile", "hive", "--ack-owner", "hive",
+                 "--apply", "--watch", "--cache-dir", "/state",
+                 "--metrics-addr", "0.0.0.0:9103", "--events", "/state/events.jsonl"]
+          env:
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: buzzsaw-loop-github
+                  key: token
+            # Operational log verbosity: debug, info (the default), warn or
+            # error. debug also logs one line per served request; the level
+            # tags every line so a log pipeline can route on severity.
+            # - name: BUZZSAW_LOG_LEVEL
+            #   value: info
+          ports:
+            - name: metrics
+              containerPort: 9103
+          livenessProbe:
+            # Fails while the last fully successful round is older than three
+            # pacing intervals (docs/loop.md, Observability), so a hung or
+            # failing loop is restarted instead of sitting silent.
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: buzzsaw-loop-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: buzzsaw-loop
+  labels:
+    app: buzzsaw-loop
+spec:
+  type: ClusterIP
+  selector:
+    app: buzzsaw-loop
+  ports:
+    - name: metrics
+      port: 9103
+      targetPort: metrics
