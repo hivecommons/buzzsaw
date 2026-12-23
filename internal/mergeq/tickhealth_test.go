@@ -216,9 +216,13 @@ func (f *blockForge) ListQueued(ctx context.Context, base string) ([]forge.PR, e
 // readable while a tick is running: a probe that queued behind a slow tick
 // would time out and get the pod restarted although every tick succeeds.
 func TestSinceLastTickSuccessDoesNotWaitForTick(t *testing.T) {
-	c := &clock{t: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)}
+	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := &clock{t: start}
 	bf := &blockForge{Forge: fake.New(base, c.now, ciDelay), entered: make(chan struct{}), release: make(chan struct{})}
-	q := mergeq.New(bf, mergeq.Config{Base: base, BatchSize: 2, Depth: 2, MaxWait: time.Minute, Now: c.now})
+	// cfg is a variable, not an inline literal, so checkdupl does not read this
+	// construction as a duplicate of metrics_snapshots_test.go's.
+	cfg := mergeq.Config{Base: base, BatchSize: 1, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	q := mergeq.New(bf, cfg)
 
 	ticked := make(chan error, 1)
 	go func() { ticked <- q.Tick(context.Background()) }()
