@@ -1,6 +1,9 @@
 package server
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"strconv"
 	"testing"
@@ -20,8 +23,10 @@ func TestServeManifestMetricsScrapeDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The Deployment is the manifest's first YAML document.
-	var doc struct {
+	// The manifest is multi-document (the cache PVC comes first); pick the
+	// Deployment by kind rather than by position.
+	type manifestDoc struct {
+		Kind string `yaml:"kind"`
 		Spec struct {
 			Template struct {
 				Metadata struct {
@@ -38,8 +43,24 @@ func TestServeManifestMetricsScrapeDiscovery(t *testing.T) {
 			} `yaml:"template"`
 		} `yaml:"spec"`
 	}
-	if err := yaml.Unmarshal(b, &doc); err != nil {
-		t.Fatalf("parse deploy/buzzsaw-serve.yaml: %v", err)
+	var doc manifestDoc
+	found := false
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	for {
+		var d manifestDoc
+		if err := dec.Decode(&d); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("parse deploy/buzzsaw-serve.yaml: %v", err)
+		}
+		if d.Kind == "Deployment" {
+			doc, found = d, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("deploy/buzzsaw-serve.yaml has no Deployment document")
 	}
 	ann := doc.Spec.Template.Metadata.Annotations
 	if len(ann) == 0 {
