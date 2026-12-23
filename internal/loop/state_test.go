@@ -81,8 +81,8 @@ func TestLoadStateFresh(t *testing.T) {
 	if !fresh {
 		t.Error("a missing state file must report fresh")
 	}
-	if st.PRs == nil || len(st.PRs) != 0 || len(st.Ledger) != 0 {
-		t.Errorf("missing file should give an empty usable state, got %+v", st)
+	if st.PRs == nil || len(st.PRs)+len(st.Ledger) > 0 {
+		t.Errorf("a fresh start should be an empty usable state, got %+v", st)
 	}
 	// An unreadable or corrupt file is an error either way, never fresh.
 	bad := filepath.Join(dir, "bad.json")
