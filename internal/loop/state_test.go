@@ -53,6 +53,50 @@ func TestLoadStateMissingFileIsEmpty(t *testing.T) {
 	}
 }
 
+func TestLoadStateFresh(t *testing.T) {
+	dir := t.TempDir()
+	// A saved state is not fresh and round-trips through the fresh-aware load.
+	saved := loop.NewState()
+	saved.PRs[7] = &loop.PRState{Readmits: 2}
+	path := filepath.Join(dir, "state.json")
+	if err := saved.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	st, fresh, err := loop.LoadStateFresh(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh {
+		t.Error("an existing state file must not report fresh")
+	}
+	if st.PRs[7] == nil || st.PRs[7].Readmits != 2 {
+		t.Errorf("existing state did not load, got %+v", st.PRs)
+	}
+	// A missing file is fresh and empty: the caller can warn that the guards
+	// started empty rather than loaded.
+	st, fresh, err = loop.LoadStateFresh(filepath.Join(dir, "absent.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fresh {
+		t.Error("a missing state file must report fresh")
+	}
+	if st.PRs == nil || len(st.PRs)+len(st.Ledger) > 0 {
+		t.Errorf("a fresh start should be an empty usable state, got %+v", st)
+	}
+	// An unreadable or corrupt file is an error either way, never fresh.
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, fresh, err := loop.LoadStateFresh(bad); err == nil || fresh {
+		t.Errorf("corrupt state should error without fresh, got fresh=%t err=%v", fresh, err)
+	}
+	if _, fresh, err := loop.LoadStateFresh(dir); err == nil || fresh {
+		t.Errorf("reading a directory should error without fresh, got fresh=%t err=%v", fresh, err)
+	}
+}
+
 func TestLoadStateNullPRsGetsMap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"prs":null}`), 0o600); err != nil {

@@ -1,10 +1,13 @@
 # Buzzsaw serve for a Hive dashboard panel. Apply into the hive's namespace:
 #   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
-# Create the token secret first (read access to Actions on the target repo):
+# Create the token secret first (read access to Actions on the repo passed
+# to --repo below, hivecommons/hive as shipped):
 #   kubectl -n <hive-namespace> create secret generic buzzsaw-github \
 #     --from-literal=token="$(unset GITHUB_TOKEN && gh auth token)"
-# Add "--repo", "<owner>/<repo>" to args so /readyz also fails when the first
-# panel refresh of that repo fails (for example a token revoked from the start).
+# --repo pins the repo the panel is for, so /readyz also fails when the first
+# panel refresh of that repo fails (for example a token revoked from the
+# start); without a pinned repo /readyz answers 200 unconditionally. To serve
+# another repo, change --repo and give the token read access to that repo.
 # Then set HIVE_BUZZSAW_URL=http://buzzsaw.<hive-namespace>.svc:8088 on the hive.
 # The pod template's prometheus.io annotations let annotation-based collectors
 # find the /metrics exposition on port 8088; see the README Deploy section.
@@ -12,7 +15,10 @@
 # Image tags are published by the ci workflow's publish-image job as
 # sha-<short> (and as the tag name on v* tags), only after build, lint and
 # tests pass. Upgrading to a new tag, verifying the release and rolling
-# back are documented in deploy/README.md.
+# back are documented in deploy/README.md. The pin must name an image built from
+# a commit that already has every flag in args: serve parses with
+# flag.ContinueOnError and exits on an unknown flag, so an image older than a
+# flag crash-loops the pod instead of serving.
 #
 # The cache volume is a PersistentVolumeClaim (buzzsaw-cache, 1Gi,
 # ReadWriteOnce) so the trend store under /cache/history and the Actions dir
@@ -96,8 +102,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-12bdfad
-          args: ["serve", "--addr", "0.0.0.0:8088", "--cache-dir", "/cache"]
+          image: ghcr.io/hivecommons/buzzsaw:sha-814a592
+          args: ["serve", "--addr", "0.0.0.0:8088", "--repo", "hivecommons/hive", "--cache-dir", "/cache"]
           env:
             - name: GH_TOKEN
               valueFrom:

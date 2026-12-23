@@ -1,6 +1,8 @@
 // Package e2e builds the buzzsaw binary and drives it the way a user does:
-// through the command line and over HTTP from `buzzsaw serve`. Every case runs
-// offline; nothing here calls GitHub.
+// through the command line and over HTTP from `buzzsaw serve`. It also guards
+// the shipped serve manifest, so what deploy/buzzsaw-serve.yaml runs keeps
+// the readiness probe able to fail. Every case runs offline; nothing here
+// calls GitHub.
 package e2e
 
 import (
