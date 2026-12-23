@@ -64,6 +64,9 @@ jobs:
           }
           echo "Pinned tag resolves in ghcr (measured): $pin"
       - name: Check the pinned short sha is reachable from main
+        # Independent of the ghcr step: a tag that does not resolve must not
+        # also hide the reachability result.
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:sha-[0-9a-f]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2- || true)"
