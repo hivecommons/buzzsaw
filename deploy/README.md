@@ -26,7 +26,9 @@ only) in two shapes:
 Prefer a `v*` release tag when one exists for the code you want: it names a
 reviewed release and survives `git log` greps. Between releases, use the
 `sha-<short>` tag of the `main` commit being deployed. Either way the tag is
-immutable, so the same pin always deploys the same bytes.
+immutable, so the same pin always deploys the same bytes. How a `v*` tag is
+cut, and where its release notes come from, is documented in
+[`docs/release.md`](../docs/release.md).
 
 ## Upgrade
 

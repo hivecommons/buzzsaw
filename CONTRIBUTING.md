@@ -50,6 +50,13 @@ The fragment body is prose, wrapped to the same width as the rest of the
 documentation: say what changed and why an operator cares, following the
 style of the existing fragments. Docs-only changes need no fragment.
 
+Fragments are consumed at release time: `make changelog VERSION=vX.Y.Z`
+folds every fragment into `docs/release-notes-vX.Y.md` (a patch release
+gets its own `docs/release-notes-vX.Y.Z.md`) and deletes the consumed
+files, and `make lint` fails when a fragment is misnamed, empty, or still
+present from before the latest `v*` tag. The full procedure, including
+what a `v*` tag triggers, is in [`docs/release.md`](docs/release.md).
+
 ## OpenAPI document
 
 `docs/openapi.json` is generated, not hand-written: the server merges the
