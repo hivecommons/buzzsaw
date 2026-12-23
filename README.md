@@ -71,6 +71,8 @@ To run `serve` for a Hive dashboard panel without building locally, use the publ
 
 The manifest pins an immutable image tag. To upgrade to a new release, verify it is serving (`/readyz`, `buzzsaw_build_info` in `/metrics`, a fresh `/v1/panel`) or roll back to the previous tag, follow the operator release loop in [`deploy/README.md`](deploy/README.md).
 
+The merge queue write path has its own manifest, [`deploy/buzzsaw-queue.yaml`](deploy/buzzsaw-queue.yaml): a supervised Deployment for `buzzsaw queue run` (restart on death, the forge token or GitHub App key as a secret, the `-events` audit trail on a rotated volume, `-metrics-addr` for the queue alert rules). Its header comment carries the setup steps, and [`deploy/README.md`](deploy/README.md) covers first-time setup, the read-only `queue shadow` soak to try before the mutating run, and how the pod is supervised. Read [`docs/ci-triggers.md`](docs/ci-triggers.md) before running the queue against a real repository.
+
 The metrics those components expose have consumers shipped next to them:
 [`deploy/buzzsaw-alerts.yaml`](deploy/buzzsaw-alerts.yaml) is a PrometheusRule
 alerting on the top serve and queue failure modes (sustained `/readyz` 503, a
