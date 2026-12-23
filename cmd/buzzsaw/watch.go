@@ -188,14 +188,12 @@ func watchHealthBound(interval time.Duration) time.Duration {
 }
 
 // watchHealthInterval resolves the pacing interval a supervised run waits
-// between rounds: the flag value, then the environment, then the default, the
-// same order unstick.Config.fill applies, so /healthz derives its bound from
-// the interval the run actually paces at even when the flag is left at 0.
+// between rounds, so /healthz derives its bound from the interval the run
+// actually paces at even when the flag is left at 0. It is
+// unstick.ResolveInterval, the same resolution unstick.Config.fill applies,
+// so the probe window and the round pacing share one source of truth.
 func watchHealthInterval(flagged time.Duration) time.Duration {
-	if flagged > 0 {
-		return flagged
-	}
-	return unstick.EnvDur(unstick.IntervalEnv, unstick.DefaultInterval())
+	return unstick.ResolveInterval(flagged)
 }
 
 // healthz returns the /healthz probe for a supervised watch run: healthy while

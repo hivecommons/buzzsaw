@@ -26,6 +26,64 @@ jobs:
         with:
           name: coverage
           path: coverage.out
+  deploy-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the pin check verifies the pinned short sha is a
+          # commit reachable from main.
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Validate the deploy manifest against Kubernetes schemas
+        # Pinned tool version; the dependabot github-actions ecosystem does
+        # not see go run module pins, so bump this by hand.
+        run: go run github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7 -strict -summary deploy/buzzsaw-serve.yaml
+      - name: Check the pinned image tag resolves in ghcr
+        run: |
+          set -euo pipefail
+          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:[^[:space:]]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2- || true)"
+          if [ -z "$pin" ]; then
+            echo "deploy/buzzsaw-serve.yaml pins no ghcr.io/hivecommons/buzzsaw image tag" >&2
+            exit 1
+          fi
+          echo "Pinned image tag (measured): $pin"
+          if ! token="$(curl -sf 'https://ghcr.io/token?scope=repository:hivecommons/buzzsaw:pull' | jq -r .token)"; then
+            echo "could not get an anonymous ghcr pull token" >&2
+            exit 1
+          fi
+          curl -sf -o /dev/null \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/hivecommons/buzzsaw/manifests/$pin" || {
+            echo "pinned image tag $pin does not resolve in ghcr (never published, or its image build failed)" >&2
+            exit 1
+          }
+          echo "Pinned tag resolves in ghcr (measured): $pin"
+      - name: Check the pinned short sha is reachable from main
+        # Independent of the ghcr step: a tag that does not resolve must not
+        # also hide the reachability result.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          pin="$(grep -o 'ghcr\.io/hivecommons/buzzsaw:sha-[0-9a-f]*' deploy/buzzsaw-serve.yaml | head -1 | cut -d: -f2- || true)"
+          if [ -z "$pin" ]; then
+            echo "no sha-<short> pin found; the reachability check covers sha pins only"
+            exit 0
+          fi
+          short="${pin#sha-}"
+          if ! commit="$(git rev-parse -q --verify "${short}^{commit}")"; then
+            echo "pinned short sha $short matches no commit in this repository" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "pinned commit $commit is not reachable from main, so the pin drifted onto an unpublished revision" >&2
+            exit 1
+          fi
+          echo "Pinned sha reachable from main (measured): $commit"
   forge-live:
     name: forge-live (${{ matrix.kind }})
     runs-on: ubuntu-latest
