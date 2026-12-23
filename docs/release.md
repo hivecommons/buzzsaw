@@ -64,7 +64,10 @@ Pushing a `v*` tag triggers `.github/workflows/ci.yml`:
 `make lint` on every PR. The check fails when a fragment is misnamed or
 empty, and when a fragment that already existed at the latest `v*` tag is
 still present, which means a release was cut without consuming it. Fix
-that by assembling the notes for the next release as above. The drift
+that by assembling the notes for the next release as above. When CI runs
+on a `v*` tag push, that tag is left out of the comparison, so a tag cut
+before its notes PR does not report its own fragments as drift and the
+`release` job can still assemble its body from them. The drift
 comparison needs the release tags, so CI fetches them (`fetch-tags` on
 the checkout step); without tags available the check skips the drift part
 with a note and still validates fragment naming.
