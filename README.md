@@ -83,6 +83,17 @@ alert links its entry in [`runbooks/`](runbooks/) covering symptom, diagnosis
 and remediation. Operators without prometheus-operator find the same
 expressions in the runbooks, ready to paste into their own stack.
 
+The collection path for those metrics ships in the serve manifest: its pod
+template carries the standard `prometheus.io/scrape: "true"`,
+`prometheus.io/port: "8088"` and `prometheus.io/path: /metrics` annotations,
+so a collector that honors them (Prometheus with annotation-based pod
+discovery, and most cluster collectors) finds `/metrics` on port 8088, the
+same port as the API, with no extra setup. That path scrapes pods directly,
+not through the Service, so `BuzzsawReadyzFailing` keeps its target while
+the pod is unready. Clusters running the Prometheus Operator can instead
+select the `buzzsaw` Service with a ServiceMonitor on port `http` and path
+`/metrics`.
+
 ## More documentation
 
 - [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.
