@@ -176,11 +176,13 @@ func TestCheckDriftFailsOnSurvivingFragment(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-old.md"), "survived a release")
-	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-new.md"), "added after the tag")
 	gitRun(t, dir, "init")
 	gitRun(t, dir, "add", "-A")
 	gitRun(t, dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "fragments")
 	gitRun(t, dir, "tag", "v0.4.0")
+	// fixed-new.md lands after the tag, so it is absent from the v0.4.0
+	// tree and only fixed-old.md counts as drift.
+	writeFile(t, filepath.Join(dir, fragmentDir, "fixed-new.md"), "added after the tag")
 	err := checkDrift(dir, []string{"fixed-new.md", "fixed-old.md"})
 	if err == nil || !strings.Contains(err.Error(), "fixed-old.md") {
 		t.Fatalf("err = %v, want fixed-old.md named", err)
