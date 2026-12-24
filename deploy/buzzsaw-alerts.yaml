@@ -5,10 +5,11 @@
 # only when their labels match its ruleSelector, so check yours and adjust the
 # labels below if it selects on others. Without prometheus-operator, paste the
 # expressions from the runbooks (runbooks/serve.md, runbooks/queue.md) into
-# your own rule files; they are the same expressions.
+# your own rule files; they are the same expressions (runbooks/loop.md too).
 # The queue rules match whichever scrape job carries the queue's
-# -metrics-addr endpoint, and the serve rules the serve /metrics endpoint;
-# both key on metric names only, never on job or instance labels.
+# -metrics-addr endpoint, the serve rules the serve /metrics endpoint, and
+# the loop rules the loop's --metrics-addr endpoint (port 9103); all key on
+# metric names only, never on job or instance labels.
 # Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
 # from the Service's endpoints, so a Prometheus scraping through the Service
 # loses the target while the pod is unready. Scrape the pods directly (for
@@ -95,3 +96,32 @@ spec:
             summary: Buzzsaw queue holds PRs but has landed none for 6 hours
             description: The labelled lane holds admitted PRs while nothing has landed for 6 hours. Review waits are a benign cause; check the review gauges before acting.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuemergesstalled
+    - name: buzzsaw.loop
+      rules:
+        - alert: BuzzsawLoopStale
+          expr: buzzsaw_loop_last_round_success_seconds > 1200
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw loop has not completed a successful round in 20 minutes
+            description: No round has collected and applied without error for 20 minutes, held for 5 minutes. The threshold sits below the /healthz liveness bound (3 pacing intervals, 27 minutes at the default 9 minute interval) so the page lands before the liveness restart resets the gauge. A hung loop stops mutating the forge.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstale
+        - alert: BuzzsawLoopActionFailures
+          expr: sum by (action) (increase(buzzsaw_loop_action_failures_total[30m])) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw loop actions keep failing
+            description: Applied actions of the labelled kind have failed in every 30 minute window for 30 minutes (a revoked token, a forge outage or a permissions gap).
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopactionfailures
+        - alert: BuzzsawLoopStateFreshStart
+          expr: buzzsaw_loop_state_fresh_start == 1 and buzzsaw_process_uptime_seconds < 86400
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw loop restarted with its guard state lost
+            description: The loop started from a missing state file, so re-admit budgets, comment and action dedupe and the ledger were reset. The state file is probably not on a persistent volume.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstatefreshstart

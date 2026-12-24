@@ -1,0 +1,105 @@
+# Runbook: buzzsaw loop failure modes
+
+Alert rules for these failure modes ship in
+[`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml); each section
+below quotes its rule's expression, so an operator without
+prometheus-operator can paste it into their own stack. All series come from
+the loop's `--metrics-addr` endpoint (port 9103 in
+[`deploy/buzzsaw-loop.yaml`](../deploy/buzzsaw-loop.yaml)). The same endpoint
+serves `GET /healthz`, the liveness probe: it answers 200 while the last
+fully successful round is within three pacing intervals and 503 after, so a
+stalled loop is restarted. The alerts are the part that tells a human why.
+See [docs/loop.md](../docs/loop.md) for the loop and its metrics.
+
+## BuzzsawLoopStale
+
+```promql
+buzzsaw_loop_last_round_success_seconds > 1200
+```
+
+**Symptom.** No round has collected and applied without error for 20
+minutes, held for 5. The gauge grows from process start, so a loop that
+never succeeds also trips it.
+
+**Diagnosis.** The 1200 second threshold is deliberately below the
+`/healthz` bound (three pacing intervals, 1620 seconds at the default 9
+minute `--interval`). The liveness probe restarts the pod about 90 seconds
+after that bound and a restart resets the gauge, so a threshold at or above
+the bound could never page. Alert time is 1200 + 300 = 1500 seconds. If you
+set a longer `--interval`, raise the threshold but keep it under three
+intervals minus the `for` duration, or the alert is pre-empted again. A
+round that returns an error exits the process, so a persistently failing
+loop shows as a restarting pod (check restarts on the Deployment) and
+mainly pages this alert when a round hangs or runs long. Then:
+
+- `buzzsaw_loop_rounds_total` rising between restarts means rounds run but
+  fail; read the previous container's stderr (`kubectl logs --previous`)
+  for the error (revoked token, forge outage, rate budget).
+- `buzzsaw_loop_rounds_total` flat means the round is hung.
+- `buzzsaw_loop_review_gate_errors_total` rising alone does not stall the
+  loop; it only means branch updates are not held.
+
+**Remediation.** Fix the named cause (rotate the `buzzsaw-loop-github`
+token, wait out an outage or rate reset). A hung round is cleared by the
+liveness restart, or `kubectl rollout restart deploy/buzzsaw-loop`.
+
+## Kill switch engaged (no alert)
+
+**Symptom.** The pod is in `CrashLoopBackOff` and its stderr says
+`loop: kill switch engaged, no action taken`. There is no alert for this
+state: the loop exits instead of idling when the switch is set (at startup
+before the metrics listener starts, mid-run right after the round that saw
+it), so `buzzsaw_loop_killed` is never scrapeable long enough to alert on.
+Alert on pod restarts or `CrashLoopBackOff` from your cluster monitoring if
+you want a page.
+
+**Diagnosis.** The switch is `BUZZSAW_LOOP_DISABLE=1`, the file named by
+`BUZZSAW_LOOP_KILL_FILE`, or the unstick kill switch. Check the pod env and
+whether the file exists on the mounted volume.
+
+**Remediation.** If unplanned, find who set it and why before clearing.
+To resume, unset the variable or remove the file; the next restart
+(`kubectl rollout restart deploy/buzzsaw-loop`, or the next backoff retry)
+starts rounds again. If the pause is deliberate, scale the Deployment to
+zero rather than leaving it crash looping.
+
+## BuzzsawLoopActionFailures
+
+```promql
+sum by (action) (increase(buzzsaw_loop_action_failures_total[30m])) > 0
+```
+
+**Symptom.** Applied actions of the labelled kind (`admit`, `readmit`,
+`rerun-failed`, `update-branch`, `comment`, `park`) failed in the last 30
+minutes, for 30 minutes running.
+
+**Diagnosis.** Each failure is in the round report on stdout and the
+`--events` log with the PR and the error (stderr carries only side-effect
+warnings on actions that did apply). Common causes: a token lacking write scope for that
+action, a protected branch refusing `update-branch`, or a forge outage.
+A round whose actions all fail still counts as successful, so
+`BuzzsawLoopStale` does not accompany this alert.
+`buzzsaw_loop_action_warnings_total` counts side-effect failures on actions
+that did apply.
+
+**Remediation.** Fix the permission or wait out the outage; failed actions
+are retried on later rounds. No restart needed.
+
+## BuzzsawLoopStateFreshStart
+
+```promql
+buzzsaw_loop_state_fresh_start == 1 and buzzsaw_process_uptime_seconds < 86400
+```
+
+**Symptom.** The loop started from a missing guard state file. Re-admit
+budgets, comment and action dedupe, and the ledger were reset, so PRs may
+be re-admitted past their budget and diagnosis comments repeated. The
+`and` clause limits the alert to the first day, since the gauge stays 1 for
+the whole run.
+
+**Diagnosis.** On a first run this is expected. Otherwise the state file is
+not on a persistent volume: check that `--cache-dir` (or `--state`) points
+at the PVC mount and that the claim is bound.
+
+**Remediation.** Fix the volume so later restarts keep state. Watch
+re-admitted and commented PRs for duplicates until the budgets refill.

@@ -1,0 +1,78 @@
+package server
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// TestAlertRunbookAnchors guards that every alert in
+// deploy/buzzsaw-alerts.yaml links to a runbook page that exists and has a
+// heading whose GitHub anchor matches the link, so a page never lands on a
+// missing section.
+func TestAlertRunbookAnchors(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/buzzsaw-alerts.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule struct {
+		Spec struct {
+			Groups []struct {
+				Name  string `yaml:"name"`
+				Rules []struct {
+					Alert       string            `yaml:"alert"`
+					Annotations map[string]string `yaml:"annotations"`
+				} `yaml:"rules"`
+			} `yaml:"groups"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(b, &rule); err != nil {
+		t.Fatal(err)
+	}
+	const urlPrefix = "https://github.com/hivecommons/buzzsaw/blob/main/runbooks/"
+	wantLoop := map[string]bool{
+		"BuzzsawLoopStale":          false,
+		"BuzzsawLoopActionFailures": false, "BuzzsawLoopStateFreshStart": false,
+	}
+	heading := regexp.MustCompile(`(?m)^## (.+)$`)
+	for _, g := range rule.Spec.Groups {
+		for _, r := range g.Rules {
+			if _, ok := wantLoop[r.Alert]; ok {
+				wantLoop[r.Alert] = true
+			}
+			u := r.Annotations["runbook_url"]
+			if !strings.HasPrefix(u, urlPrefix) {
+				t.Errorf("%s: runbook_url %q lacks prefix %q", r.Alert, u, urlPrefix)
+				continue
+			}
+			page, anchor, ok := strings.Cut(strings.TrimPrefix(u, urlPrefix), "#")
+			if !ok || anchor != strings.ToLower(r.Alert) {
+				t.Errorf("%s: runbook_url anchor %q, want %q", r.Alert, anchor, strings.ToLower(r.Alert))
+				continue
+			}
+			md, err := os.ReadFile(filepath.Join("../../runbooks", page))
+			if err != nil {
+				t.Errorf("%s: %v", r.Alert, err)
+				continue
+			}
+			found := false
+			for _, m := range heading.FindAllStringSubmatch(string(md), -1) {
+				if strings.ToLower(strings.TrimSpace(m[1])) == anchor {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s: %s has no heading for #%s", r.Alert, page, anchor)
+			}
+		}
+	}
+	for a, seen := range wantLoop {
+		if !seen {
+			t.Errorf("alert %s missing from deploy/buzzsaw-alerts.yaml", a)
+		}
+	}
+}
