@@ -130,8 +130,8 @@ func (m *watchMetrics) reviewGateError() {
 // recordUnread records how many PRs the last round could not read in full.
 func (m *watchMetrics) recordUnread(n int) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.unread = n
+	m.mu.Unlock()
 }
 
 // writePrometheus renders the exposition. Every action in the closed list
