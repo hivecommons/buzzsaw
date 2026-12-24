@@ -42,6 +42,10 @@ func TestMatchPR(t *testing.T) {
 		{"label is case insensitive", PR{Number: 6, Labels: []string{"hold"}}, "label"},
 		{"author regex", PR{Number: 7, Author: "dependabot[bot]"}, "author"},
 		{"nothing matches", PR{Number: 8, Author: "alice"}, ""},
+		// Several rules can match at once; the earliest one in pr_rules must
+		// win, so reordering the rules changes the recommendation.
+		{"fork wins over draft", PR{Number: 9, Fork: true, Draft: true}, "fork"},
+		{"bot-dirty wins over draft", PR{Number: 10, Bot: true, MergeableState: "dirty", Draft: true}, "bot-dirty"},
 	}
 	for _, c := range cases {
 		rec, ok := r.MatchPR(Input{PR: c.pr})
