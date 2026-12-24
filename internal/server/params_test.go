@@ -27,51 +27,40 @@ func TestValidateRepo(t *testing.T) {
 	}
 }
 
-func TestIntParam(t *testing.T) {
-	cases := []struct {
-		val     string
-		want    int
-		wantErr bool
-	}{
-		{"", 0, false},
-		{"0", 0, false},
-		{"42", 42, false},
-		{"-1", 0, true},
-		{"abc", 0, true},
-		{"1.5", 0, true},
+func TestNumericParams(t *testing.T) {
+	parseInt := func(q url.Values) (float64, error) {
+		n, err := intParam(q, "p")
+		return float64(n), err
 	}
-	for _, c := range cases {
-		q := url.Values{}
-		if c.val != "" {
-			q.Set("n", c.val)
-		}
-		got, err := intParam(q, "n")
-		if (err != nil) != c.wantErr || got != c.want {
-			t.Errorf("intParam(%q) = %d, %v; want %d, wantErr %v", c.val, got, err, c.want, c.wantErr)
-		}
+	parseFloat := func(q url.Values) (float64, error) {
+		return floatParam(q, "p")
 	}
-}
-
-func TestFloatParam(t *testing.T) {
 	cases := []struct {
+		parse   func(url.Values) (float64, error)
 		val     string
 		want    float64
 		wantErr bool
 	}{
-		{"", 0, false},
-		{"2.5", 2.5, false},
-		{"0", 0, false},
-		{"-0.1", 0, true},
-		{"x", 0, true},
+		{parseInt, "", 0, false},
+		{parseInt, "0", 0, false},
+		{parseInt, "42", 42, false},
+		{parseInt, "-1", 0, true},
+		{parseInt, "abc", 0, true},
+		{parseInt, "1.5", 0, true},
+		{parseFloat, "", 0, false},
+		{parseFloat, "2.5", 2.5, false},
+		{parseFloat, "0", 0, false},
+		{parseFloat, "-0.1", 0, true},
+		{parseFloat, "x", 0, true},
 	}
 	for _, c := range cases {
 		q := url.Values{}
 		if c.val != "" {
-			q.Set("f", c.val)
+			q.Set("p", c.val)
 		}
-		got, err := floatParam(q, "f")
+		got, err := c.parse(q)
 		if (err != nil) != c.wantErr || got != c.want {
-			t.Errorf("floatParam(%q) = %v, %v; want %v, wantErr %v", c.val, got, err, c.want, c.wantErr)
+			t.Errorf("parse(%q) = %v, %v; want %v, wantErr %v", c.val, got, err, c.want, c.wantErr)
 		}
 	}
 }
