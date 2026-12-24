@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -80,8 +81,9 @@ func TestMatchFiles(t *testing.T) {
 		if !ok || rec.Evidence.Rule != "docs-only" {
 			t.Fatalf("got %+v ok=%v", rec, ok)
 		}
-		if len(rec.Evidence.Notes) != 1 || rec.Evidence.Notes[0] != "matched file pkg/readme.md" {
-			t.Errorf("notes %v", rec.Evidence.Notes)
+		wantNotes := []string{"matched file pkg/readme.md"}
+		if !slices.Equal(rec.Evidence.Notes, wantNotes) {
+			t.Errorf("notes %v, want %v", rec.Evidence.Notes, wantNotes)
 		}
 		if calls != 1 {
 			t.Errorf("Files called %d times, want 1", calls)
@@ -96,25 +98,20 @@ func TestMatchFiles(t *testing.T) {
 }
 
 func TestGlobAny(t *testing.T) {
-	cases := []struct {
-		globs []string
-		file  string
-		want  bool
-	}{
-		{[]string{"**/*.md"}, "a/b/c/readme.md", true},
-		{[]string{"**/*.md"}, "readme.md", true},
-		{[]string{"**/*.md"}, "readme.go", false},
-		{[]string{"docs/*"}, "docs/a.txt", true},
-		{[]string{"docs/*"}, "docs/sub/a.txt", false},
-		{[]string{"*.yaml"}, "deploy/x.yaml", true},
-		{[]string{"deploy/*.yaml"}, "other/x.yaml", false},
-		{nil, "a", false},
-	}
-	for _, c := range cases {
-		if got := globAny(c.globs, c.file); got != c.want {
-			t.Errorf("globAny(%v, %q) = %v, want %v", c.globs, c.file, got, c.want)
+	assertGlob := func(globs []string, file string, want bool) {
+		t.Helper()
+		if got := globAny(globs, file); got != want {
+			t.Errorf("globAny(%v, %q) = %v, want %v", globs, file, got, want)
 		}
 	}
+	assertGlob([]string{"**/*.md"}, "a/b/c/readme.md", true)
+	assertGlob([]string{"**/*.md"}, "readme.md", true)
+	assertGlob([]string{"**/*.md"}, "readme.go", false)
+	assertGlob([]string{"docs/*"}, "docs/a.txt", true)
+	assertGlob([]string{"docs/*"}, "docs/sub/a.txt", false)
+	assertGlob([]string{"*.yaml"}, "deploy/x.yaml", true)
+	assertGlob([]string{"deploy/*.yaml"}, "other/x.yaml", false)
+	assertGlob(nil, "a", false)
 }
 
 func TestOwnershipAcknowledged(t *testing.T) {
