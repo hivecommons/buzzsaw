@@ -123,11 +123,16 @@ Deployment with `restartPolicy: Always`. The queue runs until interrupted
 (`-duration 0` is the default), so the pod is the supervision: a crashed or
 evicted pod is replaced and the next tick rebuilds its view from forge
 state, losing nothing lasting (`docs/reference-architecture.md`, "Failure
-domains and scaling path"). There is no HTTP probe, because the queue
-serves `/metrics` but no `/healthz` yet (that endpoint is issue 298); the
-run's health reaches the alert rules in `deploy/buzzsaw-alerts.yaml`
-through the metrics instead, and a pod that crash-loops is visible as
-restarts on the Deployment itself.
+domains and scaling path"). The manifest wires a `livenessProbe` to
+`GET /healthz` on the `-metrics-addr` listener: it answers 200 while every
+queue completes a successful reconcile tick at least once every 3 `-poll`
+intervals (90s at the default `-poll 30s`), and 503 once the longest
+stretch without one passes that bound, so a queue failing every tick (a
+revoked token, a forge outage) or a hung loop is restarted instead of
+sitting silent; `/metrics` keeps answering while the probe fails, because
+that is where the diagnosis lives. The run's health also reaches the alert
+rules in `deploy/buzzsaw-alerts.yaml` through the metrics, and a pod that
+crash-loops is visible as restarts on the Deployment itself.
 
 ### First-time setup
 

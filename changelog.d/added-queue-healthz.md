@@ -11,3 +11,5 @@ check that only connected to it. The bound scales with `-poll`, so a healthy
 idle queue never trips it. Set `-metrics-addr` for any supervised queue run,
 since the probe target exists only on that listener; `/metrics` keeps
 answering while the probe fails, because that is where the diagnosis lives.
+The reference Deployment (`deploy/buzzsaw-queue.yaml`) wires a
+`livenessProbe` to it.
