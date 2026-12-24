@@ -224,6 +224,11 @@ type Report struct {
 	ReviewGate      string `json:"review_gate"`
 	ReviewGateError string `json:"review_gate_error,omitempty"`
 
+	// Unread and UnreadCause are unstick.Report's, for the watch log and
+	// metrics; each route's reason already states the cause.
+	Unread      int    `json:"-"`
+	UnreadCause string `json:"-"`
+
 	recs map[int]unstick.Recommendation
 }
 
@@ -263,6 +268,7 @@ func Collect(ctx context.Context, h Host, cfg Config, st *State) (Report, error)
 	ur, err := unstick.Collect(ctx, memo, cfg.Unstick)
 	rep := Report{SchemaVersion: SchemaVersion, Repo: cfg.Repo, Base: ur.Base, Profile: ur.Profile, Forge: ur.Forge,
 		Mode: unstick.ModeDryRun, Killed: Killed(), GeneratedAt: ur.GeneratedAt, Budget: ur.Budget,
+		Unread: ur.Unread, UnreadCause: ur.UnreadCause,
 		Ledger: append([]LedgerEntry{}, st.Ledger...), Routes: []Route{}, recs: map[int]unstick.Recommendation{}}
 	if err != nil {
 		return rep, err

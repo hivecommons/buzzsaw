@@ -103,6 +103,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "unstick:", err)
 			return 1
 		}
+		watchlog.unread(rep.Unread, rep.UnreadCause, stderr)
 		more := len(rep.Plan.Steps) > 1
 		var aerr error
 		if *apply {

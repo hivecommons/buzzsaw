@@ -47,6 +47,7 @@ type watchMetrics struct {
 	warnings         map[string]int
 	seen             map[string]bool
 	reviewGateErrors int
+	unread           int
 	killed           bool
 	lastOK           time.Time
 	// state is the guard state's size after the last round, nil until set
@@ -126,6 +127,13 @@ func (m *watchMetrics) reviewGateError() {
 	m.reviewGateErrors++
 }
 
+// recordUnread records how many PRs the last round could not read in full.
+func (m *watchMetrics) recordUnread(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unread = n
+}
+
 // writePrometheus renders the exposition. Every action in the closed list
 // gets one sample, plus any action observed since; the executors' switch
 // bounds those, so the label set cannot grow without limit.
@@ -153,6 +161,7 @@ func (m *watchMetrics) writePrometheus(w io.Writer) {
 	if m.stateFresh {
 		m.metric(w, "state_fresh_start", "gauge", "The run started from a missing guard state file (1), so re-admit budgets, comment and action dedupe, and the ledger began empty; with the start warning this tells a state-losing restart from a first run.", 1)
 	}
+	m.metric(w, "unread_prs", "gauge", "PRs the last round could not read in full (API budget, rate floor or a failed read); they are not acted on although the round still counts as successful.", float64(m.unread))
 	m.metric(w, "killed", "gauge", "Kill switch engaged (1) or not (0) at the last round.", gauge(m.killed))
 	m.metric(w, "last_round_success_seconds", "gauge", "Seconds since the last round that collected and applied without error; grows from start until one succeeds (measured at exposition).", m.now().Sub(m.lastOK).Seconds())
 }
@@ -228,6 +237,15 @@ func (m *watchMetrics) healthz(bound time.Duration) func() (bool, string) {
 			return true, "ok"
 		}
 		return false, fmt.Sprintf("last successful round %s ago, bound %s", since.Round(time.Second), bound)
+	}
+}
+
+// unread publishes one collected round's unread PR count and, when it is not
+// zero, logs the cause: such a round succeeds, so nothing else reports it.
+func (l *watchLog) unread(n int, cause string, stderr io.Writer) {
+	l.metrics.recordUnread(n)
+	if n > 0 {
+		newLogger(stderr).Warn("some PRs could not be read and are not acted on this round", "command", l.events.variant, "unread_prs", n, "cause", cause)
 	}
 }
 

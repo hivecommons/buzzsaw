@@ -85,6 +85,7 @@ func TestWatchMetricsExposition(t *testing.T) {
 				`buzzsaw_unstick_actions_applied_total{action="rerun-failed"} 1`,
 				`buzzsaw_unstick_actions_applied_total{action="merge"} 0`,
 				"buzzsaw_unstick_killed 0",
+				"buzzsaw_unstick_unread_prs 0",
 			},
 			notWant: []string{"review_gate_errors_total"},
 		},
@@ -100,6 +101,17 @@ func TestWatchMetricsExposition(t *testing.T) {
 				`buzzsaw_loop_actions_applied_total{action="admit"} 0`,
 				`buzzsaw_loop_actions_applied_total{action="park"} 1`,
 			},
+		},
+		{
+			name:       "unread PRs report the last round only",
+			prefix:     "buzzsaw_loop_",
+			actions:    []string{"admit"},
+			reviewGate: true,
+			record: func(m *watchMetrics) {
+				m.recordUnread(7)
+				m.recordUnread(3)
+			},
+			want: []string{"buzzsaw_loop_unread_prs 3"},
 		},
 		{
 			name:       "recorded state size is exposed",
@@ -411,8 +423,8 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	if !strings.Contains(body, "# HELP buzzsaw_loop_rounds_total Watch rounds completed") {
 		t.Errorf("missing rounds_total family in:\n%s", body)
 	}
-	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 12 {
-		t.Errorf("loop families stated %d times, want 12:\n%s", n, body)
+	if n := strings.Count(body, "# HELP buzzsaw_loop_"); n != 13 {
+		t.Errorf("loop families stated %d times, want 13:\n%s", n, body)
 	}
 	if !strings.Contains(body, "buzzsaw_loop_killed 0") {
 		t.Errorf("kill switch reported engaged in:\n%s", body)
@@ -461,5 +473,27 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	}
 	if !strings.Contains(log, `"variant":"loop"`) {
 		t.Errorf("event log is missing the loop variant:\n%s", log)
+	}
+}
+
+// TestRunWarnsAboutUnreadPRs spends the API budget before any PR is read: the
+// run still exits 0, so the warning is what says nothing was examined.
+func TestRunWarnsAboutUnreadPRs(t *testing.T) {
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(loopGitHub{})
+	defer ts.Close()
+	for name, run := range map[string]func([]string, io.Writer, io.Writer) int{"loop": runLoop, "unstick": runUnstick} {
+		t.Run(name, func(t *testing.T) {
+			stderr := newSyncBuffer()
+			code := run([]string{"-repo", "o/r", "-api-url", ts.URL, "-budget", "3", "-no-cache"}, io.Discard, stderr)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			for _, want := range []string{"level=WARN", "command=" + name, "unread_prs=2", "budget"} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr is missing %q:\n%s", want, stderr.String())
+				}
+			}
+		})
 	}
 }
