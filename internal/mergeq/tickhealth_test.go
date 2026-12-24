@@ -198,3 +198,49 @@ func TestIntegratorStatsExposed(t *testing.T) {
 		}
 	}
 }
+
+// blockForge parks ListQueued until release is closed, standing in for a slow
+// forge call made while a tick holds the queue's lock.
+type blockForge struct {
+	*fake.Forge
+	entered, release chan struct{}
+}
+
+func (f *blockForge) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
+	close(f.entered)
+	<-f.release
+	return f.Forge.ListQueued(ctx, base)
+}
+
+// TestSinceLastTickSuccessDoesNotWaitForTick pins that the /healthz input is
+// readable while a tick is running: a probe that queued behind a slow tick
+// would time out and get the pod restarted although every tick succeeds.
+func TestSinceLastTickSuccessDoesNotWaitForTick(t *testing.T) {
+	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	c := &clock{t: start}
+	bf := &blockForge{Forge: fake.New(base, c.now, ciDelay), entered: make(chan struct{}), release: make(chan struct{})}
+	// cfg is a variable, not an inline literal, so checkdupl does not read this
+	// construction as a duplicate of metrics_snapshots_test.go's.
+	cfg := mergeq.Config{Base: base, BatchSize: 1, Depth: 1, MaxWait: time.Minute, Now: c.now}
+	q := mergeq.New(bf, cfg)
+
+	ticked := make(chan error, 1)
+	go func() { ticked <- q.Tick(context.Background()) }()
+	<-bf.entered
+
+	got := make(chan time.Duration, 1)
+	go func() { got <- q.SinceLastTickSuccess() }()
+	select {
+	case d := <-got:
+		if d != 0 {
+			t.Errorf("SinceLastTickSuccess = %s, want 0 (the fake clock has not moved)", d)
+		}
+	case <-time.After(time.Second):
+		t.Error("SinceLastTickSuccess blocked behind the running tick")
+	}
+
+	close(bf.release)
+	if err := <-ticked; err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+}

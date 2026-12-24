@@ -52,6 +52,12 @@ const (
 	// to bind the metrics listener when it fails (for example, port in use).
 	metricsRetryMin = time.Second
 	metricsRetryMax = time.Minute
+	// healthSinceOKPolls is how many -poll intervals the /healthz probe lets
+	// pass without a successful reconcile tick before it answers 503. A small
+	// multiple above one tolerates a failed or slow tick (the loop retries
+	// both) while a queue failing every tick still trips the probe within
+	// minutes, and it scales with -poll so a healthy idle queue never trips it.
+	healthSinceOKPolls = 3
 )
 
 // newLogger returns the operational logger on stderr: leveled key=value
@@ -130,7 +136,7 @@ func (q *queueFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&q.hiveURL, "hive-url", os.Getenv(app.HiveURLEnv), "hive dashboard URL; when set, only PRs with required reviews on their current head are batched, and PRs waiting for review stay queued (read-only, env "+app.HiveURLEnv+")")
 	fs.StringVar(&q.hiveTokenEnv, "hive-token-env", app.HiveTokenEnv, "environment variable holding an optional bearer token for the hive dashboard")
 	fs.Float64Var(&q.minHeadroom, "review-min-headroom", review.DefaultMinHeadroomPct, "reviewer provider headroom percent under which reviews count as throttled (hive's dispatch floor)")
-	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics on this address (for example :9102)")
+	fs.StringVar(&q.metricsAddr, "metrics-addr", "", "serve Prometheus metrics at /metrics and the /healthz tick-health probe on this address (for example :9102); set it for any supervised queue run, since the probe target exists only here")
 	fs.Int64Var(&q.appID, "app-id", envInt64(appIDEnv), "GitHub: App id; with -app-key-file the queue mints and refreshes installation tokens scoped to -repo (env "+appIDEnv+")")
 	fs.Int64Var(&q.appInstall, "app-installation-id", envInt64(appInstallEnv), "GitHub: installation id (default: discovered from -repo)")
 	fs.StringVar(&q.appKeyFile, "app-key-file", os.Getenv(appKeyEnv), "GitHub: App private key PEM file (env "+appKeyEnv+")")
@@ -318,6 +324,50 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 			backoff = min(2*backoff, metricsRetryMax)
 		}
 	}()
+}
+
+// tickHealthProbe builds the /healthz probe from sinceOK, the longest time
+// since a successful reconcile tick across the process's queues. Tick panics
+// are recovered by the loop precisely so they do not kill the process, and a
+// hung loop kills nothing either, so a pod whose queue has been failing for
+// hours still passes any check that only connects to the process; the probe
+// closes that gap by failing once no tick has succeeded for a small multiple
+// of the poll interval, a bound a healthy idle queue (one successful tick per
+// poll) never reaches.
+func tickHealthProbe(sinceOK func() time.Duration, poll time.Duration) func() (bool, string) {
+	bound := poll * healthSinceOKPolls
+	return func() (bool, string) {
+		d := sinceOK()
+		return d <= bound, fmt.Sprintf("no successful tick for %s (bound %s, %d polls)", d, bound, healthSinceOKPolls)
+	}
+}
+
+// queuesSinceOK is the longest time since a successful tick across the given
+// queues, the probe input for a run that holds several of them: one stuck
+// queue fails the probe, not only a run where every queue is stuck.
+func queuesSinceOK(queues []*mergeq.Queue) func() time.Duration {
+	return func() time.Duration {
+		var d time.Duration
+		for _, q := range queues {
+			d = max(d, q.SinceLastTickSuccess())
+		}
+		return d
+	}
+}
+
+// lanesSinceOK is the longest time since a successful tick across every lane
+// and, when it runs, the integration lane, so a probe on a partitioned run
+// fails when any one of them stops reconciling.
+func lanesSinceOK(p *mergeq.Partitioned, g *mergeq.Integrator) func() time.Duration {
+	queues := make([]*mergeq.Queue, len(p.Lanes()))
+	for i := range queues {
+		queues[i] = p.Queue(i)
+	}
+	q := queuesSinceOK(queues)
+	if g == nil {
+		return q
+	}
+	return func() time.Duration { return max(q(), g.SinceLastTickSuccess()) }
 }
 
 func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
@@ -607,7 +657,8 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if qf.metricsAddr != "" {
-			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures), nil, stderr)
+			serveMetrics(ctx, qf.metricsAddr, withRotateFailures(lanesExposition(p, g), rotateFailures),
+				tickHealthProbe(lanesSinceOK(p, g), qf.poll), stderr)
 		}
 		if g != nil {
 			go integrateLoop(ctx, g, qf.poll, stderr)
@@ -620,7 +671,8 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	q := mergeq.New(rec, cfg)
 	wireGateLog(q, rec, stderr)
 	if qf.metricsAddr != "" {
-		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures), nil, stderr)
+		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(func(w io.Writer) { q.Snapshot().WritePrometheus(w, "") }, rotateFailures),
+			tickHealthProbe(func() time.Duration { return q.SinceLastTickSuccess() }, qf.poll), stderr)
 	}
 	loop(ctx, q, rec, qf.poll, stderr)
 	return 0
@@ -707,7 +759,8 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 		}()
 	}
 	if qf.metricsAddr != "" {
-		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(variantsExposition(queues, vs), rotateFailures), nil, stderr)
+		serveMetrics(ctx, qf.metricsAddr, withRotateFailures(variantsExposition(queues, vs), rotateFailures),
+			tickHealthProbe(queuesSinceOK(queues), qf.poll), stderr)
 	}
 	wg.Wait()
 	return 0

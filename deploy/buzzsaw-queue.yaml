@@ -178,13 +178,26 @@ spec:
           ports:
             - name: metrics
               containerPort: 9102
-          # No HTTP probes: the queue serves /metrics but no /healthz yet
-          # (the queue's own health endpoint is issue 298), and a probe on
-          # the metrics port would only prove the listener bound, not that
-          # ticks succeed. Supervision is the restart policy plus the
-          # metrics: buzzsaw_queue_tick_errors_total and
+          # The -metrics-addr listener serves GET /healthz next to /metrics:
+          # 200 while every queue completes a successful reconcile tick at
+          # least once every 3 -poll intervals (90s at the default -poll
+          # 30s), 503 once the longest stretch without one passes that
+          # bound, so the probe checks the queue's required dependency
+          # (a recently successful reconcile against the forge), not mere
+          # process liveness. /metrics keeps answering while the probe
+          # fails, because that is where the diagnosis lives
+          # (buzzsaw_queue_tick_errors_total and
           # buzzsaw_queue_last_tick_success_seconds carry the run's health
-          # to the alert rules in deploy/buzzsaw-alerts.yaml.
+          # to the alert rules in deploy/buzzsaw-alerts.yaml).
+          livenessProbe:
+            # A queue failing every tick (revoked token, forge outage) or a
+            # hung loop fails this probe and is restarted instead of sitting
+            # silent; the bound scales with -poll, so raise -poll rather
+            # than the probe settings if reconcile passes run long.
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 30
           resources:
             requests:
               cpu: 100m

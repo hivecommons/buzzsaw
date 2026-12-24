@@ -6,7 +6,13 @@ below quotes its rule's expression, so an operator without
 prometheus-operator can paste it into their own stack. All series come from
 the queue's `-metrics-addr` endpoint; every lane's sample carries a `lane`
 label (an unlabelled queue running alone emits none, and the same
-expressions still match). See
+expressions still match). The same endpoint also serves `GET /healthz`, the
+probe counterpart of the rules below: it answers 200 while every lane (and
+with `-integrate` the integration lane) completes a successful tick at least
+once every 3 poll intervals, and 503 once the longest stretch without one
+passes that bound, so an orchestrator can restart a queue that is failing
+every tick or hung without waiting for process death. Set `-metrics-addr`
+for any supervised queue run, since the probe target exists only there. See
 [docs/design-merge-queue.md](../docs/design-merge-queue.md) for the queue
 design and [docs/review-readiness.md](../docs/review-readiness.md) for the
 review gate.
@@ -69,7 +75,12 @@ order:
   is not serving a stale target.
 
 The 1800 second threshold is an estimate (60 poll intervals); tune it to the
-poll interval your run uses.
+poll interval your run uses. `GET /healthz` on the same endpoint already
+applies a much tighter bound (3 poll intervals) and answers 503 once it is
+passed, so a probe wired to it (Kubernetes liveness or readiness, systemd,
+a load balancer check) restarts or drains the pod within minutes of the
+gauge starting to climb, long before this alert pages a human. The alert and
+the probe are complements: the probe acts, the alert explains.
 
 **Remediation.** Wait out a close reset, or move the queue to a less-shared
 token when the budget is spent by other automation. Rotate a revoked App

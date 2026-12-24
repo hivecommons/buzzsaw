@@ -232,3 +232,6 @@ func (p *Partitioned) WritePrometheus(w io.Writer) {
 	}
 	WriteSnapshots(w, snaps...)
 }
+
+// SinceLastTickSuccess is Snapshot().SinceLastTickSuccess without waiting for a running tick.
+func (q *Queue) SinceLastTickSuccess() time.Duration { return q.health.sinceOKNoLock(q.cfg.Now()) }
