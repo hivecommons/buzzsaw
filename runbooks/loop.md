@@ -14,21 +14,27 @@ See [docs/loop.md](../docs/loop.md) for the loop and its metrics.
 ## BuzzsawLoopStale
 
 ```promql
-buzzsaw_loop_last_round_success_seconds > 1620
+buzzsaw_loop_last_round_success_seconds > 1200
 ```
 
-**Symptom.** No round has collected and applied without error for 27
-minutes. The gauge grows from process start, so a loop that never succeeds
-also trips it.
+**Symptom.** No round has collected and applied without error for 20
+minutes, held for 5. The gauge grows from process start, so a loop that
+never succeeds also trips it.
 
-**Diagnosis.** The 1620 second threshold is an estimate: three pacing
-intervals at the default 9 minute `--interval`, the same bound `/healthz`
-uses. Tune it if you set another interval. A pod that restarts every few
-minutes (liveness failing) resets the gauge, so check restarts on the
-Deployment too. Then:
+**Diagnosis.** The 1200 second threshold is deliberately below the
+`/healthz` bound (three pacing intervals, 1620 seconds at the default 9
+minute `--interval`). The liveness probe restarts the pod about 90 seconds
+after that bound and a restart resets the gauge, so a threshold at or above
+the bound could never page. Alert time is 1200 + 300 = 1500 seconds. If you
+set a longer `--interval`, raise the threshold but keep it under three
+intervals minus the `for` duration, or the alert is pre-empted again. A
+round that returns an error exits the process, so a persistently failing
+loop shows as a restarting pod (check restarts on the Deployment) and
+mainly pages this alert when a round hangs or runs long. Then:
 
-- `buzzsaw_loop_rounds_total` still rising means rounds run but fail; read
-  the stderr log for the error (revoked token, forge outage, rate budget).
+- `buzzsaw_loop_rounds_total` rising between restarts means rounds run but
+  fail; read the previous container's stderr (`kubectl logs --previous`)
+  for the error (revoked token, forge outage, rate budget).
 - `buzzsaw_loop_rounds_total` flat means the round is hung.
 - `buzzsaw_loop_review_gate_errors_total` rising alone does not stall the
   loop; it only means branch updates are not held.
@@ -37,22 +43,25 @@ Deployment too. Then:
 token, wait out an outage or rate reset). A hung round is cleared by the
 liveness restart, or `kubectl rollout restart deploy/buzzsaw-loop`.
 
-## BuzzsawLoopKilled
+## Kill switch engaged (no alert)
 
-```promql
-buzzsaw_loop_killed == 1
-```
-
-**Symptom.** The kill switch was set at the last round and the loop writes
-nothing.
+**Symptom.** The pod is in `CrashLoopBackOff` and its stderr says
+`loop: kill switch engaged, no action taken`. There is no alert for this
+state: the loop exits instead of idling when the switch is set (at startup
+before the metrics listener starts, mid-run right after the round that saw
+it), so `buzzsaw_loop_killed` is never scrapeable long enough to alert on.
+Alert on pod restarts or `CrashLoopBackOff` from your cluster monitoring if
+you want a page.
 
 **Diagnosis.** The switch is `BUZZSAW_LOOP_DISABLE=1`, the file named by
 `BUZZSAW_LOOP_KILL_FILE`, or the unstick kill switch. Check the pod env and
 whether the file exists on the mounted volume.
 
 **Remediation.** If unplanned, find who set it and why before clearing.
-To resume, unset the variable or remove the file; the next round clears the
-gauge with no restart. If the pause is deliberate, silence the alert.
+To resume, unset the variable or remove the file; the next restart
+(`kubectl rollout restart deploy/buzzsaw-loop`, or the next backoff retry)
+starts rounds again. If the pause is deliberate, scale the Deployment to
+zero rather than leaving it crash looping.
 
 ## BuzzsawLoopActionFailures
 
@@ -64,10 +73,12 @@ sum by (action) (increase(buzzsaw_loop_action_failures_total[30m])) > 0
 `rerun-failed`, `update-branch`, `comment`, `park`) failed in the last 30
 minutes, for 30 minutes running.
 
-**Diagnosis.** Each failure is in the round report and the stderr log with
-the PR and the error. Common causes: a token lacking write scope for that
-action, a protected branch refusing `update-branch`, or a forge outage. If
-every action fails, expect `BuzzsawLoopStale` as well.
+**Diagnosis.** Each failure is in the round report on stdout and the
+`--events` log with the PR and the error (stderr carries only side-effect
+warnings on actions that did apply). Common causes: a token lacking write scope for that
+action, a protected branch refusing `update-branch`, or a forge outage.
+A round whose actions all fail still counts as successful, so
+`BuzzsawLoopStale` does not accompany this alert.
 `buzzsaw_loop_action_warnings_total` counts side-effect failures on actions
 that did apply.
 

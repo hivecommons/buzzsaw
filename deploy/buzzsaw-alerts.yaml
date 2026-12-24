@@ -7,8 +7,9 @@
 # expressions from the runbooks (runbooks/serve.md, runbooks/queue.md) into
 # your own rule files; they are the same expressions (runbooks/loop.md too).
 # The queue rules match whichever scrape job carries the queue's
-# -metrics-addr endpoint, and the serve rules the serve /metrics endpoint;
-# both key on metric names only, never on job or instance labels.
+# -metrics-addr endpoint, the serve rules the serve /metrics endpoint, and
+# the loop rules the loop's --metrics-addr endpoint (port 9103); all key on
+# metric names only, never on job or instance labels.
 # Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
 # from the Service's endpoints, so a Prometheus scraping through the Service
 # loses the target while the pod is unready. Scrape the pods directly (for
@@ -98,23 +99,14 @@ spec:
     - name: buzzsaw.loop
       rules:
         - alert: BuzzsawLoopStale
-          expr: buzzsaw_loop_last_round_success_seconds > 1620
+          expr: buzzsaw_loop_last_round_success_seconds > 1200
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: Buzzsaw loop has not completed a successful round in 27 minutes
-            description: No round has collected and applied without error for longer than the /healthz bound (3 pacing intervals, 27 minutes at the default 9 minute interval). A failing or hung loop stops mutating the forge.
+            summary: Buzzsaw loop has not completed a successful round in 20 minutes
+            description: No round has collected and applied without error for 20 minutes, held for 5 minutes. The threshold sits below the /healthz liveness bound (3 pacing intervals, 27 minutes at the default 9 minute interval) so the page lands before the liveness restart resets the gauge. A hung loop stops mutating the forge.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstale
-        - alert: BuzzsawLoopKilled
-          expr: buzzsaw_loop_killed == 1
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: Buzzsaw loop kill switch is set
-            description: The loop saw its kill switch at the last round and is performing no writes. Expected during maintenance; an unplanned page means someone or something set it.
-            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopkilled
         - alert: BuzzsawLoopActionFailures
           expr: sum by (action) (increase(buzzsaw_loop_action_failures_total[30m])) > 0
           for: 30m

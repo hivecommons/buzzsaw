@@ -35,7 +35,7 @@ func TestAlertRunbookAnchors(t *testing.T) {
 	}
 	const urlPrefix = "https://github.com/hivecommons/buzzsaw/blob/main/runbooks/"
 	wantLoop := map[string]bool{
-		"BuzzsawLoopStale": false, "BuzzsawLoopKilled": false,
+		"BuzzsawLoopStale":          false,
 		"BuzzsawLoopActionFailures": false, "BuzzsawLoopStateFreshStart": false,
 	}
 	heading := regexp.MustCompile(`(?m)^## (.+)$`)
