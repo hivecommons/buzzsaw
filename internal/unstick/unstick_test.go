@@ -18,6 +18,7 @@ type fakeForge struct {
 	calls   int
 	writes  []string
 	remain  int
+	fileErr error
 }
 
 func (f *fakeForge) Kind() string                                    { return "fake" }
@@ -46,7 +47,7 @@ func (f *fakeForge) Checks(_ context.Context, sha string) ([]Check, error) {
 }
 func (f *fakeForge) Files(_ context.Context, n int) ([]string, error) {
 	f.calls++
-	return f.files[n], nil
+	return f.files[n], f.fileErr
 }
 func (f *fakeForge) UpdateBranch(_ context.Context, n int, _ string) error {
 	f.writes = append(f.writes, fmt.Sprint("update-branch ", n))
@@ -230,6 +231,9 @@ func TestBudgetAndCache(t *testing.T) {
 	}
 	if unknown == 0 {
 		t.Error("PRs past the budget should be unknown, not silently classified")
+	}
+	if rep.Unread != unknown || rep.UnreadCause != ErrBudget.Error() {
+		t.Errorf("unread = %d cause %q, want %d and the budget error", rep.Unread, rep.UnreadCause, unknown)
 	}
 
 	f = drainFixture()
@@ -425,5 +429,20 @@ func TestMixedInfraAndRealFailures(t *testing.T) {
 	got = r.Classify(in)
 	if got.Class != ClassRealFailure || len(got.Evidence.FailureMix) != 3 {
 		t.Errorf("real failure: %s %v", got.Class, got.Evidence.FailureMix)
+	}
+}
+
+// A failed changed-files read leaves the PR unclassified, so it counts as
+// unread although the run itself succeeds.
+func TestFailedFilesReadCountsAsUnread(t *testing.T) {
+	f := drainFixture()
+	if rep := collect(t, f, Config{Repo: "o/r", Rules: hive(t)}); rep.Unread != 0 {
+		t.Fatalf("a complete run reported %d unread PRs: %s", rep.Unread, rep.UnreadCause)
+	}
+	f = drainFixture()
+	f.fileErr = errors.New("403 forbidden")
+	rep := collect(t, f, Config{Repo: "o/r", Rules: hive(t)})
+	if rep.Unread == 0 || rep.UnreadCause != "403 forbidden" {
+		t.Errorf("unread = %d cause %q, want the failed files read counted", rep.Unread, rep.UnreadCause)
 	}
 }

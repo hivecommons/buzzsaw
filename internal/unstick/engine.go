@@ -232,6 +232,20 @@ type Report struct {
 	Summary         Summary          `json:"summary"`
 	Budget          Budget           `json:"budget"`
 	Applied         []ApplyResult    `json:"applied,omitempty"`
+	// Unread counts the PRs this run could not read in full (budget, rate
+	// floor or a failed read) and UnreadCause is the first such error. They
+	// feed the watch loops' log and metrics; the report already states each
+	// PR's cause in its reason, so they are not part of the document.
+	Unread      int    `json:"-"`
+	UnreadCause string `json:"-"`
+}
+
+// unread records one PR the run could not read in full.
+func (r *Report) unread(err error) {
+	r.Unread++
+	if r.UnreadCause == "" {
+		r.UnreadCause = err.Error()
+	}
 }
 
 // Mode values.
@@ -338,6 +352,7 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 		items = append(items, it)
 		if stopped := fetchPR(ctx, m, cfg.Rules, it.in.PR, &it.in, &it.rec); stopped != nil {
 			it.rec = stoppedRec(it.in, stopped)
+			rep.unread(stopped)
 			continue
 		}
 		for _, name := range failingNames(cfg.Rules, it.in.Checks) {
@@ -349,7 +364,11 @@ func Collect(ctx context.Context, f Forge, cfg Config) (Report, error) {
 			it.in.FailingPRs = failing
 			number := it.in.PR.Number
 			it.in.Files = func() ([]string, error) {
-				return spend(m, func(f Forge) ([]string, error) { return f.Files(ctx, number) })
+				files, err := spend(m, func(f Forge) ([]string, error) { return f.Files(ctx, number) })
+				if err != nil {
+					rep.unread(err)
+				}
+				return files, err
 			}
 			r := cfg.Rules.Classify(it.in)
 			it.rec = &r
