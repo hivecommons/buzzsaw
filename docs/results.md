@@ -29,7 +29,7 @@ Reading: v6 is nowhere near rate-limited by merge mechanics at this volume. PR s
 A before and after comparison needs the loop and queue to be running on v6. As of this writing:
 
 - `buzzsaw loop` is merged (PRs 61 and later) but `--apply` has not been run against Hive, so the unstick ledger is empty and `scoreboard.rescued_by_unstick` is null, not zero.
-- The queue is deployed at 0 replicas with no PR labeled `queue`. Hive CI does not run on the queue's `buzzsaw/queue/*` branches (v2-ci and v2-tests trigger on push only for v5, v6 and v7), so a live batch would never get its required checks. That needs a Hive workflow change first.
+- The queue is deployed at 0 replicas with no PR labeled `queue`. At that time Hive CI did not run on the queue's `buzzsaw/queue/*` branches; since 2026-12-17, `v2-ci` and `v2-tests` on `v6` also trigger on pushes to them, so that no longer blocks a live batch.
 
 So there is no "after" number. When it exists it will be read from the same `scoreboard` fields (merges per hour overall, 1h and 6h, builds per merge, minutes to merge p50 and p90, queue admitted versus direct merges) over an equal window, and added here with its window and the count of PRs behind it. A few days of data at the current volume is needed before a difference is more than noise.
 

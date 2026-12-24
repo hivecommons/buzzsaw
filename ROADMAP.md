@@ -1,0 +1,41 @@
+# Roadmap
+
+Buzzsaw's measure of success is **runner minutes per merged PR**, and the first
+place to show it moving is Hive, at a goal of 250k merged PRs per year. This
+page orders the work ahead. It sets no dates. What has been measured, and what
+has not, is in [`docs/results.md`](docs/results.md).
+
+## Now: an "after" measurement on Hive
+
+The baseline on `hivecommons/hive` exists. The comparison does not. In order:
+
+1. Run `buzzsaw queue shadow` against Hive (read-only). See
+   [`deploy/README.md`](deploy/README.md).
+2. Review the `buzzsaw loop` dry run, then enable `--apply`. See
+   [`docs/loop.md`](docs/loop.md).
+3. Run a live queue batch on Hive's `v6` branch and compare it with any landing
+   path Hive already runs on that branch.
+4. Record the result in `docs/results.md`, over a window equal to the baseline's.
+
+Steps 2 and 3 write to Hive, so a repository owner decides when they start.
+
+## Next: releases operators can follow
+
+Release what is on `main` and keep the deploy manifests on a build that a
+release describes. The procedure is in [`docs/release.md`](docs/release.md).
+
+## Later
+
+No order between these, and none has a release target.
+
+- Tekton `ci.Adapter` for `measure` and `diagnose`.
+- `buzzsaw file` and `buzzsaw verify`: file recommendations as issues, then
+  re-measure the saving after merge. Both are described in
+  [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
+- `unstick` and `loop` on Forgejo, Gitea and GitLab, which have the queue only.
+- Evidence for the 1M and 5M tiers on a real forge with real CI. Today they rest
+  on testbed and simulated runs.
+
+## Changing this page
+
+Update it in the pull request that finishes or reorders an item.
