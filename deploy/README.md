@@ -1,14 +1,16 @@
 # Deploying and releasing buzzsaw
 
-`deploy/` ships two manifests, and both pin an immutable image tag, so what
+`deploy/` ships three manifests, and all pin the same immutable image tag, so what
 runs in the cluster is exactly the commit the pin names:
 
 - `deploy/buzzsaw-serve.yaml`, the read-only panel server (`buzzsaw serve`)
   for a Hive dashboard;
 - `deploy/buzzsaw-queue.yaml`, the merge queue write path (`buzzsaw queue
-  run`) that batches and lands merges on a real base branch.
+  run`) that batches and lands merges on a real base branch;
+- `deploy/buzzsaw-loop.yaml`, the supervised loop governor (`buzzsaw loop
+  --apply --watch`), described in [`docs/loop.md`](../docs/loop.md).
 
-This document is the operator release loop for both: first-time setup lives
+This document is the operator release loop for all of them: first-time setup lives
 in each manifest's header comment, and everything below covers upgrading to
 a new image, verifying the new release, and rolling back, plus how the queue
 Deployment is set up and supervised.
@@ -32,9 +34,11 @@ cut, and where its release notes come from, is documented in
 
 ## Upgrade
 
-1. Set the pin in `deploy/buzzsaw-serve.yaml` and `deploy/buzzsaw-queue.yaml`
-   to the chosen tag (keep both on the same release, so the panel and the
-   queue observe the same behaviour):
+1. Set the pin in `deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`
+   and `deploy/buzzsaw-loop.yaml` to the chosen tag (a test fails when they
+   differ, so the panel, the queue and the loop observe the same behaviour).
+   The image must be built from a commit that has every command and flag in
+   the manifests' args, or the pod crash-loops:
 
    ```yaml
    image: ghcr.io/hivecommons/buzzsaw:v0.4.0
@@ -44,13 +48,15 @@ cut, and where its release notes come from, is documented in
    previous tag when you need to roll back, so keep every bump as its own
    commit.
 
-3. Apply and wait for the rollout:
+3. Apply the manifests you run and wait for the rollout:
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
    kubectl -n <hive-namespace> rollout status deploy/buzzsaw
    kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
    kubectl -n <namespace> rollout status deploy/buzzsaw-queue
+   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-loop.yaml
+   kubectl -n <hive-namespace> rollout status deploy/buzzsaw-loop
    ```
 
 The Deployment's readiness probe polls `/readyz` every 10 seconds, so the
@@ -98,23 +104,28 @@ bytes.
 1. Find the previous tag in the manifest's history:
 
    ```sh
-   git log -p -- deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml
+   git log -p -- deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml deploy/buzzsaw-loop.yaml
    ```
 
-2. Set the pin back to that tag, commit, and re-apply:
+2. Set the pin back to that tag, commit, and re-apply. Check first that the
+   older image accepts the current args: `sha-12bdfad`, which the queue and
+   loop manifests once pinned, does not and crash-loops.
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
    kubectl -n <hive-namespace> rollout status deploy/buzzsaw
    kubectl -n <namespace> apply -f deploy/buzzsaw-queue.yaml
    kubectl -n <namespace> rollout status deploy/buzzsaw-queue
+   kubectl -n <hive-namespace> apply -f deploy/buzzsaw-loop.yaml
+   kubectl -n <hive-namespace> rollout status deploy/buzzsaw-loop
    ```
 
 For an immediate mitigation before the pin revert lands, `kubectl -n
 <hive-namespace> rollout undo deploy/buzzsaw` (or `kubectl -n <namespace>
-rollout undo deploy/buzzsaw-queue`) returns the Deployment to its previous
-revision. Follow it with the pin revert anyway, so the manifest in git
-remains the record of what is running.
+rollout undo deploy/buzzsaw-queue`, or `kubectl -n <hive-namespace> rollout
+undo deploy/buzzsaw-loop`) returns the Deployment to its previous revision.
+Follow it with the pin revert anyway, so the manifest in git remains the record
+of what is running.
 
 ## The merge queue Deployment
 
