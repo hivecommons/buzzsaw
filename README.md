@@ -78,9 +78,10 @@ To run the supervised loop governor, [`deploy/buzzsaw-loop.yaml`](deploy/buzzsaw
 
 The metrics those components expose have consumers shipped next to them:
 [`deploy/buzzsaw-alerts.yaml`](deploy/buzzsaw-alerts.yaml) is a PrometheusRule
-alerting on the top serve and queue failure modes (sustained `/readyz` 503, a
+alerting on the top serve, queue and loop failure modes (sustained `/readyz` 503, a
 spent GitHub rate budget, failing cache and history writes, queue tick errors,
-a stuck queue, and a lane that lands nothing while holding PRs), and each
+a stuck queue, a lane that lands nothing while holding PRs, and a loop with
+no successful round for an hour), and each
 alert links its entry in [`runbooks/`](runbooks/) covering symptom, diagnosis
 and remediation. Operators without prometheus-operator find the same
 expressions in the runbooks, ready to paste into their own stack.

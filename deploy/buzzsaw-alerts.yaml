@@ -4,9 +4,9 @@
 # This is a PrometheusRule (prometheus-operator); the operator picks rules up
 # only when their labels match its ruleSelector, so check yours and adjust the
 # labels below if it selects on others. Without prometheus-operator, paste the
-# expressions from the runbooks (runbooks/serve.md, runbooks/queue.md) into
+# expressions from the runbooks (runbooks/serve.md, runbooks/queue.md, runbooks/loop.md) into
 # your own rule files; they are the same expressions.
-# The queue rules match whichever scrape job carries the queue's
+# The queue and loop rules match whichever scrape job carries the run's
 # -metrics-addr endpoint, and the serve rules the serve /metrics endpoint;
 # both key on metric names only, never on job or instance labels.
 # Scraping note for BuzzsawReadyzFailing: a 503 on /readyz removes the pod
@@ -95,3 +95,14 @@ spec:
             summary: Buzzsaw queue holds PRs but has landed none for 6 hours
             description: The labelled lane holds admitted PRs while nothing has landed for 6 hours. Review waits are a benign cause; check the review gauges before acting.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuemergesstalled
+    - name: buzzsaw.loop
+      rules:
+        - alert: BuzzsawLoopStale
+          expr: buzzsaw_loop_last_round_success_seconds > 3600
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw loop has not completed a successful round in an hour
+            description: No round has collected and applied without error for an hour. The loop's /healthz probe restarts a hung or failing run long before this; paging means restarts did not clear it.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstale
