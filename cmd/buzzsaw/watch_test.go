@@ -108,8 +108,9 @@ func TestWatchMetricsExposition(t *testing.T) {
 			actions:    []string{"admit"},
 			reviewGate: true,
 			record: func(m *watchMetrics) {
-				m.recordUnread(7)
-				m.recordUnread(3)
+				l := &watchLog{metrics: m, events: &watchEvents{variant: "loop"}}
+				l.unread(7, "boom", io.Discard)
+				l.unread(3, "boom", io.Discard)
 			},
 			want: []string{"buzzsaw_loop_unread_prs 3"},
 		},

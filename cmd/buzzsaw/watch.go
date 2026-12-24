@@ -127,13 +127,6 @@ func (m *watchMetrics) reviewGateError() {
 	m.reviewGateErrors++
 }
 
-// recordUnread records how many PRs the last round could not read in full.
-func (m *watchMetrics) recordUnread(n int) {
-	m.mu.Lock()
-	m.unread = n
-	m.mu.Unlock()
-}
-
 // writePrometheus renders the exposition. Every action in the closed list
 // gets one sample, plus any action observed since; the executors' switch
 // bounds those, so the label set cannot grow without limit.
@@ -243,7 +236,9 @@ func (m *watchMetrics) healthz(bound time.Duration) func() (bool, string) {
 // unread publishes one collected round's unread PR count and, when it is not
 // zero, logs the cause: such a round succeeds, so nothing else reports it.
 func (l *watchLog) unread(n int, cause string, stderr io.Writer) {
-	l.metrics.recordUnread(n)
+	l.metrics.mu.Lock()
+	l.metrics.unread = n
+	l.metrics.mu.Unlock()
 	if n > 0 {
 		newLogger(stderr).Warn("some PRs could not be read and are not acted on this round", "command", l.events.variant, "unread_prs", n, "cause", cause)
 	}
