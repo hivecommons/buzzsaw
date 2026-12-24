@@ -123,10 +123,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Validate the deploy manifest against Kubernetes schemas
+      - name: Validate the deploy manifests against Kubernetes schemas
         # Pinned tool version; the dependabot github-actions ecosystem does
         # not see go run module pins, so bump this by hand.
-        run: go run github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7 -strict -summary deploy/buzzsaw-serve.yaml
+        run: go run github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7 -strict -summary deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml deploy/buzzsaw-loop.yaml
       - name: Check the pinned image tag resolves in ghcr
         run: |
           set -euo pipefail
