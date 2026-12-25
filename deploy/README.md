@@ -46,7 +46,7 @@ failing check on a later page can land. Until a later release tag exists, use a
    the manifests' args, or the pod crash-loops:
 
    ```yaml
-   image: ghcr.io/hivecommons/buzzsaw:v0.4.0
+   image: ghcr.io/hivecommons/buzzsaw:sha-9c5e8c0
    ```
 
 2. Commit the pin bump. The pin's git history is also how you find the
