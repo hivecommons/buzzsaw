@@ -68,16 +68,22 @@ spec:
     - name: buzzsaw.queue
       rules:
         - alert: BuzzsawQueueTickErrors
-          expr: increase(buzzsaw_queue_tick_errors_total[30m]) > 0
+          expr: |
+            increase(buzzsaw_queue_tick_errors_total[30m]) > 0
+            or
+            increase(buzzsaw_queue_integrate_tick_errors_total[30m]) > 0
           for: 15m
           labels:
             severity: warning
           annotations:
             summary: Buzzsaw queue reconcile ticks are erroring
-            description: Ticks are returning errors (forge, auth, network or CI dispatch failure) for the labelled lane.
+            description: Ticks are returning errors (forge, auth, network or CI dispatch failure) for the labelled lane, or for the integration lane when the series is an integrate one.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuetickerrors
         - alert: BuzzsawQueueStuck
-          expr: buzzsaw_queue_last_tick_success_seconds > 1800
+          expr: |
+            buzzsaw_queue_last_tick_success_seconds > 1800
+            or
+            buzzsaw_queue_integrate_last_tick_success_seconds > 1800
           for: 15m
           labels:
             severity: critical
