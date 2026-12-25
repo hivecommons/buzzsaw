@@ -25,9 +25,21 @@ func TestDeployManifestsPinOneImage(t *testing.T) {
 		}
 		return tags
 	}
+	// Images with a known defect that a rollback or an older release tag
+	// would otherwise bring back.
+	const partialReads = "its queue reads only the first page of a commit's checks and can land a red batch"
+	knownBad := map[string]string{
+		"sha-105b2f2": partialReads,
+		"v0.3.0":      partialReads,
+		"v0.4.0":      partialReads,
+		"v0.5.0":      partialReads,
+	}
 	serve := pin(servePath)
 	if len(serve) != 1 {
 		t.Fatalf("%s pins %d buzzsaw images, want 1", servePath, len(serve))
+	}
+	if why, ok := knownBad[serve[0]]; ok {
+		t.Errorf("%s pins %s: %s", servePath, serve[0], why)
 	}
 	paths, err := filepath.Glob("../../deploy/*.yaml")
 	if err != nil {

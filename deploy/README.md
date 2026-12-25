@@ -32,6 +32,11 @@ immutable, so the same pin always deploys the same bytes. How a `v*` tag is
 cut, and where its release notes come from, is documented in
 [`docs/release.md`](../docs/release.md).
 
+Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`: it reads
+only the first page of a commit's statuses and check runs, so a batch with a
+failing check on a later page can land. Until a later release tag exists, use a
+`sha-<short>` tag that includes that fix, such as the one the manifests pin.
+
 ## Upgrade
 
 1. Set the pin in `deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`
@@ -41,7 +46,7 @@ cut, and where its release notes come from, is documented in
    the manifests' args, or the pod crash-loops:
 
    ```yaml
-   image: ghcr.io/hivecommons/buzzsaw:v0.4.0
+   image: ghcr.io/hivecommons/buzzsaw:sha-9c5e8c0
    ```
 
 2. Commit the pin bump. The pin's git history is also how you find the
@@ -109,7 +114,10 @@ bytes.
 
 2. Set the pin back to that tag, commit, and re-apply. Check first that the
    older image accepts the current args: `sha-12bdfad`, which the queue and
-   loop manifests once pinned, does not and crash-loops.
+   loop manifests once pinned, does not and crash-loops. If the previous tag
+   is one named above as reading only the first page of checks, stop the queue
+   ([Stop or pause the queue](#stop-or-pause-the-queue)) instead of rolling it
+   back, and do not use `rollout undo` on `deploy/buzzsaw-queue`.
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
@@ -124,8 +132,11 @@ For an immediate mitigation before the pin revert lands, `kubectl -n
 <hive-namespace> rollout undo deploy/buzzsaw` (or `kubectl -n <namespace>
 rollout undo deploy/buzzsaw-queue`, or `kubectl -n <hive-namespace> rollout
 undo deploy/buzzsaw-loop`) returns the Deployment to its previous revision.
-Follow it with the pin revert anyway, so the manifest in git remains the record
-of what is running.
+The queue carries the same caveat as roll-back step 2: if its previous
+revision runs one of the tags named above as reading only the first page of
+checks, stop the queue ([Stop or pause the queue](#stop-or-pause-the-queue))
+instead of undoing its rollout. Follow the undo with the pin revert anyway,
+so the manifest in git remains the record of what is running.
 
 ## The merge queue Deployment
 
