@@ -422,7 +422,8 @@ func TestRefStatusReadsEveryPage(t *testing.T) {
 		{
 			name:       "failing check run past page one",
 			combined:   "success",
-			runs:       append(greenRuns(100), map[string]any{"name": "late-fail", "status": "completed", "conclusion": "failure"}),
+			runs:       append(greenRuns(100), map[string]any{"name": "late-fail", "status": "completed", "conclusion": "failure", "check_suite": map[string]any{"id": 1}}),
+			suites:     []map[string]any{{"id": 1, "status": "completed", "conclusion": "failure"}},
 			want:       forge.Failure,
 			wantDetail: "late-fail failure",
 		},

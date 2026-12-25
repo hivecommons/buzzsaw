@@ -401,48 +401,56 @@ func allPages(fetch func(page int) (int, error)) error {
 	return fmt.Errorf("github: listing filled all %d pages", maxPages)
 }
 
+// pagedListing reads every page of the /commits/{sha}/{suffix} listing into a
+// slice. Each response page is decoded into a fresh envelope of type E, and
+// items extracts the slice the envelope carries, whose elements are added to
+// the result; what names the listing in error messages. AllPages stops at the
+// first short page and refuses a listing that fills the page cap, so no page
+// left unread can hide a verdict.
+func pagedListing[E, T any](g *Forge, ctx context.Context, sha, suffix, what string, items func(*E) []T) ([]T, error) {
+	var out []T
+	if err := allPages(func(page int) (int, error) {
+		var env E
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/%s?per_page=%d&page=%d", sha, suffix, perPage, page), nil, &env); err != nil {
+			return 0, err
+		}
+		found := items(&env)
+		out = append(out, found...)
+		return len(found), nil
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return out, nil
+}
+
 // combinedStatus reads every page of the combined commit status listing for
 // sha. It returns the statuses and the state GitHub rolled up over all of
 // them, which the caller consults as the last word on the status half of a
 // verdict.
 func (g *Forge) combinedStatus(ctx context.Context, sha string) ([]commitStatus, string, error) {
-	var (
-		statuses []commitStatus
-		combined string
-	)
-	if err := allPages(func(page int) (int, error) {
-		var cs struct {
-			State    string         `json:"state"`
-			Statuses []commitStatus `json:"statuses"`
-		}
-		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/status?per_page=%d&page=%d", sha, perPage, page), nil, &cs); err != nil {
-			return 0, err
-		}
-		combined = cs.State
-		statuses = append(statuses, cs.Statuses...)
-		return len(cs.Statuses), nil
-	}); err != nil {
-		return nil, "", fmt.Errorf("commit statuses: %w", err)
+	type envelope struct {
+		State    string         `json:"state"`
+		Statuses []commitStatus `json:"statuses"`
+	}
+	var combined string
+	statuses, err := pagedListing(g, ctx, sha, "status", "commit statuses", func(e *envelope) []commitStatus {
+		combined = e.State
+		return e.Statuses
+	})
+	if err != nil {
+		return nil, "", err
 	}
 	return statuses, combined, nil
 }
 
 // checkRunsOn reads every page of the check-run listing for sha.
 func (g *Forge) checkRunsOn(ctx context.Context, sha string) ([]checkRun, error) {
-	var runs []checkRun
-	if err := allPages(func(page int) (int, error) {
-		var cr struct {
-			CheckRuns []checkRun `json:"check_runs"`
-		}
-		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-runs?per_page=%d&page=%d", sha, perPage, page), nil, &cr); err != nil {
-			return 0, err
-		}
-		runs = append(runs, cr.CheckRuns...)
-		return len(cr.CheckRuns), nil
-	}); err != nil {
-		return nil, fmt.Errorf("check runs: %w", err)
+	type envelope struct {
+		CheckRuns []checkRun `json:"check_runs"`
 	}
-	return runs, nil
+	return pagedListing(g, ctx, sha, "check-runs", "check runs", func(e *envelope) []checkRun {
+		return e.CheckRuns
+	})
 }
 
 func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Status, error) {
@@ -533,18 +541,14 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 // while the suite is still running. Every page is read, so a suite past page
 // one cannot keep a finished failure looking pending.
 func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]string, error) {
-	var suites []checkSuite
-	if err := allPages(func(page int) (int, error) {
-		var out struct {
-			CheckSuites []checkSuite `json:"check_suites"`
-		}
-		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-suites?per_page=%d&page=%d", sha, perPage, page), nil, &out); err != nil {
-			return 0, err
-		}
-		suites = append(suites, out.CheckSuites...)
-		return len(out.CheckSuites), nil
-	}); err != nil {
-		return nil, fmt.Errorf("check suites: %w", err)
+	type envelope struct {
+		CheckSuites []checkSuite `json:"check_suites"`
+	}
+	suites, err := pagedListing(g, ctx, sha, "check-suites", "check suites", func(e *envelope) []checkSuite {
+		return e.CheckSuites
+	})
+	if err != nil {
+		return nil, err
 	}
 	m := map[int64]string{}
 	for _, s := range suites {
