@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -76,11 +77,33 @@ type mock struct {
 	refusesMergeable bool
 	merges           int // merge calls received
 	lists            int // open pull request list calls received
+	// statusPages replaces the model's single status for a commit with a
+	// listing the host serves in pages: a full page of green contexts, then
+	// one failing context, so only a caller that reads past page one sees it.
+	statusPages map[string][]map[string]string
 }
 
 func newMock(f *fake.Forge) *mock {
 	return &mock{f: f, pulls: map[int]scratchPR{}, nextPR: firstScratch,
 		labels: map[string]int{"queue": labelQueue, "hold": labelHold}, nextLbl: labelFailedID}
+}
+
+// failStatusPastPageOne makes the host serve the commit's status listing in
+// pages: one full page of green contexts (the adapter's page size, which
+// matches the host's default) and a failing context on the next page, so a
+// caller that reads only the first page rules the commit green.
+func (m *mock) failStatusPastPageOne(sha string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.statusPages == nil {
+		m.statusPages = map[string][]map[string]string{}
+	}
+	listing := make([]map[string]string, 0, 51)
+	for i := range forgejo.PageSize {
+		listing = append(listing, map[string]string{"context": fmt.Sprintf("green-%03d", i), "status": "success"})
+	}
+	listing = append(listing, map[string]string{"context": "late-fail", "status": "failure"})
+	m.statusPages[sha] = listing
 }
 
 func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +288,13 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(200, list)
 	case status.MatchString(p):
-		st := m.f.StatusOf(status.FindStringSubmatch(p)[1])
+		sha := status.FindStringSubmatch(p)[1]
+		if listing, ok := m.statusPages[sha]; ok {
+			lo, hi := forgetest.SlicePage(r, "limit", 50, len(listing))
+			out(200, map[string]any{"statuses": listing[lo:hi]})
+			return
+		}
+		st := m.f.StatusOf(sha)
 		state := map[int]string{0: "pending", 1: "success", 2: "failure"}[int(st.State)]
 		out(200, map[string]any{"statuses": []map[string]string{{"context": "ci", "status": state}}})
 	case r.Method == "POST" && cmts.MatchString(p):
@@ -313,7 +342,11 @@ func newEnv(t *testing.T, kind string) env {
 		RetryPause: time.Millisecond}), &now, srv}
 }
 
-func harness(e env) forgetest.Harness { return forgetest.FakeHarness(e.f, e.fj, e.now) }
+func harness(e env) forgetest.Harness {
+	h := forgetest.FakeHarness(e.f, e.fj, e.now)
+	h.FailStatusPastPageOne = e.m.failStatusPastPageOne
+	return h
+}
 
 func TestForgejoConforms(t *testing.T) {
 	forgetest.Run(t, func(t *testing.T) forgetest.Harness { return harness(newEnv(t, "forgejo")) })

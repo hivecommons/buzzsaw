@@ -2,11 +2,13 @@ package ghforge
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forgetest"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
@@ -61,6 +63,79 @@ func TestChecksAndReadOnly(t *testing.T) {
 	}
 	if writes != 0 {
 		t.Errorf("%d writes reached the server", writes)
+	}
+}
+
+// TestChecksReadsEveryPage drives Checks against a server that pages its
+// listings the way GitHub does. Page one is full of green entries; the
+// deciding entries sit on page two, so a caller that reads only the first
+// page would see a fully green commit.
+func TestChecksReadsEveryPage(t *testing.T) {
+	runs := append(forgetest.GreenCheckRuns("green", 100),
+		map[string]any{"name": "late-fail", "status": "completed", "conclusion": "failure",
+			"details_url": "https://github.com/o/r/actions/runs/77/job/5", "output": map[string]string{"title": "late", "summary": "failed"}})
+	statuses := append(forgetest.GreenStatuses("ctx", 100),
+		map[string]string{"context": "late-status", "state": "failure", "description": "boom"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		enc := json.NewEncoder(w)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			lo, hi := forgetest.SlicePage(r, "per_page", 30, len(runs))
+			_ = enc.Encode(map[string]any{"total_count": len(runs), "check_runs": runs[lo:hi]})
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			lo, hi := forgetest.SlicePage(r, "per_page", 30, len(statuses))
+			_ = enc.Encode(map[string]any{"state": "failure", "total_count": len(statuses), "statuses": statuses[lo:hi]})
+		default:
+			_ = enc.Encode(map[string]any{})
+		}
+	}))
+	defer srv.Close()
+	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
+	cs, err := f.Checks(context.Background(), "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]unstick.Check{}
+	for _, c := range cs {
+		by[c.Name] = c
+	}
+	if len(cs) != 202 {
+		t.Fatalf("got %d checks, want 202 (101 runs and 101 statuses)", len(cs))
+	}
+	if c := by["late-fail"]; c.Conclusion != unstick.CheckFailure || c.RunID != 77 || c.Output != "late failed" {
+		t.Errorf("late-fail = %+v", c)
+	}
+	if c := by["late-status"]; c.Conclusion != unstick.CheckFailure || c.Output != "boom" {
+		t.Errorf("late-status = %+v", c)
+	}
+	if c := by["green-000"]; c.Conclusion != unstick.CheckSuccess {
+		t.Errorf("green-000 = %+v", c)
+	}
+}
+
+// TestChecksRefusesAnEndlessListing checks that a listing too long to read
+// within the page cap is an error, not a truncated list the rules would
+// classify on.
+func TestChecksRefusesAnEndlessListing(t *testing.T) {
+	endless := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		enc := json.NewEncoder(w)
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			_ = enc.Encode(map[string]any{"total_count": 10000, "check_runs": forgetest.GreenCheckRuns("run", 100)})
+			return
+		}
+		endless = true
+		_ = enc.Encode(map[string]any{"statuses": []any{}})
+	}))
+	defer srv.Close()
+	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
+	if _, err := f.Checks(context.Background(), "abc"); err == nil || !strings.Contains(err.Error(), "filled all") {
+		t.Fatalf("want the page-cap error, got %v", err)
+	}
+	if endless {
+		t.Fatal("the status listing must not be read after the check-run listing refused")
 	}
 }
 

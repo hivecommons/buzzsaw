@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	perPage      = 100
-	maxPRPages   = 10
-	maxFilePages = 3
-	maxOutput    = 2000
+	perPage       = 100
+	maxPRPages    = 10
+	maxFilePages  = 3
+	maxCheckPages = 5
+	maxOutput     = 2000
 )
 
 // Forge is the GitHub adapter for unstick.
@@ -146,45 +147,66 @@ type checkRunsJSON struct {
 	} `json:"check_runs"`
 }
 
-// Checks merges check runs and commit statuses into one list. It costs two
-// calls: one page of check runs and the combined status.
+// Checks merges check runs and commit statuses into one list. Both listings
+// are read to their end: a failure or a still-running check past the first
+// page must stay visible to the unstick rules, so a read of page one alone
+// could act on a partial picture (merge a red PR, or rerun a green one).
+// Filling every page up to maxCheckPages is an error, not a truncated list,
+// so the round reports it and retries instead of classifying on a partial
+// read.
 func (f *Forge) Checks(ctx context.Context, sha string) ([]unstick.Check, error) {
-	var cr checkRunsJSON
-	if err := f.get(ctx, fmt.Sprintf("/commits/%s/check-runs?per_page=%d", sha, perPage), &cr); err != nil {
-		return nil, err
-	}
 	var out []unstick.Check
-	for _, c := range cr.CheckRuns {
-		ck := unstick.Check{Name: c.Name, Conclusion: runConclusion(c.Status, c.Conclusion)}
-		out2 := strings.TrimSpace(c.Output.Title + " " + c.Output.Summary)
-		if len(out2) > maxOutput {
-			out2 = out2[:maxOutput]
+	for page := 1; ; page++ {
+		var cr checkRunsJSON
+		if err := f.get(ctx, fmt.Sprintf("/commits/%s/check-runs?per_page=%d&page=%d", sha, perPage, page), &cr); err != nil {
+			return nil, err
 		}
-		ck.Output = out2
-		if m := runIDRe.FindStringSubmatch(c.DetailsURL); m != nil {
-			ck.RunID, _ = strconv.ParseInt(m[1], 10, 64)
+		for _, c := range cr.CheckRuns {
+			ck := unstick.Check{Name: c.Name, Conclusion: runConclusion(c.Status, c.Conclusion)}
+			out2 := strings.TrimSpace(c.Output.Title + " " + c.Output.Summary)
+			if len(out2) > maxOutput {
+				out2 = out2[:maxOutput]
+			}
+			ck.Output = out2
+			if m := runIDRe.FindStringSubmatch(c.DetailsURL); m != nil {
+				ck.RunID, _ = strconv.ParseInt(m[1], 10, 64)
+			}
+			out = append(out, ck)
 		}
-		out = append(out, ck)
-	}
-	var cs struct {
-		Statuses []struct {
-			Context     string `json:"context"`
-			State       string `json:"state"`
-			Description string `json:"description"`
-		} `json:"statuses"`
-	}
-	if err := f.get(ctx, fmt.Sprintf("/commits/%s/status?per_page=%d", sha, perPage), &cs); err != nil {
-		return nil, err
-	}
-	for _, s := range cs.Statuses {
-		c := unstick.CheckPending
-		switch s.State {
-		case "success":
-			c = unstick.CheckSuccess
-		case "failure", "error":
-			c = unstick.CheckFailure
+		if len(cr.CheckRuns) < perPage {
+			break
 		}
-		out = append(out, unstick.Check{Name: s.Context, Conclusion: c, Output: s.Description})
+		if page >= maxCheckPages {
+			return nil, fmt.Errorf("github: check-run listing of %s filled all %d pages", sha, maxCheckPages)
+		}
+	}
+	for page := 1; ; page++ {
+		var cs struct {
+			Statuses []struct {
+				Context     string `json:"context"`
+				State       string `json:"state"`
+				Description string `json:"description"`
+			} `json:"statuses"`
+		}
+		if err := f.get(ctx, fmt.Sprintf("/commits/%s/status?per_page=%d&page=%d", sha, perPage, page), &cs); err != nil {
+			return nil, err
+		}
+		for _, s := range cs.Statuses {
+			c := unstick.CheckPending
+			switch s.State {
+			case "success":
+				c = unstick.CheckSuccess
+			case "failure", "error":
+				c = unstick.CheckFailure
+			}
+			out = append(out, unstick.Check{Name: s.Context, Conclusion: c, Output: s.Description})
+		}
+		if len(cs.Statuses) < perPage {
+			break
+		}
+		if page >= maxCheckPages {
+			return nil, fmt.Errorf("github: status listing of %s filled all %d pages", sha, maxCheckPages)
+		}
 	}
 	return out, nil
 }

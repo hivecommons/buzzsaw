@@ -554,20 +554,38 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 	return f.BaseTip(ctx, name)
 }
 
+// RefStatus rules a batch ref green only after reading every page of the
+// commit's status listing. A read of the first page alone (the server's
+// default page) can miss a failing context past it and land a red batch, so
+// the listing is paged to its end; filling every page up to maxPages is an
+// error, not a truncated success, and the queue retries instead of ruling on
+// a partial read.
 func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Status, error) {
-	var cs struct {
-		Statuses []struct {
-			Context string `json:"context"`
-			Status  string `json:"status"`
-			State   string `json:"state"`
-		} `json:"statuses"`
+	type statusJSON struct {
+		Context string `json:"context"`
+		Status  string `json:"status"`
+		State   string `json:"state"`
 	}
-	if err := f.get(ctx, "/commits/"+sha+"/status", &cs); err != nil {
-		return forge.Status{}, err
+	var all []statusJSON
+	for page := 1; ; page++ {
+		var cs struct {
+			Statuses []statusJSON `json:"statuses"`
+		}
+		q := url.Values{"limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
+		if _, err := f.do(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+			return forge.Status{}, err
+		}
+		all = append(all, cs.Statuses...)
+		if len(cs.Statuses) < pageSize {
+			break
+		}
+		if page >= maxPages {
+			return forge.Status{}, fmt.Errorf("forgejo: status listing of %s filled all %d pages", shortSHA(sha), maxPages)
+		}
 	}
 	seen := map[string]bool{}
 	pending := false
-	for _, s := range cs.Statuses {
+	for _, s := range all {
 		state := s.Status
 		if state == "" {
 			state = s.State
