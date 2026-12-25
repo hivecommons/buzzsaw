@@ -21,11 +21,16 @@ review gate.
 
 ```promql
 increase(buzzsaw_queue_tick_errors_total[30m]) > 0
+or
+increase(buzzsaw_queue_integrate_tick_errors_total[30m]) > 0
 ```
 
 **Symptom.** Reconcile ticks for the labelled lane have been returning errors
 for more than 15 minutes: forge, auth, network or CI dispatch failures. PRs
-stop progressing while the errors continue.
+stop progressing while the errors continue. A firing series with no `lane`
+label under `-integrate` is the integration lane: lanes keep landing on their
+own branches while nothing reaches the trunk. Its failures log as
+`integrate tick failed`.
 
 **Diagnosis.** Every failing tick is logged to stderr at error severity
 (leveled `key=value` lines; `BUZZSAW_LOG_LEVEL` sets the verbosity), naming
@@ -53,6 +58,8 @@ anything.
 
 ```promql
 buzzsaw_queue_last_tick_success_seconds > 1800
+or
+buzzsaw_queue_integrate_last_tick_success_seconds > 1800
 ```
 
 **Symptom.** No tick has returned without an error for 30 minutes. An idle

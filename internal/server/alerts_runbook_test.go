@@ -76,3 +76,23 @@ func TestAlertRunbookAnchors(t *testing.T) {
 		}
 	}
 }
+
+// TestQueueAlertsCoverIntegrationLane guards that every alert on the lanes'
+// tick health also watches the integration lane, whose series carry their own
+// names: without them a failing integration lane pages nobody.
+func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
+	for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/queue.md"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"increase(buzzsaw_queue_integrate_tick_errors_total[30m]) > 0",
+			"buzzsaw_queue_integrate_last_tick_success_seconds > 1800",
+		} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%s: missing %q", path, want)
+			}
+		}
+	}
+}
