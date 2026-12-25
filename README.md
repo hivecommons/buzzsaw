@@ -98,6 +98,7 @@ select the `buzzsaw` Service with a ServiceMonitor on port `http` and path
 
 ## More documentation
 
+- [`ROADMAP.md`](ROADMAP.md): the order of the work ahead.
 - [`docs/sizing-model.md`](docs/sizing-model.md): how the capacity and cost numbers are derived.
 - [`docs/cache-economics.md`](docs/cache-economics.md): the Actions cache section of `diagnose`: included 10 GB cap versus paid overage, duplicate key families, ORAS candidates.
 - [`docs/ci-triggers.md`](docs/ci-triggers.md): how CI starts on queue temp branches. Read this first: it is a prerequisite for `queue run`.
