@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,8 +23,48 @@ import (
 
 const repoPath = "/api/v3/repos/o/r"
 
+// pagedStatus is a combined commit status a host mock serves in pages: the
+// state GitHub rolled up over every context, and the contexts themselves.
+type pagedStatus struct {
+	combined string
+	statuses []map[string]string
+}
+
 // mock serves the GitHub REST subset the adapter uses, backed by the fake git model.
-func mock(f *fake.Forge) http.Handler {
+type mock struct {
+	f  *fake.Forge
+	mu sync.Mutex
+	// statusPages replaces the model's single status for a commit with a
+	// listing the host serves in pages: a full page of green contexts, then
+	// one failing context, with the combined state rolled up over all of
+	// them, so only a caller that reads to the end of the listing sees the
+	// failure.
+	statusPages map[string]pagedStatus
+}
+
+// failStatusPastPageOne makes the host serve the commit's status listing in
+// pages: one full page of green contexts (the adapter's page size) and a
+// failing context on the next page, with the combined state rolled up over
+// all of them, so a caller that reads only the first page rules the commit
+// green.
+func (m *mock) failStatusPastPageOne(sha string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.statusPages == nil {
+		m.statusPages = map[string]pagedStatus{}
+	}
+	statuses := make([]map[string]string, 0, github.PerPage+1)
+	for i := range github.PerPage {
+		statuses = append(statuses, map[string]string{"context": fmt.Sprintf("green-%03d", i), "state": "success"})
+	}
+	statuses = append(statuses, map[string]string{"context": "late-fail", "state": "failure"})
+	m.statusPages[sha] = pagedStatus{combined: "failure", statuses: statuses}
+}
+
+func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.f
 	re := func(p string) *regexp.Regexp { return regexp.MustCompile("^" + repoPath + p + "$") }
 	var (
 		refGet  = re(`/git/ref/heads/(.+)`)
@@ -44,98 +85,103 @@ func mock(f *fake.Forge) http.Handler {
 			_ = json.NewEncoder(w).Encode(v)
 		}
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		s := func(k string) string { v, _ := body[k].(string); return v }
-		switch {
-		case r.Method == "GET" && refGet.MatchString(p):
-			sha, ok := f.RefSHA(refGet.FindStringSubmatch(p)[1])
-			if !ok {
-				out(w, 404, nil)
-				return
-			}
-			out(w, 200, map[string]any{"object": map[string]string{"sha": sha}})
-		case r.Method == "GET" && matches.MatchString(p):
-			names, _ := f.ListRefs(context.Background(), matches.FindStringSubmatch(p)[1])
-			var list []map[string]string
-			for _, n := range names {
-				list = append(list, map[string]string{"ref": "refs/heads/" + n})
-			}
-			out(w, 200, list)
-		case r.Method == "POST" && refs.MatchString(p):
-			name := s("ref")[len("refs/heads/"):]
-			if !f.CreateRef(name, s("sha")) {
-				out(w, 422, map[string]string{"message": "Reference already exists"})
-				return
-			}
-			out(w, 201, nil)
-		case r.Method == "PATCH" && refMut.MatchString(p):
-			if err := f.FastForward(context.Background(), refMut.FindStringSubmatch(p)[1], s("sha")); err != nil {
-				out(w, 422, map[string]string{"message": "Update is not a fast forward"})
-				return
-			}
-			out(w, 200, nil)
-		case r.Method == "DELETE" && refMut.MatchString(p):
-			_ = f.DeleteRef(context.Background(), refMut.FindStringSubmatch(p)[1])
-			out(w, 204, nil)
-		case r.Method == "POST" && merges.MatchString(p):
-			before, _ := f.RefSHA(s("base"))
-			sha, ok := f.MergeInto(s("base"), s("head"))
-			switch {
-			case !ok:
-				out(w, 409, map[string]string{"message": "Merge conflict"})
-			case sha == before:
-				out(w, 204, nil)
-			default:
-				out(w, 201, map[string]string{"sha": sha})
-			}
-		case status.MatchString(p):
-			st := f.StatusOf(status.FindStringSubmatch(p)[1])
-			state := map[int]string{0: "pending", 1: "success", 2: "failure"}[int(st.State)]
-			out(w, 200, map[string]any{"state": state, "total_count": 1, "statuses": []map[string]string{{"context": "ci", "state": state}}})
-		case checks.MatchString(p):
-			out(w, 200, map[string]any{"total_count": 0, "check_runs": []any{}})
-		case r.Method == "GET" && pulls.MatchString(p):
-			var list []map[string]any
-			for _, st := range f.PRStates(r.URL.Query().Get("base")) {
-				var ls []map[string]string
-				if st.Queued {
-					ls = append(ls, map[string]string{"name": "queue"})
-				}
-				if st.Failed {
-					ls = append(ls, map[string]string{"name": "queue/failed"})
-				}
-				if st.Hold {
-					ls = append(ls, map[string]string{"name": "hold"})
-				}
-				if st.Priority > 0 {
-					ls = append(ls, map[string]string{"name": "queue/hotfix"})
-				}
-				list = append(list, map[string]any{"number": st.Number, "head": map[string]any{"sha": st.Head, "ref": "feat/x", "repo": map[string]string{"full_name": "o/r"}}, "labels": ls})
-			}
-			out(w, 200, list)
-		case r.Method == "POST" && cmts.MatchString(p):
-			n, _ := strconv.Atoi(cmts.FindStringSubmatch(p)[1])
-			_ = f.Comment(context.Background(), n, s("body"))
-			out(w, 201, nil)
-		case r.Method == "POST" && labels.MatchString(p):
-			n, _ := strconv.Atoi(labels.FindStringSubmatch(p)[1])
-			f.MarkFailed(n)
-			out(w, 200, nil)
-		case r.Method == "DELETE" && labelDe.MatchString(p):
-			n, _ := strconv.Atoi(labelDe.FindStringSubmatch(p)[1])
-			f.SetQueued(n, false)
-			out(w, 200, nil)
-		default:
-			out(w, 404, map[string]string{"message": r.Method + " " + p})
+	p := r.URL.Path
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	s := func(k string) string { v, _ := body[k].(string); return v }
+	switch {
+	case r.Method == "GET" && refGet.MatchString(p):
+		sha, ok := f.RefSHA(refGet.FindStringSubmatch(p)[1])
+		if !ok {
+			out(w, 404, nil)
+			return
 		}
-	})
+		out(w, 200, map[string]any{"object": map[string]string{"sha": sha}})
+	case r.Method == "GET" && matches.MatchString(p):
+		names, _ := f.ListRefs(context.Background(), matches.FindStringSubmatch(p)[1])
+		var list []map[string]string
+		for _, n := range names {
+			list = append(list, map[string]string{"ref": "refs/heads/" + n})
+		}
+		out(w, 200, list)
+	case r.Method == "POST" && refs.MatchString(p):
+		name := s("ref")[len("refs/heads/"):]
+		if !f.CreateRef(name, s("sha")) {
+			out(w, 422, map[string]string{"message": "Reference already exists"})
+			return
+		}
+		out(w, 201, nil)
+	case r.Method == "PATCH" && refMut.MatchString(p):
+		if err := f.FastForward(context.Background(), refMut.FindStringSubmatch(p)[1], s("sha")); err != nil {
+			out(w, 422, map[string]string{"message": "Update is not a fast forward"})
+			return
+		}
+		out(w, 200, nil)
+	case r.Method == "DELETE" && refMut.MatchString(p):
+		_ = f.DeleteRef(context.Background(), refMut.FindStringSubmatch(p)[1])
+		out(w, 204, nil)
+	case r.Method == "POST" && merges.MatchString(p):
+		before, _ := f.RefSHA(s("base"))
+		sha, ok := f.MergeInto(s("base"), s("head"))
+		switch {
+		case !ok:
+			out(w, 409, map[string]string{"message": "Merge conflict"})
+		case sha == before:
+			out(w, 204, nil)
+		default:
+			out(w, 201, map[string]string{"sha": sha})
+		}
+	case status.MatchString(p):
+		sha := status.FindStringSubmatch(p)[1]
+		if ps, ok := m.statusPages[sha]; ok {
+			lo, hi := pageOf(r, len(ps.statuses))
+			out(w, 200, map[string]any{"state": ps.combined, "total_count": len(ps.statuses), "statuses": ps.statuses[lo:hi]})
+			return
+		}
+		st := f.StatusOf(sha)
+		state := map[int]string{0: "pending", 1: "success", 2: "failure"}[int(st.State)]
+		out(w, 200, map[string]any{"state": state, "total_count": 1, "statuses": []map[string]string{{"context": "ci", "state": state}}})
+	case checks.MatchString(p):
+		out(w, 200, map[string]any{"total_count": 0, "check_runs": []any{}})
+	case r.Method == "GET" && pulls.MatchString(p):
+		var list []map[string]any
+		for _, st := range f.PRStates(r.URL.Query().Get("base")) {
+			var ls []map[string]string
+			if st.Queued {
+				ls = append(ls, map[string]string{"name": "queue"})
+			}
+			if st.Failed {
+				ls = append(ls, map[string]string{"name": "queue/failed"})
+			}
+			if st.Hold {
+				ls = append(ls, map[string]string{"name": "hold"})
+			}
+			if st.Priority > 0 {
+				ls = append(ls, map[string]string{"name": "queue/hotfix"})
+			}
+			list = append(list, map[string]any{"number": st.Number, "head": map[string]any{"sha": st.Head, "ref": "feat/x", "repo": map[string]string{"full_name": "o/r"}}, "labels": ls})
+		}
+		out(w, 200, list)
+	case r.Method == "POST" && cmts.MatchString(p):
+		n, _ := strconv.Atoi(cmts.FindStringSubmatch(p)[1])
+		_ = f.Comment(context.Background(), n, s("body"))
+		out(w, 201, nil)
+	case r.Method == "POST" && labels.MatchString(p):
+		n, _ := strconv.Atoi(labels.FindStringSubmatch(p)[1])
+		f.MarkFailed(n)
+		out(w, 200, nil)
+	case r.Method == "DELETE" && labelDe.MatchString(p):
+		n, _ := strconv.Atoi(labelDe.FindStringSubmatch(p)[1])
+		f.SetQueued(n, false)
+		out(w, 200, nil)
+	default:
+		out(w, 404, map[string]string{"message": r.Method + " " + p})
+	}
 }
 
 type env struct {
 	f   *fake.Forge
+	mk  *mock
 	gh  *github.Forge
 	now *time.Time
 }
@@ -143,17 +189,20 @@ type env struct {
 func newEnv(t *testing.T) env {
 	now := time.Unix(0, 0)
 	f := fake.New("main", func() time.Time { return now }, 12*time.Minute)
-	srv := httptest.NewServer(mock(f))
+	mk := &mock{f: f}
+	srv := httptest.NewServer(mk)
 	t.Cleanup(srv.Close)
 	// A GHE-style base URL proves the adapter is not hard-wired to api.github.com.
 	gh := github.New(github.Config{BaseURL: srv.URL + "/api/v3", Repo: "o/r", Token: "t", PriorityLabels: map[string]int{"queue/hotfix": 100}})
-	return env{f, gh, &now}
+	return env{f, mk, gh, &now}
 }
 
 func TestGitHubAdapterConforms(t *testing.T) {
 	forgetest.Run(t, func(t *testing.T) forgetest.Harness {
 		e := newEnv(t)
-		return forgetest.FakeHarness(e.f, e.gh, e.now)
+		h := forgetest.FakeHarness(e.f, e.gh, e.now)
+		h.FailStatusPastPageOne = e.mk.failStatusPastPageOne
+		return h
 	})
 }
 
@@ -365,22 +414,7 @@ func TestRefStatusFailureInCancelledSuite(t *testing.T) {
 // pageOf slices a listing the way GitHub does: per_page and page query
 // parameters, with GitHub's defaults (30 per page, page 1).
 func pageOf(r *http.Request, items int) (lo, hi int) {
-	perPage := 30
-	if v, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil && v > 0 {
-		perPage = v
-	}
-	page := 1
-	if v, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && v > 0 {
-		page = v
-	}
-	lo, hi = (page-1)*perPage, page*perPage
-	if lo > items {
-		lo, hi = items, items
-	}
-	if hi > items {
-		hi = items
-	}
-	return lo, hi
+	return forgetest.SlicePage(r, "per_page", 30, items)
 }
 
 // TestRefStatusReadsEveryPage drives RefStatus against a server that pages
@@ -389,18 +423,8 @@ func pageOf(r *http.Request, items int) (lo, hi int) {
 // reads only the first page would report Success for a red or unfinished
 // commit.
 func TestRefStatusReadsEveryPage(t *testing.T) {
-	greenRuns := func(n int) (out []map[string]any) {
-		for i := 0; i < n; i++ {
-			out = append(out, map[string]any{"name": fmt.Sprintf("check-%03d", i), "status": "completed", "conclusion": "success"})
-		}
-		return out
-	}
-	greenStatuses := func(n int) (out []map[string]string) {
-		for i := 0; i < n; i++ {
-			out = append(out, map[string]string{"context": fmt.Sprintf("ctx-%03d", i), "state": "success"})
-		}
-		return out
-	}
+	greenRuns := func(n int) []map[string]any { return forgetest.GreenCheckRuns("check", n) }
+	greenStatuses := func(n int) []map[string]string { return forgetest.GreenStatuses("ctx", n) }
 	completedSuites := func(n int) (out []map[string]any) {
 		for i := 0; i < n; i++ {
 			out = append(out, map[string]any{"id": i + 1, "status": "completed", "conclusion": "success"})

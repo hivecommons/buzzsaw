@@ -390,18 +390,37 @@ func (f *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 	return f.BaseTip(ctx, name)
 }
 
+// RefStatus rules a batch ref only after reading every page of the commit's
+// pipeline listing. A read of the first page alone can miss the deciding
+// pipeline past it (a page of cancelled runs hides a failed one), so the
+// listing is paged to its end; filling every page up to maxPages is an error,
+// not a truncated verdict, and the queue retries instead of ruling on a
+// partial read.
 func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Status, error) {
-	var ps []struct {
+	var all []struct {
 		ID     int    `json:"id"`
 		Status string `json:"status"`
 	}
-	if err := f.get(ctx, "/pipelines?per_page="+fmt.Sprint(pageSize)+"&sha="+url.QueryEscape(sha), &ps); err != nil {
-		return forge.Status{}, err
+	for page := 1; ; page++ {
+		var ps []struct {
+			ID     int    `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := f.get(ctx, "/pipelines?per_page="+fmt.Sprint(pageSize)+"&page="+fmt.Sprint(page)+"&sha="+url.QueryEscape(sha), &ps); err != nil {
+			return forge.Status{}, err
+		}
+		all = append(all, ps...)
+		if len(ps) < pageSize {
+			break
+		}
+		if page >= maxPages {
+			return forge.Status{}, fmt.Errorf("gitlab: pipeline listing of %s filled all %d pages", sha[:min(len(sha), shaDisplayLen)], maxPages)
+		}
 	}
 	// The newest pipeline that was not cancelled decides: a cancelled run is
 	// not a verdict (a newer push or a retry supersedes it).
-	sort.Slice(ps, func(i, j int) bool { return ps[i].ID > ps[j].ID })
-	for _, p := range ps {
+	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
+	for _, p := range all {
 		switch p.Status {
 		case "success", "skipped":
 			return forge.Status{State: forge.Success}, nil
