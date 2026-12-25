@@ -160,7 +160,11 @@ func (s *Source) call(ctx context.Context, jwt, method, path string, in, out any
 	return json.Unmarshal(body, out)
 }
 
-// Token returns a token valid for at least refreshBefore, minting one if needed.
+// Token returns a token valid for at least refreshBefore, minting one if
+// needed. A failed early renewal serves the still-valid cached token: the
+// refreshBefore margin exists to absorb exactly that transient failure. A
+// credential error, or any failure once the cached token has expired, is
+// returned.
 func (s *Source) Token(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,6 +178,9 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 			s.c.Log("ghapp: installation token mint failed: %v", err)
 		}
 		s.failing = true
+		if !errors.Is(err, ErrCredential) && s.token != "" && s.c.Now().Before(s.expires) {
+			return s.token, nil
+		}
 		return "", err
 	}
 	mintsOK.Add(1)
