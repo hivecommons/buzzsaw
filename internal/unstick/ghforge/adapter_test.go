@@ -154,9 +154,7 @@ func TestConclusions(t *testing.T) {
 		{"queued", "", unstick.CheckPending},
 	}
 	for _, tc := range cases {
-		if got := runConclusion(tc.status, tc.conclusion); got != tc.want {
-			t.Errorf("runConclusion(%q, %q) = %q, want %q", tc.status, tc.conclusion, got, tc.want)
-		}
+		assertConclusion(t, tc.status, tc.conclusion, tc.want)
 	}
 	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/status") {
@@ -173,5 +171,13 @@ func TestConclusions(t *testing.T) {
 		{Name: "b", Conclusion: unstick.CheckFailure}, {Name: "c", Conclusion: unstick.CheckFailure}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("checks = %+v, want %+v", got, want)
+	}
+}
+
+func assertConclusion(t *testing.T, status, conclusion, want string) {
+	t.Helper()
+	got := runConclusion(status, conclusion)
+	if got != want {
+		t.Errorf("runConclusion(%q, %q) = %q, want %q", status, conclusion, got, want)
 	}
 }
