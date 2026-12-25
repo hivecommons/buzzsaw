@@ -32,6 +32,11 @@ immutable, so the same pin always deploys the same bytes. How a `v*` tag is
 cut, and where its release notes come from, is documented in
 [`docs/release.md`](../docs/release.md).
 
+Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`: it reads
+only the first page of a commit's statuses and check runs, so a batch with a
+failing check on a later page can land. Until a later release tag exists, use a
+`sha-<short>` tag that includes that fix, such as the one the manifests pin.
+
 ## Upgrade
 
 1. Set the pin in `deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`
@@ -109,7 +114,10 @@ bytes.
 
 2. Set the pin back to that tag, commit, and re-apply. Check first that the
    older image accepts the current args: `sha-12bdfad`, which the queue and
-   loop manifests once pinned, does not and crash-loops.
+   loop manifests once pinned, does not and crash-loops. If the previous tag
+   is one named above as reading only the first page of checks, stop the queue
+   ([Stop or pause the queue](#stop-or-pause-the-queue)) instead of rolling it
+   back, and do not use `rollout undo` on `deploy/buzzsaw-queue`.
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml

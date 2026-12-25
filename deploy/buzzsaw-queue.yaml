@@ -99,7 +99,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-105b2f2
+          image: ghcr.io/hivecommons/buzzsaw:sha-9c5e8c0
           args:
             - queue
             - run
