@@ -1,1 +1,0 @@
-- Test the unstick environment knobs: integer and duration parsing fallbacks, interval resolution order and the result cache lifetime.
