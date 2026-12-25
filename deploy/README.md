@@ -132,8 +132,11 @@ For an immediate mitigation before the pin revert lands, `kubectl -n
 <hive-namespace> rollout undo deploy/buzzsaw` (or `kubectl -n <namespace>
 rollout undo deploy/buzzsaw-queue`, or `kubectl -n <hive-namespace> rollout
 undo deploy/buzzsaw-loop`) returns the Deployment to its previous revision.
-Follow it with the pin revert anyway, so the manifest in git remains the record
-of what is running.
+The queue carries the same caveat as roll-back step 2: if its previous
+revision runs one of the tags named above as reading only the first page of
+checks, stop the queue ([Stop or pause the queue](#stop-or-pause-the-queue))
+instead of undoing its rollout. Follow the undo with the pin revert anyway,
+so the manifest in git remains the record of what is running.
 
 ## The merge queue Deployment
 
