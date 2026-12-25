@@ -183,7 +183,8 @@ func TestInteractionFailureIsStackedNotRebatched(t *testing.T) {
 					t.Fatalf("clean PR %d must land: %+v", i, q.Stats())
 				}
 			}
-			if s := q.Stats(); s.Ejected != 1 || s.InteractionBatches != 1 || s.RedBatches != 2 {
+			s := q.Stats()
+			if s.Ejected != 1 || s.InteractionBatches != 1 || s.RedBatches != 2 {
 				t.Fatalf("the interaction must be settled by one stacked rebuild, not rebatched forever: %+v", s)
 			}
 			if bf := f.BaseFiles(base); bf["a"] != "" && bf["b"] != "" {
