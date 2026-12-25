@@ -134,3 +134,61 @@ func TestHeadChangeDuringIsolationReleasesTheGroup(t *testing.T) {
 		t.Fatalf("fixed head must merge without ejection: %+v", q.Stats())
 	}
 }
+
+// interactionFail is a fake CI verdict: a tree is red only when both
+// interaction markers are present, so each PR passes alone.
+func interactionFail(files map[string]string) bool {
+	return files["a"] != "" && files["b"] != ""
+}
+
+// TestInteractionFailureIsStackedNotRebatched covers PRs that each pass CI
+// alone but fail together. Handing a green isolation group straight back to
+// the pool batches the pair together again, so the split repeats forever,
+// with neither PR landing or being ejected; every group green must instead
+// settle the split by stacking the groups like a legacy bisect.
+func TestInteractionFailureIsStackedNotRebatched(t *testing.T) {
+	cases := []struct {
+		name     string
+		parallel bool
+		prs      int // PRs 1 and 2 interact; any further PRs are clean
+	}{
+		{name: "pair", prs: 2},
+		{name: "pair, parallel bisect", prs: 2, parallel: true},
+		{name: "pair among clean PRs", prs: 4},
+		{name: "pair among clean PRs, parallel bisect", prs: 4, parallel: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := isoCfg(4, 3)
+			cfg.ParallelBisect = tc.parallel
+			f, q, c := setupCfg(cfg)
+			f.Fail = interactionFail
+			for i := 1; i <= tc.prs; i++ {
+				files := map[string]string{fmt.Sprintf("f%d", i): "x"}
+				if i == 1 {
+					files["a"] = "1"
+				}
+				if i == 2 {
+					files["b"] = "1"
+				}
+				addQueued(f, i, files, 0)
+			}
+			run(t, q, c, 3*time.Hour)
+			merged := f.MergedSet(base)
+			if merged[1] == merged[2] {
+				t.Fatalf("exactly one interacting PR must land, got 1=%v 2=%v: %+v", merged[1], merged[2], q.Stats())
+			}
+			for i := 3; i <= tc.prs; i++ {
+				if !merged[i] {
+					t.Fatalf("clean PR %d must land: %+v", i, q.Stats())
+				}
+			}
+			if s := q.Stats(); s.Ejected != 1 || s.InteractionBatches != 1 || s.RedBatches != 2 {
+				t.Fatalf("the interaction must be settled by one stacked rebuild, not rebatched forever: %+v", s)
+			}
+			if bf := f.BaseFiles(base); bf["a"] != "" && bf["b"] != "" {
+				t.Fatal("the failing combination reached base")
+			}
+		})
+	}
+}
