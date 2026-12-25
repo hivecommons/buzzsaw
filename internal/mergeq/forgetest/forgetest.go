@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,12 @@ type Harness struct {
 	// FinishCI makes every pending commit's CI complete.
 	FinishCI func()
 	Merged   func(number int) bool
+	// FailStatusPastPageOne makes the host serve the commit's status listing
+	// in pages at the host's own page size, with a full first page that reads
+	// green and the failing entry on page two, so only a caller that pages to
+	// the end can report the failure. Nil when the host behind the adapter
+	// cannot paginate its status listing (the in-memory fake, a live host).
+	FailStatusPastPageOne func(sha string)
 }
 
 // Run executes the suite; newHarness must return a fresh host per call.
@@ -96,6 +103,23 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 			h.FinishCI()
 			if st, _ := h.Forge.RefStatus(ctx, "buzzsaw/queue/t2", sha); st.State != forge.Failure {
 				t.Fatalf("want failure, got %v", st)
+			}
+		}},
+		{"RefStatusReadsEveryStatusPage", func(t *testing.T, h Harness) {
+			if h.FailStatusPastPageOne == nil {
+				t.Skip("host cannot hide a status past page one")
+			}
+			h.AddQueuedPR(1, map[string]string{"a": "1"})
+			prs := sorted(h)
+			tip, _ := h.Forge.BaseTip(ctx, h.Base)
+			sha, err := h.Forge.CreateTempRef(ctx, "buzzsaw/queue/pg", tip, prs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.FinishCI()
+			h.FailStatusPastPageOne(sha)
+			if st, _ := h.Forge.RefStatus(ctx, "buzzsaw/queue/pg", sha); st.State != forge.Failure {
+				t.Fatalf("a failing status past page one must be reported, got %v", st.State)
 			}
 		}},
 		{"ConflictNamesPRAndCleansUp", func(t *testing.T, h Harness) {
@@ -237,6 +261,48 @@ func WriteJSON(w http.ResponseWriter, code int, v any) {
 	if v != nil {
 		_ = json.NewEncoder(w).Encode(v)
 	}
+}
+
+// SlicePage slices a listing of items the way a host does: the perPageParam
+// ("per_page" on GitHub and GitLab, "limit" on Forgejo) and "page" query
+// parameters, with def items per page and page 1 when the caller sent none.
+// A host mock serving a paged listing hands it the request and the item count
+// and writes the returned slice.
+func SlicePage(r *http.Request, perPageParam string, def, items int) (lo, hi int) {
+	perPage := def
+	if v, err := strconv.Atoi(r.URL.Query().Get(perPageParam)); err == nil && v > 0 {
+		perPage = v
+	}
+	page := 1
+	if v, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && v > 0 {
+		page = v
+	}
+	lo, hi = (page-1)*perPage, page*perPage
+	if lo > items {
+		lo, hi = items, items
+	}
+	if hi > items {
+		hi = items
+	}
+	return lo, hi
+}
+
+// GreenCheckRuns builds n completed, successful check runs, to fill a page of
+// a host mock's check-run listing ahead of a deciding entry on a later page.
+func GreenCheckRuns(prefix string, n int) (out []map[string]any) {
+	for i := 0; i < n; i++ {
+		out = append(out, map[string]any{"name": fmt.Sprintf("%s-%03d", prefix, i), "status": "completed", "conclusion": "success"})
+	}
+	return out
+}
+
+// GreenStatuses builds n successful status contexts, to fill a page of a host
+// mock's status listing ahead of a deciding entry on a later page.
+func GreenStatuses(prefix string, n int) (out []map[string]string) {
+	for i := 0; i < n; i++ {
+		out = append(out, map[string]string{"context": fmt.Sprintf("%s-%03d", prefix, i), "state": "success"})
+	}
+	return out
 }
 
 // liveTimeout bounds one request to a live host.

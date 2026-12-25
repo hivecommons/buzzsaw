@@ -32,6 +32,29 @@ type mock struct {
 	nextMR int
 	tokens []string
 	paths  []string
+	// pipelinePages replaces the model's pipelines for a commit with a
+	// listing the host serves in pages: a full page of cancelled pipelines,
+	// then one failed pipeline, so only a caller that reads past page one
+	// sees the verdict.
+	pipelinePages map[string][]map[string]any
+}
+
+// failStatusPastPageOne makes the host serve the commit's pipeline listing in
+// pages: one full page of cancelled pipelines (the adapter's page size, which
+// matches the host's default) and a failed one on the next page, so a caller
+// that reads only the first page finds no verdict at all.
+func (m *mock) failStatusPastPageOne(sha string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pipelinePages == nil {
+		m.pipelinePages = map[string][]map[string]any{}
+	}
+	listing := make([]map[string]any, 0, gitlab.PageSize+1)
+	for i := range gitlab.PageSize {
+		listing = append(listing, map[string]any{"id": i + 1, "status": "canceled"})
+	}
+	listing = append(listing, map[string]any{"id": 0, "status": "failed"})
+	m.pipelinePages[sha] = listing
 }
 
 // mrSHA is the head of a scratch merge request, as GitLab reports it.
@@ -115,6 +138,11 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(200, list)
 	case p == apiRoot+"/pipelines":
+		if listing, ok := m.pipelinePages[r.URL.Query().Get("sha")]; ok {
+			lo, hi := forgetest.SlicePage(r, "per_page", 20, len(listing))
+			out(200, listing[lo:hi])
+			return
+		}
 		st := m.f.StatusOf(r.URL.Query().Get("sha"))
 		out(200, []map[string]any{{"id": 2, "status": map[int]string{0: "running", 1: "success", 2: "failed"}[int(st.State)]},
 			{"id": 1, "status": "canceled"}})
@@ -148,7 +176,9 @@ func TestGitLabConforms(t *testing.T) {
 	forgetest.Run(t, func(t *testing.T) forgetest.Harness {
 		f, mk, gl, now := newEnv(t)
 		m = mk
-		return forgetest.FakeHarness(f, gl, now)
+		h := forgetest.FakeHarness(f, gl, now)
+		h.FailStatusPastPageOne = mk.failStatusPastPageOne
+		return h
 	})
 	if len(m.tokens) == 0 || m.tokens[0] != "tok" {
 		t.Fatalf("PRIVATE-TOKEN header = %v", m.tokens)
