@@ -362,6 +362,153 @@ func TestRefStatusFailureInCancelledSuite(t *testing.T) {
 	}
 }
 
+// pageOf slices a listing the way GitHub does: per_page and page query
+// parameters, with GitHub's defaults (30 per page, page 1).
+func pageOf(r *http.Request, items int) (lo, hi int) {
+	perPage := 30
+	if v, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil && v > 0 {
+		perPage = v
+	}
+	page := 1
+	if v, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && v > 0 {
+		page = v
+	}
+	lo, hi = (page-1)*perPage, page*perPage
+	if lo > items {
+		lo, hi = items, items
+	}
+	if hi > items {
+		hi = items
+	}
+	return lo, hi
+}
+
+// TestRefStatusReadsEveryPage drives RefStatus against a server that pages
+// its listings the way GitHub does. Page one is always green; the deciding
+// signal sits on a later page or in the combined state, so a caller that
+// reads only the first page would report Success for a red or unfinished
+// commit.
+func TestRefStatusReadsEveryPage(t *testing.T) {
+	greenRuns := func(n int) (out []map[string]any) {
+		for i := 0; i < n; i++ {
+			out = append(out, map[string]any{"name": fmt.Sprintf("check-%03d", i), "status": "completed", "conclusion": "success"})
+		}
+		return out
+	}
+	greenStatuses := func(n int) (out []map[string]string) {
+		for i := 0; i < n; i++ {
+			out = append(out, map[string]string{"context": fmt.Sprintf("ctx-%03d", i), "state": "success"})
+		}
+		return out
+	}
+	completedSuites := func(n int) (out []map[string]any) {
+		for i := 0; i < n; i++ {
+			out = append(out, map[string]any{"id": i + 1, "status": "completed", "conclusion": "success"})
+		}
+		return out
+	}
+	cases := []struct {
+		name        string
+		statuses    []map[string]string
+		combined    string
+		runs        []map[string]any
+		suites      []map[string]any
+		endlessRuns bool
+		required    []string
+		want        forge.State
+		wantDetail  string
+		wantErr     bool
+	}{
+		{
+			name:       "failing check run past page one",
+			combined:   "success",
+			runs:       append(greenRuns(100), map[string]any{"name": "late-fail", "status": "completed", "conclusion": "failure", "check_suite": map[string]any{"id": 1}}),
+			suites:     []map[string]any{{"id": 1, "status": "completed", "conclusion": "failure"}},
+			want:       forge.Failure,
+			wantDetail: "late-fail failure",
+		},
+		{
+			name:       "failing status context past page one",
+			combined:   "failure",
+			statuses:   append(greenStatuses(100), map[string]string{"context": "late-status", "state": "failure"}),
+			want:       forge.Failure,
+			wantDetail: "late-status failure",
+		},
+		{
+			name:       "combined state failure over green pages",
+			combined:   "failure",
+			statuses:   greenStatuses(2),
+			want:       forge.Failure,
+			wantDetail: "combined commit status failure",
+		},
+		{
+			name:     "required check green past page one",
+			combined: "success",
+			runs:     append(greenRuns(100), map[string]any{"name": "late-run", "status": "completed", "conclusion": "success"}),
+			required: []string{"late-run"},
+			want:     forge.Success,
+		},
+		{
+			name:       "failing run in a suite past page one",
+			combined:   "success",
+			runs:       append(greenRuns(100), map[string]any{"name": "late-fail", "status": "completed", "conclusion": "failure", "check_suite": map[string]any{"id": 999}}),
+			suites:     append(completedSuites(100), map[string]any{"id": 999, "status": "completed", "conclusion": "failure"}),
+			want:       forge.Failure,
+			wantDetail: "late-fail failure",
+		},
+		{
+			name:        "check-run listing past the page cap",
+			combined:    "success",
+			endlessRuns: true,
+			wantErr:     true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				enc := json.NewEncoder(w)
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/status"):
+					lo, hi := pageOf(r, len(tc.statuses))
+					_ = enc.Encode(map[string]any{"state": tc.combined, "total_count": len(tc.statuses), "statuses": tc.statuses[lo:hi]})
+				case strings.HasSuffix(r.URL.Path, "/check-suites"):
+					lo, hi := pageOf(r, len(tc.suites))
+					_ = enc.Encode(map[string]any{"check_suites": tc.suites[lo:hi]})
+				default:
+					if tc.endlessRuns {
+						_ = enc.Encode(map[string]any{"total_count": 10000, "check_runs": greenRuns(100)})
+						return
+					}
+					lo, hi := pageOf(r, len(tc.runs))
+					_ = enc.Encode(map[string]any{"total_count": len(tc.runs), "check_runs": tc.runs[lo:hi]})
+				}
+			}))
+			defer srv.Close()
+			g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", RequiredChecks: tc.required})
+			st, err := g.RefStatus(context.Background(), "r", "deadbee")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("want an error when the listing cannot be read in full, got %+v", st)
+				}
+				if st.State == forge.Success {
+					t.Fatal("an unreadable listing must never pass for Success")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.State != tc.want {
+				t.Fatalf("state %v, want %v", st.State, tc.want)
+			}
+			if st.Detail != tc.wantDetail {
+				t.Fatalf("detail %q, want %q", st.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestListQueuedExcludesForwardMergeAndForks(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pr := func(n int, ref, repo string) string {
