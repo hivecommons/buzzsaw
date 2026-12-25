@@ -52,8 +52,11 @@ type Config struct {
 	// the PRs behind them keep batching and landing meanwhile. A group that
 	// builds green returns its members to the pool; a group that builds red is
 	// split again; a single PR that is red alone is ejected, and its head is
-	// remembered so the same head is never batched again. Isolation builds never
-	// land, so every landing is still a fast-forward of a commit CI tested.
+	// remembered so the same head is never batched again. When every group of a
+	// split builds green the members only fail together: they are stacked like
+	// a legacy bisect instead of being freed to batch together again. Isolation
+	// builds never land, so every landing is still a fast-forward of a commit
+	// CI tested.
 	IsolateFailures bool
 	// BisectFanout is how many groups a red batch splits into under
 	// IsolateFailures (default 2). More groups finish in fewer rounds.
@@ -96,6 +99,9 @@ type batch struct {
 	isolated bool
 	// tree counts the builds spent isolating one red batch (IsolateFailures).
 	tree *bisectTree
+	// split tracks the child groups of the red batch this isolation build is
+	// one of, so an interaction failure is detected (IsolateFailures).
+	split *splitTrack
 }
 
 func without(list []forge.PR, n int) []forge.PR {

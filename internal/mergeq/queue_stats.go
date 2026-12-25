@@ -21,10 +21,11 @@ type Stats struct {
 	GreenBatches   int // builds that finished green and landed
 	OrphansRemoved int // temporary branches from an earlier run deleted at start
 
-	IsolationBuilds int // builds that only classify suspects and never land
-	KnownBadEjected int // PRs ejected without a build: same head already failed alone
-	TriggerErrors   int // CI dispatches that failed; the batch is rebuilt on a later tick
-	CleanupErrors   int // temp branch deletes that failed while rolling back a build start
+	IsolationBuilds    int // builds that only classify suspects and never land
+	KnownBadEjected    int // PRs ejected without a build: same head already failed alone
+	InteractionBatches int // isolation splits whose every group built green alone: the members only fail together
+	TriggerErrors      int // CI dispatches that failed; the batch is rebuilt on a later tick
+	CleanupErrors      int // temp branch deletes that failed while rolling back a build start
 
 	ReviewWaits       int           // PRs whose review wait ended (head became review ready)
 	ReviewWaitTotal   time.Duration // sum of those waits
@@ -47,6 +48,18 @@ func (m picked) len() int { return len(m.list) }
 type suspectGroup struct {
 	members []forge.PR
 	tree    *bisectTree
+	split   *splitTrack
+}
+
+// splitTrack follows the child groups one red batch was split into. When every
+// child builds green alone, the members only fail together: an interaction
+// failure, settled by stacking the groups like a legacy bisect instead of
+// returning them to a pool that would batch them together again.
+type splitTrack struct {
+	pending  int          // child groups not yet settled
+	green    bool         // true while every settled child built green
+	groups   [][]forge.PR // child groups in stack order
+	deferred []forge.PR   // members of green children, held suspect until the split settles
 }
 
 // Stats returns the counters.
@@ -106,10 +119,12 @@ func (q *Queue) splitSuspects(members []forge.PR, tree *bisectTree) {
 	if q.cfg.MaxBisectBuilds > 0 && tree.builds >= q.cfg.MaxBisectBuilds {
 		k = len(members)
 	}
+	sp := &splitTrack{pending: k, green: true}
 	var groups []suspectGroup
 	for i := 0; i < k; i++ {
 		lo, hi := i*len(members)/k, (i+1)*len(members)/k
-		groups = append(groups, suspectGroup{members: members[lo:hi], tree: tree})
+		sp.groups = append(sp.groups, members[lo:hi])
+		groups = append(groups, suspectGroup{members: members[lo:hi], tree: tree, split: sp})
 	}
 	for _, m := range members {
 		q.suspect[m.Number] = true
@@ -143,12 +158,16 @@ func (q *Queue) advanceDiag(ctx context.Context, byNum map[int]forge.PR) error {
 		}
 		q.diag = append(q.diag[:i], q.diag[i+1:]...)
 		switch {
-		case stale || st.State == forge.Success:
+		case stale:
 			for _, m := range b.members {
 				delete(q.suspect, m.Number)
 			}
+			q.settleSplit(b.split, nil)
+		case st.State == forge.Success:
+			q.settleSplit(b.split, b.members)
 		default:
 			q.stats.RedBatches++
+			q.settleSplit(b.split, nil)
 			if len(b.members) == 1 {
 				delete(byNum, b.members[0].Number)
 				if err := q.ejectBad(ctx, b.members[0], "CI failed on this PR alone: "+st.Detail); err != nil {
@@ -160,6 +179,32 @@ func (q *Queue) advanceDiag(ctx context.Context, byNum map[int]forge.PR) error {
 		}
 	}
 	return nil
+}
+
+// settleSplit records one settled child group of a split. green is nil when
+// the child settled without a green verdict (red, or stale inputs), which
+// rules out an interaction conclusion. The last child to settle finishes the
+// split: still green means the members only fail together, so the groups are
+// stacked at the front of the line like a legacy bisect; either way the green
+// children's members are released from suspicion only now, so they cannot be
+// batched with their siblings while the split is still being decided.
+func (q *Queue) settleSplit(sp *splitTrack, green []forge.PR) {
+	sp.pending--
+	if green == nil {
+		sp.green = false
+	} else {
+		sp.deferred = append(sp.deferred, green...)
+	}
+	if sp.pending > 0 {
+		return
+	}
+	if sp.green {
+		q.stats.InteractionBatches++
+		q.fixed = append(sp.groups, q.fixed...)
+	}
+	for _, m := range sp.deferred {
+		delete(q.suspect, m.Number)
+	}
 }
 
 // fillDiag starts isolation builds on the base tip while slots are free.
@@ -176,6 +221,8 @@ func (q *Queue) fillDiag(ctx context.Context, byNum map[int]forge.PR) error {
 			}
 		}
 		if len(live) == 0 {
+			// Nothing left to test, so the slot is settled without a verdict.
+			q.settleSplit(g.split, nil)
 			continue
 		}
 		parent, err := q.f.BaseTip(ctx, q.cfg.Base)
@@ -189,7 +236,7 @@ func (q *Queue) fillDiag(ctx context.Context, byNum map[int]forge.PR) error {
 		if errors.As(err, &ce) {
 			delete(byNum, ce.PR)
 			delete(q.suspect, ce.PR)
-			q.diagQ = append([]suspectGroup{{members: without(live, ce.PR), tree: g.tree}}, q.diagQ...)
+			q.diagQ = append([]suspectGroup{{members: without(live, ce.PR), tree: g.tree, split: g.split}}, q.diagQ...)
 			if e := q.eject(ctx, ce.PR, "merge conflict with the queue ahead of it; rebase and re-queue"); e != nil {
 				return e
 			}
@@ -208,7 +255,7 @@ func (q *Queue) fillDiag(ctx context.Context, byNum map[int]forge.PR) error {
 		q.stats.BatchesBuilt++
 		q.stats.IsolationBuilds++
 		g.tree.builds++
-		q.diag = append(q.diag, &batch{name: name, sha: sha, parent: parent, members: live, isolated: true, tree: g.tree})
+		q.diag = append(q.diag, &batch{name: name, sha: sha, parent: parent, members: live, isolated: true, tree: g.tree, split: g.split})
 	}
 	return nil
 }
