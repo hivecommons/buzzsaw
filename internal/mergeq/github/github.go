@@ -361,34 +361,102 @@ func (g *Forge) CreateTempRef(ctx context.Context, name, parent string, members 
 	return tip, nil
 }
 
-func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Status, error) {
-	var cs struct {
-		State      string `json:"state"`
-		TotalCount int    `json:"total_count"`
-		Statuses   []struct {
-			Context string `json:"context"`
-			State   string `json:"state"`
-		} `json:"statuses"`
+// commitStatus is one status context report on a commit.
+type commitStatus struct {
+	Context string `json:"context"`
+	State   string `json:"state"`
+}
+
+// checkRun is one check run on a commit.
+type checkRun struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	CheckSuite struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite"`
+}
+
+// checkSuite is one check suite on a commit.
+type checkSuite struct {
+	ID         int64  `json:"id"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+// allPages drives fetch once per page until a page holds fewer than perPage
+// items, which marks the end of a listing. Filling every page up to maxPages
+// is an error, not a truncated success: a listing too long to read in full
+// must never look complete to a caller that decides whether a batch lands.
+func allPages(fetch func(page int) (int, error)) error {
+	for page := 1; page <= maxPages; page++ {
+		n, err := fetch(page)
+		if err != nil {
+			return err
+		}
+		if n < perPage {
+			return nil
+		}
 	}
-	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/status", nil, &cs); err != nil {
+	return fmt.Errorf("github: listing filled all %d pages", maxPages)
+}
+
+// combinedStatus reads every page of the combined commit status listing for
+// sha. It returns the statuses and the state GitHub rolled up over all of
+// them, which the caller consults as the last word on the status half of a
+// verdict.
+func (g *Forge) combinedStatus(ctx context.Context, sha string) ([]commitStatus, string, error) {
+	var (
+		statuses []commitStatus
+		combined string
+	)
+	if err := allPages(func(page int) (int, error) {
+		var cs struct {
+			State    string         `json:"state"`
+			Statuses []commitStatus `json:"statuses"`
+		}
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/status?per_page=%d&page=%d", sha, perPage, page), nil, &cs); err != nil {
+			return 0, err
+		}
+		combined = cs.State
+		statuses = append(statuses, cs.Statuses...)
+		return len(cs.Statuses), nil
+	}); err != nil {
+		return nil, "", fmt.Errorf("commit statuses: %w", err)
+	}
+	return statuses, combined, nil
+}
+
+// checkRunsOn reads every page of the check-run listing for sha.
+func (g *Forge) checkRunsOn(ctx context.Context, sha string) ([]checkRun, error) {
+	var runs []checkRun
+	if err := allPages(func(page int) (int, error) {
+		var cr struct {
+			CheckRuns []checkRun `json:"check_runs"`
+		}
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-runs?per_page=%d&page=%d", sha, perPage, page), nil, &cr); err != nil {
+			return 0, err
+		}
+		runs = append(runs, cr.CheckRuns...)
+		return len(cr.CheckRuns), nil
+	}); err != nil {
+		return nil, fmt.Errorf("check runs: %w", err)
+	}
+	return runs, nil
+}
+
+func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Status, error) {
+	statuses, combined, err := g.combinedStatus(ctx, sha)
+	if err != nil {
 		return forge.Status{}, err
 	}
-	var cr struct {
-		CheckRuns []struct {
-			Name       string `json:"name"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-			CheckSuite struct {
-				ID int64 `json:"id"`
-			} `json:"check_suite"`
-		} `json:"check_runs"`
-	}
-	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/check-runs?per_page="+fmt.Sprint(perPage), nil, &cr); err != nil {
+	runs, err := g.checkRunsOn(ctx, sha)
+	if err != nil {
 		return forge.Status{}, err
 	}
 	seen := map[string]bool{}
 	pending := false
-	for _, s := range cs.Statuses {
+	for _, s := range statuses {
 		seen[s.Context] = true
 		switch s.State {
 		case "failure", "error":
@@ -396,6 +464,12 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 		case "pending":
 			pending = true
 		}
+	}
+	// The combined state covers every status on the commit, so it is the last
+	// word: if GitHub rolled the commit up as failing, no green page one can
+	// make the batch land.
+	if combined == "failure" {
+		return forge.Status{State: forge.Failure, Detail: "combined commit status failure"}, nil
 	}
 	// Several workflow runs can report the same check name on one commit: a
 	// stacked batch ref is created at its parent's commit, which starts (and
@@ -406,7 +480,7 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 	// as failed, so a failure only counts when its whole workflow run (check
 	// suite) finished and was not cancelled.
 	var suites map[int64]string
-	for _, c := range cr.CheckRuns {
+	for _, c := range runs {
 		seen[c.Name] = true
 		v := byName[c.Name]
 		if v == nil {
@@ -456,20 +530,24 @@ func (g *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 }
 
 // suiteConclusions maps check suite ids on a commit to their conclusion, empty
-// while the suite is still running.
+// while the suite is still running. Every page is read, so a suite past page
+// one cannot keep a finished failure looking pending.
 func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]string, error) {
-	var out struct {
-		CheckSuites []struct {
-			ID         int64  `json:"id"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_suites"`
-	}
-	if _, err := g.do(ctx, http.MethodGet, "/commits/"+sha+"/check-suites?per_page="+fmt.Sprint(perPage), nil, &out); err != nil {
-		return nil, err
+	var suites []checkSuite
+	if err := allPages(func(page int) (int, error) {
+		var out struct {
+			CheckSuites []checkSuite `json:"check_suites"`
+		}
+		if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/commits/%s/check-suites?per_page=%d&page=%d", sha, perPage, page), nil, &out); err != nil {
+			return 0, err
+		}
+		suites = append(suites, out.CheckSuites...)
+		return len(out.CheckSuites), nil
+	}); err != nil {
+		return nil, fmt.Errorf("check suites: %w", err)
 	}
 	m := map[int64]string{}
-	for _, s := range out.CheckSuites {
+	for _, s := range suites {
 		if s.Status == "completed" {
 			m[s.ID] = s.Conclusion
 		}
