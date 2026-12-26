@@ -290,6 +290,38 @@ func TestHeadGreenNamedChecks(t *testing.T) {
 	}
 }
 
+// A named check past the first status page or past the fifth check-run page
+// still decides the gate.
+func TestHeadGreenReadsEveryPage(t *testing.T) {
+	const fullPage, lastRunPage = 100, 6
+	full := func(item string) string { return strings.Repeat(item+",", fullPage-1) + item }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if strings.HasSuffix(r.URL.Path, "/status") {
+			if page <= 1 {
+				_, _ = fmt.Fprintf(w, `{"statuses":[%s]}`, full(`{"context":"other","state":"success"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"statuses":[{"context":"DCO","state":"success"}]}`))
+			return
+		}
+		if page < lastRunPage {
+			_, _ = fmt.Fprintf(w, `{"check_runs":[%s]}`, full(`{"name":"gate","status":"completed","conclusion":"success"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"check_runs":[{"name":"gate","status":"completed","conclusion":"failure"}]}`))
+	}))
+	defer srv.Close()
+	g := github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"})
+	ctx := context.Background()
+	if ok, err := g.HeadGreen(ctx, "sha", []string{"DCO"}); err != nil || !ok {
+		t.Fatalf("a status on page two must be read: %v %v", ok, err)
+	}
+	if ok, err := g.HeadGreen(ctx, "sha", []string{"gate"}); err != nil || ok {
+		t.Fatalf("a failing run past page five must block: %v %v", ok, err)
+	}
+}
+
 func TestRateLimitWaitsForReset(t *testing.T) {
 	var calls int
 	reset := time.Now().Add(1 * time.Second)
