@@ -931,3 +931,48 @@ func TestPanelRefreshWorkerPanicIsCountedWithRefreshError(t *testing.T) {
 		t.Errorf("log missing the failed refresh line:\n%s", log)
 	}
 }
+
+// A configured repo has no panel before its first successful refresh, yet it
+// must still export the state the stale panel alert reads.
+func TestMetricsExposesConfiguredRepoThatNeverComputed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fail   bool
+		state  string
+		errors string
+	}{
+		{"warming", false, "0", "0"},
+		{"first refresh failed", true, "2", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLog(t)
+			// The warming case holds the refresh until the test ends.
+			release := make(chan struct{})
+			defer close(release)
+			b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+				if tc.fail {
+					return panel.Panel{}, os.ErrPermission
+				}
+				<-release
+				return panel.Panel{}, nil
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := New(b, WithPanelCache(ctx, time.Hour, "o/broken"))
+			wants := []string{
+				`buzzsaw_panel_state{repo="o/broken"} ` + tc.state,
+				`buzzsaw_panel_refresh_errors_total{repo="o/broken"} ` + tc.errors,
+			}
+			body := waitForMetrics(h, wants[0])
+			for _, want := range wants {
+				if !strings.Contains(body, want) {
+					t.Errorf("metrics missing %q:\n%s", want, body)
+				}
+			}
+			if strings.Contains(body, `buzzsaw_panel_last_success_seconds{`) {
+				t.Errorf("never computed repo reports a last success:\n%s", body)
+			}
+			assertValidExposition(t, body)
+		})
+	}
+}
