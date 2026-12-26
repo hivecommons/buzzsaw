@@ -131,9 +131,8 @@ func TestChecksRefusesAnEndlessListing(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
-	if _, err := f.Checks(context.Background(), "abc"); err == nil || !strings.Contains(err.Error(), "filled all") {
-		t.Fatalf("want the page-cap error, got %v", err)
-	}
+	_, err := f.Checks(context.Background(), "abc")
+	wantPageCapError(t, err, "filled all")
 	if endless {
 		t.Fatal("the status listing must not be read after the check-run listing refused")
 	}
@@ -160,8 +159,16 @@ func TestChecksRefusesAnEndlessStatusListing(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
-	if _, err := f.Checks(context.Background(), "abc"); err == nil || !strings.Contains(err.Error(), "status listing of abc filled all") {
-		t.Fatalf("want the status page-cap error, got %v", err)
+	_, err := f.Checks(context.Background(), "abc")
+	wantPageCapError(t, err, "status listing of abc filled all")
+}
+
+// wantPageCapError fails the test unless err is the page-cap refusal and its
+// message contains want.
+func wantPageCapError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want the page-cap error %q, got %v", want, err)
 	}
 }
 
