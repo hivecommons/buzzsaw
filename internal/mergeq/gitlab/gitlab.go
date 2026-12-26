@@ -291,7 +291,7 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 	for attempt := 0; ; attempt++ {
 		err = f.send(ctx, http.MethodPut, path, map[string]any{"merge_commit_message": title, "sha": head}, nil)
 		st := restclient.Status(err)
-		refused := st == http.StatusMethodNotAllowed || st == http.StatusNotAcceptable
+		refused := mergeRefused(st)
 		if !refused || attempt >= mergeRetries {
 			return refused, err
 		}
@@ -303,6 +303,18 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		case <-time.After(f.c.RetryPause):
 		}
 	}
+}
+
+// mergeRefused reports whether a merge request answered with HTTP status st was
+// refused by GitLab. "Branch cannot be merged" is a 422 on current GitLab and
+// was a 406 on older versions; both also occur while GitLab is still rechecking
+// a merge request it just reported as mergeable, so a refusal is retried first.
+func mergeRefused(st int) bool {
+	switch st {
+	case http.StatusMethodNotAllowed, http.StatusNotAcceptable, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
 
 type mrState struct {

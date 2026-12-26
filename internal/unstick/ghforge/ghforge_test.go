@@ -131,11 +131,44 @@ func TestChecksRefusesAnEndlessListing(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
-	if _, err := f.Checks(context.Background(), "abc"); err == nil || !strings.Contains(err.Error(), "filled all") {
-		t.Fatalf("want the page-cap error, got %v", err)
-	}
+	_, err := f.Checks(context.Background(), "abc")
+	wantPageCapError(t, err, "filled all")
 	if endless {
 		t.Fatal("the status listing must not be read after the check-run listing refused")
+	}
+}
+
+// TestChecksRefusesAnEndlessStatusListing is the commit-status half of the
+// page cap: a complete check-run listing must not be returned without the
+// statuses that did not fit.
+func TestChecksRefusesAnEndlessStatusListing(t *testing.T) {
+	const giveUp = 1000 // well past the cap, so a missing cap ends the test instead of hanging it
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			_ = enc.Encode(map[string]any{"check_runs": []any{}})
+			return
+		}
+		requests++
+		statuses := forgetest.GreenStatuses("ctx", perPage)
+		if requests > giveUp {
+			statuses = nil
+		}
+		_ = enc.Encode(map[string]any{"statuses": statuses})
+	}))
+	defer srv.Close()
+	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
+	_, err := f.Checks(context.Background(), "abc")
+	wantPageCapError(t, err, "status listing of abc filled all")
+}
+
+// wantPageCapError fails the test unless err is the page-cap refusal and its
+// message contains want.
+func wantPageCapError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want the page-cap error %q, got %v", want, err)
 	}
 }
 

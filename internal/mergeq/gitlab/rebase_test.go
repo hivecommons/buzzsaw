@@ -30,9 +30,10 @@ type scripted struct {
 	mergeErr  string
 	calls     []string
 	mergedSHA string
-	// refuseMerges is how many merge PUTs still get a 406 before the next
-	// one merges, to pin the refused-merge retry handling.
+	// refuseMerges is how many merge PUTs still get refuseCode before the
+	// next one merges, to pin the refused-merge retry handling.
 	refuseMerges int
+	refuseCode   int
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +65,7 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "PUT" && strings.HasSuffix(p, "/merge"):
 		if s.refuseMerges > 0 {
 			s.refuseMerges--
-			write(406, map[string]string{"message": "Branch cannot be merged"})
+			write(s.refuseCode, map[string]string{"message": "Branch cannot be merged"})
 			return
 		}
 		var body map[string]string
