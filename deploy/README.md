@@ -35,7 +35,10 @@ cut, and where its release notes come from, is documented in
 Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`: it reads
 only the first page of a commit's statuses and check runs, so a batch with a
 failing check on a later page can land. Until a later release tag exists, use a
-`sha-<short>` tag that includes that fix, such as the one the manifests pin.
+`sha-<short>` tag that includes that fix. For `-forge github` the one the
+manifests pin does. With `-forge forgejo`, `gitea` or `gitlab` the fix came
+later: `sha-9c5e8c0` and every older tag still read only one page, so run
+`sha-53d8666` or a later tag.
 
 ## Upgrade
 
