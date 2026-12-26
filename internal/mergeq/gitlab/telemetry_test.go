@@ -2,6 +2,7 @@ package gitlab_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,13 @@ func newLogged(t *testing.T, s *scripted) (*scripted, *gitlab.Forge, *[]string) 
 // silently in the adapter; the retry rounds must be counted for the queue
 // exposition and logged, so a slow GitLab is tellable from a broken queue.
 func TestRefusedMergeRetriesAreCountedAndLogged(t *testing.T) {
-	s, gl, lines := newLogged(t, &scripted{status: "mergeable", refuseMerges: 2})
+	for _, code := range []int{http.StatusMethodNotAllowed, http.StatusNotAcceptable, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) { checkRefusedMergeRetries(t, code) })
+	}
+}
+
+func checkRefusedMergeRetries(t *testing.T, code int) {
+	s, gl, lines := newLogged(t, &scripted{status: "mergeable", refuseMerges: 2, refuseCode: code})
 	mustStageMember(t, gl)
 	if s.mergedSHA != memberSHA {
 		t.Fatalf("merge must land %q after the refusals, got %q", memberSHA, s.mergedSHA)
@@ -44,6 +51,18 @@ func TestRefusedMergeRetriesAreCountedAndLogged(t *testing.T) {
 		if !strings.Contains(l, "refused") {
 			t.Fatalf("refusal round must be named, got %q", l)
 		}
+	}
+}
+
+// A merge GitLab keeps refusing is a conflict for that member once the retries
+// are spent, so the queue drops the member instead of failing every tick on it.
+func TestPersistentMergeRefusalIsAConflict(t *testing.T) {
+	const alwaysRefuse = 1000
+	_, gl, _ := newLogged(t, &scripted{status: "mergeable", refuseMerges: alwaysRefuse, refuseCode: http.StatusUnprocessableEntity})
+	_, err := gl.CreateTempRef(context.Background(), "buzzsaw/queue/x", baseTip, []forge.PR{{Number: 2, HeadSHA: memberSHA}})
+	var ce *forge.ConflictError
+	if !errors.As(err, &ce) || ce.PR != 2 {
+		t.Fatalf("want ConflictError for PR 2, got %v", err)
 	}
 }
 
