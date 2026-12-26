@@ -300,16 +300,17 @@ type repoHealth struct {
 // refresh, and history store write error counts. Entries are keyed by full
 // query, so several can share a repo: they are aggregated so each series is
 // emitted once. /v1/panel is unauthenticated and repoPattern accepts
-// unlimited distinct strings, so only entries that have computed at least
-// once (the same guard panels uses) add series: a repo that never resolves
-// must not grow the exposition.
+// unlimited distinct strings, so only configured entries and entries that
+// have computed at least once add series: a requested repo that never
+// resolves must not grow the exposition, while a configured one that never
+// computes must stay visible.
 func (c *panelCache) writeHealth(w io.Writer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	byRepo := map[string]*repoHealth{}
 	repos := []string{}
 	for _, e := range c.entries {
-		if e.p == nil {
+		if e.p == nil && !e.configured {
 			continue
 		}
 		h := byRepo[e.src.Repo]
@@ -324,6 +325,10 @@ func (c *panelCache) writeHealth(w io.Writer) {
 		case stateFresh:
 			v = 1
 		case stateStale:
+			v = 2
+		}
+		// A configured repo that never computed reports its failure.
+		if e.p == nil && e.lastErr != "" {
 			v = 2
 		}
 		if v == 2 || (v == 0 && h.state == 1) {

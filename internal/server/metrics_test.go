@@ -931,3 +931,28 @@ func TestPanelRefreshWorkerPanicIsCountedWithRefreshError(t *testing.T) {
 		t.Errorf("log missing the failed refresh line:\n%s", log)
 	}
 }
+
+// A configured repo whose first refresh fails has no panel, yet it must still
+// export the state the stale panel alert reads.
+func TestMetricsExposesConfiguredRepoThatNeverComputed(t *testing.T) {
+	captureLog(t)
+	b := Backend{Panel: func(context.Context, app.Source, diagnose.Options) (panel.Panel, error) {
+		return panel.Panel{}, os.ErrPermission
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := New(b, WithPanelCache(ctx, time.Hour, "o/broken"))
+	body := waitForMetrics(h, `buzzsaw_panel_state{repo="o/broken"} 2`)
+	for _, want := range []string{
+		`buzzsaw_panel_state{repo="o/broken"} 2`,
+		`buzzsaw_panel_refresh_errors_total{repo="o/broken"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `buzzsaw_panel_last_success_seconds{`) {
+		t.Errorf("never computed repo reports a last success:\n%s", body)
+	}
+	assertValidExposition(t, body)
+}

@@ -96,3 +96,17 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 		}
 	}
 }
+
+// TestPanelStaleAlert guards the only rule that sees one stale repo among
+// fresh ones, which /readyz does not report.
+func TestPanelStaleAlert(t *testing.T) {
+	for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/serve.md"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "buzzsaw_panel_state == 2") {
+			t.Errorf("%s: missing the stale panel expression", path)
+		}
+	}
+}
