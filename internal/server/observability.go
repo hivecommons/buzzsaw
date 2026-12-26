@@ -300,16 +300,17 @@ type repoHealth struct {
 // refresh, and history store write error counts. Entries are keyed by full
 // query, so several can share a repo: they are aggregated so each series is
 // emitted once. /v1/panel is unauthenticated and repoPattern accepts
-// unlimited distinct strings, so only entries that have computed at least
-// once (the same guard panels uses) add series: a repo that never resolves
-// must not grow the exposition.
+// unlimited distinct strings, so only configured entries and entries that
+// have computed at least once add series: a requested repo that never
+// resolves must not grow the exposition, while a configured one that never
+// computes must stay visible.
 func (c *panelCache) writeHealth(w io.Writer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	byRepo := map[string]*repoHealth{}
 	repos := []string{}
 	for _, e := range c.entries {
-		if e.p == nil {
+		if e.p == nil && !e.configured {
 			continue
 		}
 		h := byRepo[e.src.Repo]
@@ -324,6 +325,10 @@ func (c *panelCache) writeHealth(w io.Writer) {
 		case stateFresh:
 			v = 1
 		case stateStale:
+			v = 2
+		}
+		// A configured repo that never computed reports its failure.
+		if e.p == nil && e.lastErr != "" {
 			v = 2
 		}
 		if v == 2 || (v == 0 && h.state == 1) {
@@ -354,7 +359,7 @@ func (c *panelCache) writeHealth(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE buzzsaw_panel_refresh_panics_total counter")
 	fmt.Fprintf(w, "buzzsaw_panel_refresh_panics_total %d\n", c.panics.Load()+panics.Recovered())
 	// History store write failures are counted in the app package, where the
-	// writes happen; the same computed-once repo set guards the label, so a
+	// writes happen; the same repo set as above guards the label, so a
 	// failing cache volume is visible here next to the refresh errors.
 	errs := app.HistoryWriteErrors()
 	fmt.Fprintln(w, "# HELP buzzsaw_history_write_errors_total Failed history store writes (record, throttle sample, backfill); each leaves the panel without its trend series.")
@@ -363,7 +368,7 @@ func (c *panelCache) writeHealth(w io.Writer) {
 		fmt.Fprintf(w, "buzzsaw_history_write_errors_total{repo=%q} %d\n", r, errs[r])
 	}
 	// Capacity issue-filing failures are counted by the capacity manager; the
-	// same computed-once repo set guards the label.
+	// same repo set guards the label.
 	filing := app.CapacityFilingErrors()
 	fmt.Fprintln(w, "# HELP buzzsaw_capacity_filing_errors_total Failed capacity issue-filing attempts (open, comment, recover, or no token); each leaves the shortfall unreported.")
 	fmt.Fprintln(w, "# TYPE buzzsaw_capacity_filing_errors_total counter")
@@ -371,7 +376,7 @@ func (c *panelCache) writeHealth(w io.Writer) {
 		fmt.Fprintf(w, "buzzsaw_capacity_filing_errors_total{repo=%q} %d\n", r, filing[r])
 	}
 	// Dropped best-effort enrichment lookups are counted in the app package,
-	// where the lookups happen; the repo label uses the same computed-once
+	// where the lookups happen; the repo label uses the same
 	// guard as the families above, and the source label is the closed set the
 	// app package defines. A series appears only once a lookup has failed, so
 	// an absent series means the lookup never failed, the same convention the

@@ -19,8 +19,9 @@ fails with the same answer, so the pod leaves the Service's endpoints and
 
 **Diagnosis.** `/readyz` fails from cache state only, once every counted
 panel is stale or failing. Counted panels are the `serve --repo` repos when
-set (they refresh from startup and are never evicted), otherwise every panel
-that has computed at least once. Read the refresh picture from `/metrics`:
+set (they refresh from startup, are never evicted and are exported before
+their first successful refresh), otherwise every panel that has computed at
+least once. Read the refresh picture from `/metrics`:
 
 - `buzzsaw_panel_state{repo}` (0 warming, 1 fresh, 2 stale) and
   `buzzsaw_panel_last_success_seconds{repo}` name which repos are stale.
@@ -45,6 +46,32 @@ scraped directly (see the header comment in
 [`deploy/buzzsaw-alerts.yaml`](../deploy/buzzsaw-alerts.yaml)). The kubelet's
 readiness probes keep the 503 counter growing either way, because they hit
 the pod, not the Service.
+
+## BuzzsawPanelStale
+
+```promql
+buzzsaw_panel_state == 2
+```
+
+**Symptom.** The labelled repo's panel has been stale or failing to refresh
+for more than 15 minutes (longer than one default refresh interval). Its
+`/v1/panel` consumers see old data, or an empty warming panel if it never
+computed. Other repos may be healthy, so `/readyz` can stay 200.
+
+**Diagnosis.** The panel's `last_error` (`/v1/panel?repo=OWNER/REPO`) and the
+`panel refresh failed` log lines name the cause;
+`buzzsaw_panel_refresh_errors_total{repo}` shows whether refreshes are still
+failing. A flat counter with an old `buzzsaw_panel_last_success_seconds`
+means refreshes are too slow for the interval. No
+`buzzsaw_panel_last_success_seconds` series for the repo means it has not
+computed since startup: check the `--repo` spelling and the token's access to
+it.
+
+**Remediation.** Fix the named cause; a spent rate budget is covered under
+[BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted). For slow
+refreshes, lower `BUZZSAW_JOB_BUDGET`, serve fewer repos from one instance or
+lengthen `BUZZSAW_PANEL_REFRESH`. The alert clears on the next successful
+refresh without a restart.
 
 ## BuzzsawGitHubRateExhausted
 

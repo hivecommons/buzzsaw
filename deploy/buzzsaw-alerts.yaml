@@ -35,6 +35,15 @@ spec:
             summary: Buzzsaw serve /readyz answers 503
             description: Every counted panel is stale or failing to refresh, so readiness is failing (for example a revoked token or a spent rate limit).
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawreadyzfailing
+        - alert: BuzzsawPanelStale
+          expr: buzzsaw_panel_state == 2
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw panel for one repo is stale
+            description: The labelled repo's panel has been stale or failing to refresh for 15 minutes, so its consumers see old data or none. /readyz stays 200 while another counted panel is fresh.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawpanelstale
         - alert: BuzzsawGitHubRateExhausted
           expr: |
             (buzzsaw_github_rate_remaining < 100 and buzzsaw_github_rate_reset_seconds > 600)
