@@ -100,6 +100,15 @@ spec:
             summary: Buzzsaw queue has not completed a tick in 30 minutes
             description: No tick has returned without an error for 30 minutes. An idle queue keeps this gauge near the poll interval (default 30 seconds); a stuck one, for example on a spent rate budget, grows it without bound.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuestuck
+        - alert: BuzzsawQueueReviewGateFailingOpen
+          expr: increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw queue cannot read the review gate and is failing open
+            description: The labelled lane has been unable to read the review gate for 15 minutes, so it batches PRs without checking their required reviews. Ticks still succeed and PRs keep landing.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuereviewgatefailingopen
         - alert: BuzzsawQueueMergesStalled
           expr: |
             buzzsaw_queue_queued > 0

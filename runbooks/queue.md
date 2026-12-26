@@ -95,6 +95,28 @@ token (`-app-id` credentials) and restart the run; the queue re-admits open
 PRs from the forge state. Do not raise the poll interval to make the gauge
 quieter.
 
+## BuzzsawQueueReviewGateFailingOpen
+
+```promql
+increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0
+```
+
+**Symptom.** The labelled lane has been unable to read the review gate for 15
+minutes. The queue fails open, so it batches PRs without checking their
+required reviews. Ticks still succeed, so neither the tick alerts nor
+`/healthz` notices. A single failed read clears from the 5 minute window
+before the alert can fire. Only queues run with `-hive-url` have a gate.
+
+**Diagnosis.** stderr logs `review gate unreadable, queue failed open` at warn
+severity with the lane and the cause, at most once a minute: a missing or
+invalid dashboard token, hive down, or a timeout. The "Gate fail-open" column
+of `buzzsaw queue report -events queue.jsonl` counts the outage's gate events.
+
+**Remediation.** Restore the dashboard token or hive; the gate is read again
+on the next tick with no restart. If PRs must not land unreviewed meanwhile,
+stop the queue (`kubectl scale deploy/buzzsaw-queue --replicas=0`). Then check
+the PRs that landed during the outage for their required reviews.
+
 ## BuzzsawQueueMergesStalled
 
 ```promql

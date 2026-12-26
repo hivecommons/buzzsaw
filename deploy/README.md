@@ -237,8 +237,8 @@ to `queue report` by hand when you need the older window.
 ### Metrics
 
 The manifest sets `-metrics-addr 0.0.0.0:9102`. The queue alert rules in
-`deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a lane landing
-nothing) match whichever scrape job carries this endpoint, so point your
+`deploy/buzzsaw-alerts.yaml` (tick errors, a stuck queue, a review gate
+failing open, a lane landing nothing) match whichever scrape job carries this endpoint, so point your
 scrape config at the pods: a pod-target job, or a Service selecting
 `app: buzzsaw-queue` on port 9102 if you scrape through Services. To read
 the endpoint by hand:
