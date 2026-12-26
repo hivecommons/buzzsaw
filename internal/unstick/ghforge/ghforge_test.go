@@ -139,6 +139,32 @@ func TestChecksRefusesAnEndlessListing(t *testing.T) {
 	}
 }
 
+// TestChecksRefusesAnEndlessStatusListing is the commit-status half of the
+// page cap: a complete check-run listing must not be returned without the
+// statuses that did not fit.
+func TestChecksRefusesAnEndlessStatusListing(t *testing.T) {
+	const giveUp = 1000 // well past the cap, so a missing cap ends the test instead of hanging it
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			_ = enc.Encode(map[string]any{"check_runs": []any{}})
+			return
+		}
+		requests++
+		statuses := forgetest.GreenStatuses("ctx", perPage)
+		if requests > giveUp {
+			statuses = nil
+		}
+		_ = enc.Encode(map[string]any{"statuses": statuses})
+	}))
+	defer srv.Close()
+	f := New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", DryRun: true}))
+	if _, err := f.Checks(context.Background(), "abc"); err == nil || !strings.Contains(err.Error(), "status listing of abc filled all") {
+		t.Fatalf("want the status page-cap error, got %v", err)
+	}
+}
+
 func TestLabels(t *testing.T) {
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
