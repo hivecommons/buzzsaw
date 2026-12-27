@@ -223,6 +223,17 @@ func (r *Recorder) ListRefs(ctx context.Context, prefix string) ([]string, error
 	return nil, nil
 }
 
+// ListFiles forwards to the wrapped forge when it can list a PR's files, so
+// path routers still see them through the decoration. Otherwise it returns
+// errors.ErrUnsupported: callers leave forge.PR.Files nil, meaning unknown,
+// rather than read an empty list as a PR that changes nothing.
+func (r *Recorder) ListFiles(ctx context.Context, number int) ([]string, error) {
+	if l, ok := r.Forge.(forge.FileLister); ok {
+		return l.ListFiles(ctx, number)
+	}
+	return nil, errors.ErrUnsupported
+}
+
 // RetryStats forwards the wrapped forge's retry counters when it reports them
 // and zero otherwise. Every production wiring hands the queue a recorder
 // rather than the adapter, so without the forwarding the optional interface
@@ -284,5 +295,6 @@ func (r *Recorder) Comment(ctx context.Context, number int, body string) error {
 }
 
 var _ forge.Forge = (*Recorder)(nil)
+var _ forge.FileLister = (*Recorder)(nil)
 var _ forge.RetryReporter = (*Recorder)(nil)
 var _ forge.RateReporter = (*Recorder)(nil)

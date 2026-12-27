@@ -37,6 +37,9 @@ ejection, a restack or a rebuild. A verdict recorded for an older head never cou
    queue admitted, CI green, small (changed files), longest waiting. `Snapshot.ReviewNext` is
    the top of that list for the free review slots and leaves out heads that are about to be
    superseded (`Restack`), so a review is spent once, after the batch base is stable.
+   PR size is unknown on real hosts today: no GitHub, Forgejo, Gitea or GitLab adapter
+   lists PR files, so size does not affect the order there and the longest waiting PR of
+   otherwise equal candidates comes first.
    Buzzsaw is read-only toward hive: it publishes the order, hive decides.
 4. **Metrics.** Prometheus: `buzzsaw_queue_review_pending`, `_review_throttled`,
    `_review_oldest_wait_seconds`, `_review_waits_total`, `_review_wait_seconds_total`
