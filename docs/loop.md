@@ -19,7 +19,7 @@ buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive    # allo
 buzzsaw loop --repo OWNER/REPO --profile hive --apply --ack-owner hive --watch
 ```
 
-Dry run is the default and never writes to the forge or to the state file. `--apply` runs step 0 of the paced plan only; `--watch` repeats it every interval. The loop never merges. The queue owns merging.
+Dry run is the default and never writes to the forge or to the state file. `--apply` runs step 0 of the paced plan only; `--watch` repeats it every interval until nothing more is planned. With `--metrics-addr` the run is treated as supervised: it keeps watching while idle, so `/healthz` and `/metrics` stay up, and ends on a signal, the kill switch or a failed round. The loop never merges. The queue owns merging.
 
 The loop needs a forge adapter that can label PRs, and only GitHub has one so far, as for `unstick` (see the forge matrix in the README). Other forges are rejected with a clear error.
 

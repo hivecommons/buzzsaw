@@ -477,6 +477,66 @@ func TestRunLoopServesMetricsAndEvents(t *testing.T) {
 	}
 }
 
+// idleLoopGitHub is a repository with no open pull requests, so every round
+// plans nothing.
+type idleLoopGitHub struct{}
+
+func (idleLoopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-RateLimit-Remaining", "4000")
+	if strings.HasSuffix(r.URL.Path, "/git/ref/heads/main") {
+		io.WriteString(w, `{"object":{"sha":"base0"}}`)
+		return
+	}
+	io.WriteString(w, `[]`)
+}
+
+// TestRunLoopSupervisedKeepsWatchingWhenIdle proves a run with -metrics-addr
+// does not exit when a round plans nothing: a second round completes.
+func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
+	dir := t.TempDir()
+	killFile := filepath.Join(dir, "kill")
+	t.Setenv(bzloop.KillFileEnv, killFile)
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(idleLoopGitHub{})
+	defer ts.Close()
+
+	events := filepath.Join(dir, "events.jsonl")
+	stderr := newSyncBuffer()
+	done := make(chan int, 1)
+	go func() {
+		done <- runLoop([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+			"-apply", "-watch", "-interval", "1s", "-no-cache",
+			"-state", filepath.Join(dir, "state.json"), "-metrics-addr", "127.0.0.1:0", "-events", events},
+			io.Discard, stderr)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(events)
+		if strings.Count(string(b), `"ev":"round"`) >= 2 {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("supervised watch exited %d while idle; stderr:\n%s", code, stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no second round; stderr:\n%s", stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("watch run did not stop after the kill switch; stderr:\n%s", stderr.String())
+	}
+}
+
 // TestRunWarnsAboutUnreadPRs spends the API budget before any PR is read: the
 // run still exits 0, so the warning is what says nothing was examined.
 func TestRunWarnsAboutUnreadPRs(t *testing.T) {

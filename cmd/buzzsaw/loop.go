@@ -42,7 +42,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	cacheDir := fs.String("cache-dir", "", "cache directory (default: user cache dir)")
 	noCache := fs.Bool("no-cache", false, "disable the local cache")
 	apply := fs.Bool("apply", false, "execute the first planned batch (allowlisted actions only); default is a read-only dry run")
-	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages")
+	watch := fs.Bool("watch", false, "with --apply: repeat every interval until nothing more is planned or the kill switch engages; with --metrics-addr, keep watching when nothing is planned")
 	metricsAddr := fs.String("metrics-addr", "", "serve Prometheus metrics at /metrics and a /healthz probe on this address while the loop runs (for example :9103); pass it on any supervised --watch --apply run so the probe target exists")
 	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
@@ -166,7 +166,10 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		watchlog.round(rep.Applied, true)
-		if !*watch || !more || round >= maxLoopRounds {
+		// A run with --metrics-addr is supervised: exiting when idle would take
+		// /healthz and /metrics down, so the supervisor would restart it, the
+		// counters would reset and no alert on them could see the loop.
+		if !*watch || (*metricsAddr == "" && (!more || round >= maxLoopRounds)) {
 			return 0
 		}
 		if !waitInterval(ctx, rep.Plan.IntervalSeconds) {
