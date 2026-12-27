@@ -213,19 +213,21 @@ type blockForge struct {
 }
 
 func (f *blockForge) ListQueued(ctx context.Context, base string) ([]forge.PR, error) {
-	if f.blockList && !f.listParked {
-		f.listParked = true
-		f.park()
-	}
+	f.parkOnce(f.blockList, &f.listParked)
 	return f.Forge.ListQueued(ctx, base)
 }
 
 func (f *blockForge) BaseTip(ctx context.Context, base string) (string, error) {
-	if f.blockTip && !f.tipParked {
-		f.tipParked = true
+	f.parkOnce(f.blockTip, &f.tipParked)
+	return f.Forge.BaseTip(ctx, base)
+}
+
+// parkOnce parks the first call whose flag is set.
+func (f *blockForge) parkOnce(block bool, parked *bool) {
+	if block && !*parked {
+		*parked = true
 		f.park()
 	}
-	return f.Forge.BaseTip(ctx, base)
 }
 
 func (f *blockForge) park() {
