@@ -306,7 +306,7 @@ These PRs are skipped even when labelled, with no line in the event log:
 
 ### Unattended auth (GitHub App)
 
-`queue run -app-id ID -app-key-file KEY.pem` (env `BUZZSAW_APP_ID`, `BUZZSAW_APP_KEY_FILE`, optional `BUZZSAW_APP_INSTALLATION_ID`) mints installation tokens scoped to `-repo` with only contents, pull_requests and issues write and checks, statuses read. Tokens are renewed 10 minutes before they expire, so the queue uses the App's own rate-limit budget and not a human's. Without an App, a dedicated bot token in `GITHUB_TOKEN` works; it needs repo write.
+`queue run -app-id ID -app-key-file KEY.pem` (env `BUZZSAW_APP_ID`, `BUZZSAW_APP_KEY_FILE`, optional `BUZZSAW_APP_INSTALLATION_ID`) mints installation tokens scoped to `-repo` with only contents, pull_requests and issues write and checks, statuses read. Tokens are renewed 10 minutes before they expire, so the queue uses the App's own rate-limit budget and not a human's. The App token does not cover `-trigger github-actions`: it has no Actions permission and is not used for the `workflow_dispatch` call, so also pass `-trigger-token-env` naming a separate token with Actions write (see [CI triggers](ci-triggers.md#starting-ci)). Without an App, a dedicated bot token in `GITHUB_TOKEN` works; it needs repo write.
 
 ## Non-goals and risks
 
