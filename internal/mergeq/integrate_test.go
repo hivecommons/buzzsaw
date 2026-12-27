@@ -279,6 +279,19 @@ func (l *flakyLand) FastForward(ctx context.Context, trunk, sha string) error {
 	return l.Forge.FastForward(ctx, trunk, sha)
 }
 
+// wantLanded checks that head reached the trunk in one integration that took
+// the given number of builds.
+func wantLanded(t *testing.T, f *fake.Forge, g *mergeq.Integrator, head string, builds int) {
+	t.Helper()
+	trunk, _ := f.BaseTip(context.Background(), base)
+	if !f.Contains(trunk, head) {
+		t.Fatal("the lane tip never reached the trunk")
+	}
+	if st := g.Stats(); st.Builds != builds || st.Integrations != 1 {
+		t.Fatalf("builds %d integrations %d, want %d and 1", st.Builds, st.Integrations, builds)
+	}
+}
+
 // A landing that fails for a transient reason must be retried with the green
 // build in hand, not abandoned: abandoning it leaks the temp branch and spends
 // a second CI build on the same tips.
@@ -304,13 +317,7 @@ func TestIntegratorRetriesLandingWithoutRebuilding(t *testing.T) {
 	if err := g.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	trunk, _ := f.BaseTip(ctx, base)
-	if !f.Contains(trunk, head) {
-		t.Fatal("the lane tip never reached the trunk")
-	}
-	if st := g.Stats(); st.Builds != 1 || st.Integrations != 1 {
-		t.Fatalf("builds %d integrations %d, want 1 and 1", st.Builds, st.Integrations)
-	}
+	wantLanded(t, f, g, head, 1)
 	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-1"); ok {
 		t.Fatal("the integration branch was left behind")
 	}
@@ -361,11 +368,5 @@ func TestIntegratorRebuildsWhenTrunkMovesBeforeLanding(t *testing.T) {
 		}
 		c.t = c.t.Add(time.Hour)
 	}
-	trunk, _ := f.BaseTip(ctx, base)
-	if !f.Contains(trunk, head) {
-		t.Fatal("the lane tip never reached the trunk")
-	}
-	if st := g.Stats(); st.Builds != 2 || st.Integrations != 1 {
-		t.Fatalf("builds %d integrations %d, want 2 and 1", st.Builds, st.Integrations)
-	}
+	wantLanded(t, f, g, head, 2)
 }
