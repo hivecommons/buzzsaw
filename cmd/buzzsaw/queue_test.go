@@ -270,3 +270,27 @@ func TestQueueReportSilentOnCleanLog(t *testing.T) {
 		t.Fatalf("clean log must not warn, got:\n%s", out.String())
 	}
 }
+
+// An explicit -exclude-branches="" must disable the default prefix list, not
+// fall back to it: split("") returns nil, which the GitHub adapter reads as
+// "use the defaults", so the wiring must hand it an empty non-nil slice.
+func TestOptionsExcludeBranches(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "default", want: []string{"sync/", "topup/"}},
+		{name: "explicit empty disables the list", args: []string{"-exclude-branches", ""}, want: []string{}},
+		{name: "replaced", args: []string{"-exclude-branches", "bot/, wip/"}, want: []string{"bot/", "wip/"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, qf := parseQueueFlags(t, tc.args...)
+			got := qf.options(false).ExcludeBranches
+			if got == nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ExcludeBranches = %#v, want non-nil %#v", got, tc.want)
+			}
+		})
+	}
+}
