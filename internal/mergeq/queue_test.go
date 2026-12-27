@@ -472,13 +472,7 @@ func (o *onceTrigger) Trigger(_ context.Context, t citrigger.Target) error {
 func TestBisectGroupSurvivesTriggerFailure(t *testing.T) {
 	tr := &onceTrigger{}
 	f, q, c := setupCfg(mergeq.Config{BatchSize: 4, Depth: 1, MaxWait: time.Minute, Trigger: tr})
-	for i := 1; i <= 4; i++ {
-		files := map[string]string{fmt.Sprintf("f%d", i): "x"}
-		if i == 4 {
-			files["bad"] = fake.FailMarker
-		}
-		addQueued(f, i, files, 0)
-	}
+	queueWithOneBad(f, 4, 4)
 	if err := q.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
