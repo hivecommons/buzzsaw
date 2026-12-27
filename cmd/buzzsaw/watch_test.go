@@ -542,6 +542,56 @@ func TestRunLoopSupervisedKeepsWatchingWhenIdle(t *testing.T) {
 	}
 }
 
+// TestRunLoopSupervisedRetriesFailedRounds proves a run with -metrics-addr
+// outlives a round that cannot read the forge: exiting would restart the
+// last-success gauge before BuzzsawLoopStale could fire.
+func TestRunLoopSupervisedRetriesFailedRounds(t *testing.T) {
+	dir := t.TempDir()
+	killFile := filepath.Join(dir, "kill")
+	t.Setenv(bzloop.KillFileEnv, killFile)
+	t.Setenv("GH_TOKEN", "test-token")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+
+	events := filepath.Join(dir, "events.jsonl")
+	stderr := newSyncBuffer()
+	done := make(chan int, 1)
+	go func() {
+		done <- runLoop([]string{"-repo", "o/r", "-api-url", ts.URL, "-profile", "hive", "-ack-owner", "hive",
+			"-apply", "-watch", "-interval", "1s", "-no-cache",
+			"-state", filepath.Join(dir, "state.json"), "-metrics-addr", "127.0.0.1:0", "-events", events},
+			io.Discard, stderr)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(events)
+		if strings.Count(string(b), `"ev":"round"`) >= 2 {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("supervised watch exited %d on a failed round; stderr:\n%s", code, stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no second round; stderr:\n%s", stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if err := os.WriteFile(killFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("watch run did not stop after the kill switch; stderr:\n%s", stderr.String())
+	}
+}
+
 // TestRunWarnsAboutUnreadPRs spends the API budget before any PR is read: the
 // run still exits 0, so the warning is what says nothing was examined.
 func TestRunWarnsAboutUnreadPRs(t *testing.T) {
