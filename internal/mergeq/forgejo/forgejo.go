@@ -397,6 +397,24 @@ func (f *Forge) pullMergeable(ctx context.Context, number int) (mergeable, known
 	return *pr.Mergeable, true
 }
 
+// scratchPRClosed reports whether scratch pull request number is closed for
+// good: closed without having been merged. The host closes the pull requests
+// of a deleted branch after the delete itself answered (Forgejo and Gitea
+// both do it from a queue), and matches them by branch name, so a pull
+// request opened into a re-created branch of the same name is closed by the
+// deletion event of the branch it replaced. A pull request that is not there
+// (yet) is reported as not closed: the merge retries decide that case.
+func (f *Forge) scratchPRClosed(ctx context.Context, number int) bool {
+	var pr struct {
+		State  string `json:"state"`
+		Merged bool   `json:"merged"`
+	}
+	if err := f.get(ctx, fmt.Sprintf("/pulls/%d", number), &pr); err != nil {
+		return false
+	}
+	return pr.State == "closed" && !pr.Merged
+}
+
 // refusedAgain counts one more attempt whose 405 came with a mergeable
 // verdict on scratch, and reports whether it is still within
 // refusedMergeableRounds.
@@ -423,7 +441,9 @@ func (f *Forge) clearRefused(scratch string) {
 // The scratch branch is deleted only when no open pull request can be left
 // behind on it: the host closes a pull request whose head branch is gone, and
 // an error must not close the pull request a lost create left open: the next
-// attempt reuses it through the 409 path of openScratchPR.
+// attempt reuses it through the 409 path of openScratchPR. A pull request the
+// host closed under the merge (the deletion event of a re-created branch, see
+// scratchPRClosed) is replaced with a fresh one instead of retried.
 func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title string) (int, error) {
 	scratch := scratchPrefix + shortSHA(sha) + "-" + style
 	if err := f.createBranch(ctx, scratch, sha); err != nil && restclient.Status(err) != http.StatusConflict {
@@ -453,6 +473,25 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 			} else {
 				f.stats.retries.Add(1)
 			}
+		}
+		if st == http.StatusNotFound && attempt < mergeRetries && f.scratchPRClosed(ctx, number) {
+			// The host closes the pull requests of a deleted branch from a
+			// queue, after the delete itself answered, and by branch name
+			// alone: a scratch pull request opened into a re-created branch
+			// of the same name is closed by the deletion event of the branch
+			// it replaced, and the merge of the dead pull request answers
+			// 404 forever. No retry can land it: open a fresh one (a closed
+			// pull request does not block the create) and merge that.
+			f.logf("forgejo: scratch pull request #%d (%s -> %s) was closed by the host, replacing it", number, scratch, target)
+			number, err = f.openScratchPR(ctx, target, scratch, sha, title)
+			if err != nil {
+				return 0, err // keep the branch: the create may have opened a pull request after all
+			}
+			if number == 0 {
+				keepScratch = false // no pull request exists: already contained
+				return http.StatusNoContent, nil
+			}
+			continue
 		}
 		if err == nil {
 			f.clearRefused(scratch)

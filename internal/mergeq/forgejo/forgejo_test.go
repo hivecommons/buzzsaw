@@ -33,6 +33,7 @@ const (
 type scratchPR struct {
 	head, base, title string
 	done              bool // merged
+	closed            bool // closed unmerged, as a host closes a deleted branch's pull requests
 	fork              bool // head repository is a fork, not o/r
 }
 
@@ -59,6 +60,11 @@ type mock struct {
 	// dropCreates makes the next creations drop the connection after the pull
 	// request exists, as a client timeout looks to the adapter.
 	dropCreates int
+	// closeCreates makes the next creations close the pull request right
+	// after answering, as a host's queued branch-deletion event closes the
+	// pull requests of a re-created branch of the same name: the create
+	// answers 201, then every merge of the closed pull request answers 404.
+	closeCreates int
 	// conflictNoPR makes the next create answer 409 although no pull request
 	// is open, and merges the member into the base in the fake model first:
 	// the earlier pull request was merged, so the commit really is contained.
@@ -177,13 +183,19 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, o := range m.pulls {
-			if !o.done && o.head == s("head") && o.base == s("base") {
+			if !o.done && !o.closed && o.head == s("head") && o.base == s("base") {
 				out(409, map[string]string{"message": "pull request already exists for these targets"})
 				return
 			}
 		}
 		m.nextPR++
 		m.pulls[m.nextPR] = scratchPR{head: s("head"), base: s("base"), title: s("title")}
+		if m.closeCreates > 0 {
+			m.closeCreates--
+			pr := m.pulls[m.nextPR]
+			pr.closed = true
+			m.pulls[m.nextPR] = pr
+		}
 		if m.unnumbered > 0 {
 			m.unnumbered--
 			out(201, nil)
@@ -216,7 +228,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		n, _ := strconv.Atoi(merge.FindStringSubmatch(p)[1])
 		pr, ok := m.pulls[n]
-		if !ok || pr.done {
+		if !ok || pr.done || pr.closed {
 			out(404, map[string]string{"message": "pull request does not exist"})
 			return
 		}
@@ -256,6 +268,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			head, _ := m.f.RefSHA(pr.head)
 			mergeable = m.f.CanMerge(pr.base, head)
 		}
+		if pr.closed {
+			out(200, map[string]any{"number": n, "state": "closed", "merged": false, "mergeable": mergeable})
+			return
+		}
 		out(200, map[string]any{"number": n, "mergeable": mergeable})
 	case r.Method == "GET" && pulls.MatchString(p):
 		m.lists++
@@ -274,7 +290,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"base": map[string]string{"ref": "main"}, "labels": ls})
 		}
 		for n, sp := range m.pulls {
-			if sp.done {
+			if sp.done || sp.closed {
 				continue
 			}
 			sha, _ := m.f.RefSHA(sp.head)
@@ -409,6 +425,33 @@ func TestMergeThatStaysNotFoundFailsAfterBoundedRetries(t *testing.T) {
 	}
 	if st := e.fj.RetryStats(); st.NotFoundRetries != forgejo.MergeRetries || st.NotFoundExhausted != 1 {
 		t.Fatalf("stats = %+v", st)
+	}
+}
+
+// TestClosedScratchPullRequestIsReplaced reproduces the live Forgejo and Gitea
+// race the conformance suite hit on the forge-live job: the host closes the
+// pull requests of a deleted branch from a queue, after the delete itself
+// answered and by branch name alone, so a scratch pull request opened into a
+// re-created branch of the same name (the conflict cleanup deletes a temp
+// ref, the retry re-creates it) is closed by the deletion event of the branch
+// it replaced, and the merge of the dead pull request answers 404 forever.
+// The adapter must replace the closed pull request with a fresh one.
+func TestClosedScratchPullRequestIsReplaced(t *testing.T) {
+	e := newEnv(t, "forgejo")
+	h := harness(e)
+	h.AddQueuedPR(1, map[string]string{"a": "1"})
+	prs, _ := e.fj.ListQueued(context.Background(), "main")
+	tip, _ := e.fj.BaseTip(context.Background(), "main")
+	e.m.closeCreates = 1
+	sha, err := e.fj.CreateTempRef(context.Background(), "buzzsaw/queue/raced", tip, prs)
+	if err != nil {
+		t.Fatalf("a scratch pull request closed under the merge must be replaced, not fail the batch: %v", err)
+	}
+	if !e.f.Contains(sha, prs[0].HeadSHA) {
+		t.Fatal("the member must land through the replacement pull request")
+	}
+	if e.m.merges != 2 {
+		t.Fatalf("merge calls = %d, want 2: the closed pull request, then its replacement", e.m.merges)
 	}
 }
 
