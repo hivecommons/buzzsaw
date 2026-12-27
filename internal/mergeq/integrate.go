@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -60,6 +61,10 @@ type Integrator struct {
 	cleaned bool
 	stats   IntegratorStats
 	health  tickHealth
+
+	// last is the metrics as of the last finished tick, served by Snapshot
+	// while a tick holds mu. NewIntegrator seeds it, so it is never nil.
+	last atomic.Pointer[IntegratorSnapshot]
 }
 
 // NewIntegrator returns an integration lane for the given lanes.
@@ -79,7 +84,12 @@ func NewIntegrator(f forge.Forge, lanes []Lane, cfg IntegratorConfig) (*Integrat
 	if cfg.RunID == "" {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
-	return &Integrator{f: f, cfg: cfg, lanes: lanes, bad: map[string]string{}, health: tickHealth{start: cfg.Now()}}, nil
+	g := &Integrator{f: f, cfg: cfg, lanes: lanes, bad: map[string]string{}, health: tickHealth{start: cfg.Now()}}
+	// Seed the cached snapshot for the same reason Queue.New does: a scrape
+	// that finds even the first tick still running serves the starting zeroes.
+	s := g.snapshotLocked()
+	g.last.Store(&s)
+	return g, nil
 }
 
 // Stats returns the counters.
@@ -95,6 +105,9 @@ func (g *Integrator) Stats() IntegratorStats {
 func (g *Integrator) Tick(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Defers run last in first out, so this stores the post-tick metrics
+	// before mu unlocks, mirroring Queue.Tick.
+	defer func() { s := g.snapshotLocked(); g.last.Store(&s) }()
 	err := g.tick(ctx)
 	g.health.record(ctx, err, g.cfg.Now())
 	return err

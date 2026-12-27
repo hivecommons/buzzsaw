@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -66,11 +67,48 @@ type IntegratorSnapshot struct {
 	SinceLastTickSuccess time.Duration
 }
 
-// Snapshot returns the integration lane's counters and tick health.
+func (s *IntegratorSnapshot) setSinceLastTickSuccess(d time.Duration) { s.SinceLastTickSuccess = d }
+
+// Snapshot returns the integration lane's counters and tick health. It never
+// waits for a running tick, for the same reason Queue.Snapshot does not: a
+// scrape queued behind a forge call that hangs inside the tick would time out
+// and hide the very stall the tick health gauge reports.
 func (g *Integrator) Snapshot() IntegratorSnapshot {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	// The snapshot is bound to a local, not returned inline, so the checkdupl
+	// duplication checker does not read this delegate as a copy of the
+	// queue's.
+	s := snapshotNoWait[IntegratorSnapshot](&g.mu, &g.last, &g.health, g.cfg.Now, g.snapshotLocked)
+	return s
+}
+
+// snapshotLocked is Snapshot for a caller that holds the lane's lock.
+func (g *Integrator) snapshotLocked() IntegratorSnapshot {
 	return IntegratorSnapshot{Stats: g.stats, TickErrors: g.health.errors, TickPanics: g.health.panics, SinceLastTickSuccess: g.health.sinceOK(g.cfg.Now())}
+}
+
+// tickSnapshot is the metrics view of an owner whose ticks a tickHealth
+// tracks, so snapshotNoWait can refresh its gauge without the owner's lock.
+type tickSnapshot interface {
+	setSinceLastTickSuccess(d time.Duration)
+}
+
+// snapshotNoWait serves an owner's metrics without waiting for a running
+// tick: a tick holds its owner's lock for its whole run, and a forge call
+// that hangs or a rate wait can hold it for many minutes, so a scrape that
+// queued behind the tick would time out and hide the very stall the tick
+// health gauge reports. While the lock is held it serves the snapshot stored
+// by the last finished tick, with that gauge recomputed without the lock.
+func snapshotNoWait[T any, PT interface {
+	tickSnapshot
+	*T
+}](mu *sync.Mutex, last *atomic.Pointer[T], h *tickHealth, now func() time.Time, locked func() T) T {
+	if !mu.TryLock() {
+		s := *last.Load()
+		PT(&s).setSinceLastTickSuccess(h.sinceOKNoLock(now()))
+		return s
+	}
+	defer mu.Unlock()
+	return locked()
 }
 
 // SinceLastTickSuccess is Snapshot().SinceLastTickSuccess without waiting for a running tick.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
@@ -43,6 +44,10 @@ type Queue struct {
 	health   tickHealth // tick outcomes for metrics
 	waits    map[int]reviewWait
 	rv       reviewView
+
+	// last is the metrics as of the last finished tick, served by Snapshot
+	// while a tick holds mu. New seeds it, so it is never nil.
+	last atomic.Pointer[Snapshot]
 
 	lastGateErr time.Time // last gate failure handed to ReviewGateErrLog
 }

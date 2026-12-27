@@ -51,8 +51,16 @@ func New(f forge.Forge, cfg Config) *Queue {
 	if cfg.RunID == "" {
 		cfg.RunID = strconv.FormatInt(cfg.Now().Unix(), 36)
 	}
-	return &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize,
+	q := &Queue{cfg: cfg, f: f, seen: map[int]time.Time{}, waits: map[int]reviewWait{}, curB: cfg.BatchSize,
 		suspect: map[int]bool{}, badHead: map[int]string{}, health: tickHealth{start: cfg.Now()}}
+	// Seed the cached snapshot so a scrape that finds even the first tick
+	// still running serves the starting zeroes rather than nothing; every
+	// finished tick replaces it, so a blocked scrape never reports zeroes
+	// where earlier scrapes saw counters, which Prometheus would read as a
+	// counter reset.
+	s := q.snapshotLocked()
+	q.last.Store(&s)
+	return q
 }
 
 // nextMembers picks frozen bisect groups first, then the pool.

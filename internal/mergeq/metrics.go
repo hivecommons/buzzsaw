@@ -62,10 +62,20 @@ type Snapshot struct {
 	EventLogBytes  uint64
 }
 
-// Snapshot returns the current metrics.
+func (s *Snapshot) setSinceLastTickSuccess(d time.Duration) { s.SinceLastTickSuccess = d }
+
+// Snapshot returns the current metrics. It never waits for a running tick: a
+// tick holds the queue's lock for its whole run, and a forge call that hangs
+// or a rate wait can hold it for many minutes, so a scrape that queued behind
+// the tick would time out and hide the very stall the tick health gauge
+// reports. While the lock is held it serves the snapshot stored by the last
+// finished tick, with that gauge recomputed without the lock.
 func (q *Queue) Snapshot() Snapshot {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	return snapshotNoWait[Snapshot](&q.mu, &q.last, &q.health, q.cfg.Now, q.snapshotLocked)
+}
+
+// snapshotLocked is Snapshot for a caller that holds the queue's lock.
+func (q *Queue) snapshotLocked() Snapshot {
 	s := Snapshot{Stats: q.stats, InFlight: len(q.pipeline) + len(q.diag), Queued: q.queued, Held: q.held, BatchTarget: q.batchTarget()}
 	s.SinceLastTickSuccess = q.health.sinceOK(q.cfg.Now())
 	if !q.oldest.IsZero() {

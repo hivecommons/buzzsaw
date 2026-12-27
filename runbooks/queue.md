@@ -134,8 +134,10 @@ BuzzsawQueueStuck.
 [BuzzsawQueueStuck](#buzzsawqueuestuck) remediation: wait out a close rate
 reset, move to a less-shared token, or rotate the App credentials. The
 restarts stop on their own once a tick succeeds again; there is nothing to
-restart by hand. If the run uses a longer `-poll`, recompute the bound as 3
-times that interval before reading this alert as a stall.
+restart by hand. The alert itself can keep firing for up to an hour after
+recovery, until the past-bound samples leave the window. If the run uses a
+longer `-poll`, recompute the bound as 3 times that interval before reading
+this alert as a stall.
 
 ## BuzzsawQueueReviewGateFailingOpen
 

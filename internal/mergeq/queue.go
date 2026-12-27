@@ -119,6 +119,10 @@ func without(list []forge.PR, n int) []forge.PR {
 func (q *Queue) Tick(ctx context.Context) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// Defers run last in first out, so this stores the post-tick metrics
+	// before mu unlocks: a scrape that arrives while the next tick holds the
+	// lock serves this snapshot instead of waiting for that tick.
+	defer func() { s := q.snapshotLocked(); q.last.Store(&s) }()
 	err := q.tick(ctx)
 	q.health.record(ctx, err, q.cfg.Now())
 	q.stats.TickErrors = q.health.errors
