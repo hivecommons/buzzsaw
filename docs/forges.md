@@ -20,7 +20,7 @@ buzzsaw queue run --forge forgejo --api-url https://git.example.com/api/v1 \
   --repo owner/name --base main
 ```
 
-Admission is by label (`queue`, held by `hold`, failed marker `queue/failed`, all configurable with the same flags as GitHub). The failed label is created on first use. A title starting with `WIP:` or `Draft:` holds the PR.
+Admission is by label (`queue`, held by `hold`, failed marker `queue/failed`; the admission and hold labels take the same flags as GitHub, and `queue run` has no flag for the failed marker). The failed label is created on first use. A title starting with `WIP:` or `Draft:` holds the PR.
 
 Neither host can merge two commits or move a ref through its API, so the adapter uses short-lived pull requests whose scratch branches are `buzzsaw/scratch/*` and are always deleted:
 

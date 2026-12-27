@@ -294,6 +294,16 @@ buzzsaw queue report -events shadow.jsonl -ci-minutes 135 [-repo OWNER/REPO -bas
 * `shadow` is read-only. The GitHub adapter runs with `DryRun` (any non-GET request is refused with `ErrDryRun`), and `internal/mergeq/shadow` gives each variant a virtual host: temp refs are hashes, a build is red only for PRs picked by the variant's failure rate, CI takes `-ci-wall`, fast-forwards move a private tip. Admission is the label set plus a green head: `-admit-labels` (all required), `-admit-any-labels` (any one suffices) and `-hold-labels`, or `-label-profile hive`, which maps the Hive stage labels (`stage/010-actionable` or `stage/020-claimed` admit; `needs-human`, `stage/045-needs-decision` and `do-not-merge/hold` hold) so a shadow run on a Hive repository admits the PRs Hive itself would. Explicit label flags override the profile's values. A PR that really merged stays in the virtual queue until the virtual queue lands it, so both timelines can be compared. `-metrics-addr` serves every variant's snapshot on one endpoint, the variant name as the `lane` label, so tick health is scrapeable during a long comparison run, and its `/healthz` fails once the variant longest without a successful tick passes 3 polls. Not modelled: conflicts between members, real CI flakiness, and reviewers.
 * Every call is logged by `internal/mergeq/obs` as JSON lines (admit, build, conflict, result, land, eject, cancel, moved, stats, comment). The field-level schema of a line, the closed event-name set across all variants and the variant values are documented in [event-log.md](event-log.md). `report` turns the log into merges per hour, batch sizes, bisects (red builds with more than one member), builds and extra CI minutes per merge, and time to merge (admit to land) p50 and p90. Lines the reader cannot parse are counted and named in a report footer, so a log truncated by a crashed run cannot shorten the report silently.
 
+### Which PRs `queue run` admits on GitHub
+
+A PR is admitted when it is open against `-base` (with lanes, against the lane branch) and carries the `queue` label (`-label`), or every label in `-admit-labels`. A draft, or a PR with a `-hold-labels` label, is held. `-admit-any-labels` and the admission half of `-label-profile` are not applied by the GitHub adapter ([#382](https://github.com/hivecommons/buzzsaw/issues/382)).
+
+These PRs are skipped even when labelled, with no line in the event log:
+
+* PRs from forks, unless `-allow-forks` is set. Fork code must not run on the queue runners (see [reference-architecture.md](reference-architecture.md)).
+* Head branches starting with `sync/` or `topup/` (forward-merge PRs). `-exclude-branches` replaces the list; an empty value disables it.
+* PRs labelled `queue/failed`. An ejection adds that label and removes `queue`, so to re-queue, remove `queue/failed` and add `queue` again.
+
 ### Unattended auth (GitHub App)
 
 `queue run -app-id ID -app-key-file KEY.pem` (env `BUZZSAW_APP_ID`, `BUZZSAW_APP_KEY_FILE`, optional `BUZZSAW_APP_INSTALLATION_ID`) mints installation tokens scoped to `-repo` with only contents, pull_requests and issues write and checks, statuses read. Tokens are renewed 10 minutes before they expire, so the queue uses the App's own rate-limit budget and not a human's. Without an App, a dedicated bot token in `GITHUB_TOKEN` works; it needs repo write.
