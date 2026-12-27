@@ -32,13 +32,14 @@ immutable, so the same pin always deploys the same bytes. How a `v*` tag is
 cut, and where its release notes come from, is documented in
 [`docs/release.md`](../docs/release.md).
 
-Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`: it reads
-only the first page of a commit's statuses and check runs, so a batch with a
-failing check on a later page can land. Until a later release tag exists, use a
-`sha-<short>` tag that includes that fix. For `-forge github` the one the
-manifests pin does. With `-forge forgejo`, `gitea` or `gitlab` the fix came
-later: `sha-9c5e8c0` and every older tag still read only one page, so run
-`sha-53d8666` or a later tag.
+`v0.5.1` is the first release safe to run the queue on: it reads every page
+of a commit's statuses and check runs, on every forge, before ruling a batch
+green. Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`:
+those read only the first page, so a batch with a failing check on a later
+page can land. On `-forge github` the fix is also in `sha-9c5e8c0`, the tag
+the manifests pin. With `-forge forgejo`, `gitea` or `gitlab` it came later:
+`sha-9c5e8c0` and every older tag still read only one page there, so run
+`sha-53d8666` or a later tag on those forges.
 
 ## Upgrade
 
