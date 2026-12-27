@@ -282,6 +282,7 @@ func TestOptionsExcludeBranches(t *testing.T) {
 	}{
 		{name: "default", want: []string{"sync/", "topup/"}},
 		{name: "explicit empty disables the list", args: []string{"-exclude-branches", ""}, want: []string{}},
+		{name: "value with no non-empty parts disables the list", args: []string{"-exclude-branches", ","}, want: []string{}},
 		{name: "replaced", args: []string{"-exclude-branches", "bot/, wip/"}, want: []string{"bot/", "wip/"}},
 	}
 	for _, tc := range cases {
