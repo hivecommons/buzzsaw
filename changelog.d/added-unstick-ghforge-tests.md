@@ -1,1 +1,0 @@
-- Tests for the unstick GitHub adapter: head pinning on writes, pagination, fork and bot detection, and check conclusions.
