@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgetest"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 )
 
 const repoPath = "/api/v3/repos/o/r"
@@ -582,6 +584,70 @@ func TestListQueuedExcludesForwardMergeAndForks(t *testing.T) {
 	g = github.New(github.Config{BaseURL: srv.URL, Repo: "o/r", AllowForks: true, ExcludeBranchPrefixes: []string{}})
 	if got, _ := g.ListQueued(context.Background(), "main"); len(got) != 4 {
 		t.Fatalf("exclusions can be lifted: %+v", got)
+	}
+}
+
+// prJSON renders one open pull request carrying labels.
+func prJSON(n int, labels ...string) string {
+	ls := make([]string, len(labels))
+	for i, l := range labels {
+		ls[i] = `{"name":"` + l + `"}`
+	}
+	return `{"number":` + strconv.Itoa(n) + `,"head":{"sha":"s` + strconv.Itoa(n) +
+		`","ref":"feat/x","repo":{"full_name":"o/r"}},"labels":[` + strings.Join(ls, ",") + `]}`
+}
+
+// TestListQueuedAdmitAnyLabels pins the AdmitAnyLabels config: any one of the
+// labels admits and replaces QueueLabel, AdmitLabels still replaces both, and
+// the failed label still rejects. These are the semantics policy.Labels.Evaluate
+// already gives the Forgejo, Gitea and GitLab adapters, which the hive label
+// profile (issue #382) relies on.
+func TestListQueuedAdmitAnyLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		config github.Config
+		prs    []string
+		want   []int
+	}{
+		{
+			name:   "any one admit label admits, the queue label alone does not",
+			config: github.Config{AdmitAnyLabels: []string{policy.HiveActionableLabel, policy.HiveClaimedLabel}},
+			prs:    []string{prJSON(1, policy.HiveActionableLabel), prJSON(2, policy.HiveClaimedLabel), prJSON(3, "queue")},
+			want:   []int{1, 2},
+		},
+		{
+			name:   "the failed label still rejects",
+			config: github.Config{AdmitAnyLabels: []string{policy.HiveActionableLabel}},
+			prs:    []string{prJSON(1, policy.HiveActionableLabel, "queue/failed")},
+			want:   nil,
+		},
+		{
+			name:   "admit labels replace admit any",
+			config: github.Config{AdmitAnyLabels: []string{policy.HiveActionableLabel}, AdmitLabels: []string{"lgtm", "approved"}},
+			prs:    []string{prJSON(1, policy.HiveActionableLabel), prJSON(2, "lgtm", "approved")},
+			want:   []int{2},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("[" + strings.Join(tc.prs, ",") + "]"))
+			}))
+			defer srv.Close()
+			tc.config.BaseURL = srv.URL
+			tc.config.Repo = "o/r"
+			got, err := github.New(tc.config).ListQueued(context.Background(), "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			nums := make([]int, len(got))
+			for i, p := range got {
+				nums[i] = p.Number
+			}
+			if !slices.Equal(nums, tc.want) {
+				t.Errorf("admitted %v, want %v", nums, tc.want)
+			}
+		})
 	}
 }
 

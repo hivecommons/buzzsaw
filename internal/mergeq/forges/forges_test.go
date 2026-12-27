@@ -1,10 +1,15 @@
 package forges_test
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
+	"github.com/hivecommons/buzzsaw/internal/mergeq/policy"
 )
 
 func TestOpenSelectsAdapter(t *testing.T) {
@@ -46,5 +51,63 @@ func TestOpenGitHubAdapterReportsRateBudget(t *testing.T) {
 	}
 	if _, ok := f.(forge.RateReporter); !ok {
 		t.Fatal("the github adapter must report its rate budget so the queue exposition carries it")
+	}
+}
+
+// TestOpenGitHubHonorsAdmitAnyLabels pins the wiring issue #382 reports: the
+// label flags and -label-profile resolve into policy.Labels.AdmitAny, and the
+// GitHub adapter Open builds must admit on those labels like the Forgejo,
+// Gitea and GitLab adapters do, instead of falling back to the queue label.
+func TestOpenGitHubHonorsAdmitAnyLabels(t *testing.T) {
+	labels, err := policy.Profile(policy.ProfileHive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type label struct {
+		Name string `json:"name"`
+	}
+	type pull struct {
+		Number int `json:"number"`
+		Head   struct {
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+		Labels []label `json:"labels"`
+	}
+	mk := func(n int, names ...string) pull {
+		var p pull
+		p.Number = n
+		p.Head.SHA, p.Head.Ref, p.Head.Repo.FullName = "s", "feat/x", "o/r"
+		for _, name := range names {
+			p.Labels = append(p.Labels, label{Name: name})
+		}
+		return p
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]pull{
+			mk(1, policy.HiveActionableLabel),
+			mk(2, policy.HiveClaimedLabel),
+			mk(3, "queue"),
+		})
+	}))
+	defer srv.Close()
+	f, err := forges.Open(forges.Options{Repo: "o/r", APIURL: srv.URL, Labels: labels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.ListQueued(context.Background(), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("the hive profile admits the stage-labelled PRs through the GitHub adapter: %+v", got)
+	}
+	for _, p := range got {
+		if p.Number == 3 {
+			t.Fatalf("a PR carrying only the queue label is not admitted under the hive profile: %+v", got)
+		}
 	}
 }

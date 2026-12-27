@@ -85,7 +85,8 @@ func Open(o Options) (forge.Forge, error) {
 	switch strings.ToLower(o.Forge) {
 	case "", GitHub:
 		return github.New(github.Config{BaseURL: url, Token: o.Token, Repo: o.Repo, QueueLabel: o.Labels.Queue,
-			AdmitLabels: o.Labels.AdmitAll, RequiredChecks: o.Labels.RequiredChecks, HoldLabels: o.Labels.Hold,
+			AdmitLabels: o.Labels.AdmitAll, AdmitAnyLabels: o.Labels.AdmitAny,
+			RequiredChecks: o.Labels.RequiredChecks, HoldLabels: o.Labels.Hold,
 			PriorityLabels: o.Labels.Priority, DryRun: o.DryRun, Log: o.Log,
 			ExcludeBranchPrefixes: o.ExcludeBranches, AllowForks: o.AllowForks, TokenSource: o.TokenSource}), nil
 	case Forgejo, Gitea:

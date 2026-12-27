@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,9 +58,13 @@ type Config struct {
 	PriorityLabels map[string]int
 	// RequiredChecks, when set, must all be present and green on a commit.
 	RequiredChecks []string
-	// AdmitLabels, when set, replaces QueueLabel: a PR is admitted when it
-	// carries every one of these labels (for example lgtm and approved).
+	// AdmitLabels, when set, replaces QueueLabel and AdmitAnyLabels: a PR is
+	// admitted when it carries every one of these labels (for example lgtm
+	// and approved).
 	AdmitLabels []string
+	// AdmitAnyLabels, when set, replaces QueueLabel: a PR is admitted when it
+	// carries any one of these labels (another governor's stage labels).
+	AdmitAnyLabels []string
 	// ExcludeBranchPrefixes lists head branch prefixes that never enter the
 	// queue (forward-merge PRs must stay merge commits, not batched).
 	// nil means DefaultExcludeBranchPrefixes; an empty non-nil slice disables.
@@ -314,6 +319,9 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 				if v, ok := g.c.PriorityLabels[l.Name]; ok && v > pr.Priority {
 					pr.Priority = v
 				}
+			}
+			if len(g.c.AdmitAnyLabels) > 0 {
+				queued = slices.ContainsFunc(g.c.AdmitAnyLabels, func(a string) bool { return have[a] })
 			}
 			if len(g.c.AdmitLabels) > 0 {
 				queued = true
