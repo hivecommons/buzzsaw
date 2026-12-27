@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -320,10 +321,7 @@ func (g *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 				}
 			}
 			if len(g.c.AdmitAnyLabels) > 0 {
-				queued = false
-				for _, a := range g.c.AdmitAnyLabels {
-					queued = queued || have[a]
-				}
+				queued = slices.ContainsFunc(g.c.AdmitAnyLabels, func(a string) bool { return have[a] })
 			}
 			if len(g.c.AdmitLabels) > 0 {
 				queued = true
