@@ -483,11 +483,16 @@ type idleLoopGitHub struct{}
 
 func (idleLoopGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-RateLimit-Remaining", "4000")
-	if strings.HasSuffix(r.URL.Path, "/git/ref/heads/main") {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
 		io.WriteString(w, `{"object":{"sha":"base0"}}`)
-		return
+	case strings.HasSuffix(r.URL.Path, "/check-runs"):
+		io.WriteString(w, `{"total_count":0,"check_runs":[]}`)
+	case strings.HasSuffix(r.URL.Path, "/status"):
+		io.WriteString(w, `{"total_count":0,"statuses":[]}`)
+	default:
+		io.WriteString(w, `[]`)
 	}
-	io.WriteString(w, `[]`)
 }
 
 // TestRunLoopSupervisedKeepsWatchingWhenIdle proves a run with -metrics-addr
