@@ -223,14 +223,17 @@ func (g *Integrator) check(ctx context.Context) error {
 		return g.f.DeleteRef(ctx, c.name)
 	}
 	err = g.f.FastForward(ctx, g.cfg.Trunk, c.sha)
-	g.cur = nil
 	if errors.Is(err, forge.ErrBaseMoved) {
 		// Someone pushed to the trunk; rebuild on the next tick.
+		g.cur = nil
 		return g.f.DeleteRef(ctx, c.name)
 	}
 	if err != nil {
+		// The build is still green: keep it and retry the landing on the
+		// next tick, as the queue does.
 		return err
 	}
+	g.cur = nil
 	g.stats.Integrations += len(c.lanes)
 	g.single = false
 	return g.f.DeleteRef(ctx, c.name)

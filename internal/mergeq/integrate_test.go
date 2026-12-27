@@ -263,3 +263,55 @@ func TestIntegratorTriggerCleanupErrorCounted(t *testing.T) {
 		t.Fatal("the second branch should have been deleted")
 	}
 }
+
+// flakyLand fails the first n FastForward calls with an error that is not a
+// moved base, the way a 502 or a still computing mergeability check does.
+type flakyLand struct {
+	*fake.Forge
+	fails int
+}
+
+func (l *flakyLand) FastForward(ctx context.Context, trunk, sha string) error {
+	if l.fails > 0 {
+		l.fails--
+		return errDown
+	}
+	return l.Forge.FastForward(ctx, trunk, sha)
+}
+
+// A landing that fails for a transient reason must be retried with the green
+// build in hand, not abandoned: abandoning it leaks the temp branch and spends
+// a second CI build on the same tips.
+func TestIntegratorRetriesLandingWithoutRebuilding(t *testing.T) {
+	f, c, defs := laneSetup(1)
+	head := f.AddPR(1, defs[0].Base, map[string]string{"a/f1": "x"}, 0)
+	if _, ok := f.MergeInto(defs[0].Base, head); !ok {
+		t.Fatal("cannot move the lane tip")
+	}
+	g, err := mergeq.NewIntegrator(&flakyLand{Forge: f, fails: 1}, defs, mergeq.IntegratorConfig{
+		Trunk: base, Now: c.now, RunID: "thisrun"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := g.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(time.Hour) // let the fake CI finish
+	if err := g.Tick(ctx); !errors.Is(err, errDown) {
+		t.Fatalf("landing tick error %v, want the forge error", err)
+	}
+	if err := g.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	trunk, _ := f.BaseTip(ctx, base)
+	if !f.Contains(trunk, head) {
+		t.Fatal("the lane tip never reached the trunk")
+	}
+	if st := g.Stats(); st.Builds != 1 || st.Integrations != 1 {
+		t.Fatalf("builds %d integrations %d, want 1 and 1", st.Builds, st.Integrations)
+	}
+	if _, ok := f.RefSHA("buzzsaw/integrate/thisrun-1"); ok {
+		t.Fatal("the integration branch was left behind")
+	}
+}
