@@ -95,6 +95,48 @@ token (`-app-id` credentials) and restart the run; the queue re-admits open
 PRs from the forge state. Do not raise the poll interval to make the gauge
 quieter.
 
+## BuzzsawQueueStuckAcrossRestarts
+
+```promql
+count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10
+or
+count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10
+```
+
+**Symptom.** The queue has spent at least ten 30 second samples (5 minutes
+of evaluated time) past the `/healthz` bound inside the last hour, spread
+over any number of restarts. Under the shipped
+[`deploy/buzzsaw-queue.yaml`](../deploy/buzzsaw-queue.yaml) liveness probe
+this is the alert that pages for a wedged queue: `/healthz` answers 503
+after 3 poll intervals without a successful tick (90 seconds at the default
+`-poll 30s`), the kubelet restarts the container after roughly 3 minutes at
+the default probe settings, and `buzzsaw_queue_last_tick_success_seconds`
+counts from process start when no tick has succeeded, so every restart
+resets it and [BuzzsawQueueStuck](#buzzsawqueuestuck) never reaches its 30
+minute bound. This rule counts the past-bound samples instead of the gauge
+value, so the restart loop cannot hide the stall.
+
+**Diagnosis.** The 90 second bound is 3 times the default `-poll 30s`, the
+same multiple `/healthz` uses; a run with a longer `-poll` needs 3 times
+its own interval, or a healthy idle queue (gauge near the poll interval)
+trips the rule. The count uses a 30 second subquery step and a 1 hour
+window, so it survives both the pod downtime between restarts and the
+target being absent from scrape results while the pod is down. Confirm the
+restart loop first: a rising restart count on the pod
+(`kubectl get pod -l app=buzzsaw-queue`) and `/healthz` answering 503 while
+the pod is up. Then diagnose the stall itself exactly as
+[BuzzsawQueueStuck](#buzzsawqueuestuck) does: a spent rate budget, a revoked
+App token, or a hung process. A steady gauge near the poll interval and one
+short excursion past the bound fire neither this rule nor
+BuzzsawQueueStuck.
+
+**Remediation.** Fix the underlying stall with the
+[BuzzsawQueueStuck](#buzzsawqueuestuck) remediation: wait out a close rate
+reset, move to a less-shared token, or rotate the App credentials. The
+restarts stop on their own once a tick succeeds again; there is nothing to
+restart by hand. If the run uses a longer `-poll`, recompute the bound as 3
+times that interval before reading this alert as a stall.
+
 ## BuzzsawQueueReviewGateFailingOpen
 
 ```promql

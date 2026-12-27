@@ -100,6 +100,17 @@ spec:
             summary: Buzzsaw queue has not completed a tick in 30 minutes
             description: No tick has returned without an error for 30 minutes. An idle queue keeps this gauge near the poll interval (default 30 seconds); a stuck one, for example on a spent rate budget, grows it without bound.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuestuck
+        - alert: BuzzsawQueueStuckAcrossRestarts
+          expr: |
+            count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10
+            or
+            count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw queue keeps crossing the liveness bound across restarts
+            description: The last successful tick has been older than the /healthz bound (90 seconds, three times the default 30 second poll interval; scale it with your -poll) for at least ten 30 second samples inside an hour, so the liveness probe restarts the pod before the 30 minute BuzzsawQueueStuck bound and the gauge reset at every process start keeps that alert silent.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuestuckacrossrestarts
         - alert: BuzzsawQueueReviewGateFailingOpen
           expr: increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0
           for: 15m
