@@ -42,6 +42,14 @@ The queue label is `queue`, the ejection label is `queue/failed` (from the queue
 | queued (queue label, no failed label) | none | in-queue |
 | needs-human, hold, or parked | skipped | unstick |
 
+The loop admits by adding that one label, and treats any PR carrying it as `in-queue`, so `queue run` has to admit on the same label:
+
+- `queue run -label NAME`: run the loop with `--queue-label NAME`.
+- `queue run -admit-any-labels` or `-label-profile hive`: the loop's label admits only if it is in the any-of list. The `hive` profile lists only the Hive stage labels, so add `-admit-any-labels` to `queue run` with those two labels and the loop's label (`stage/010-actionable,stage/020-claimed,queue`).
+- `queue run -admit-labels`: every listed label is required and the loop adds only one, so its admission alone is not enough.
+
+Otherwise the loop labels a PR, the queue never picks it up, and later rounds still report it as `in-queue`. `queue run` has no flag for the ejection label, so leave `--failed-label` at `queue/failed`.
+
 Re-admission adds the queue label first and then removes the failed label. If the second call fails the PR still carries the failed label, so it is never admitted by accident.
 
 Removing the `buzzsaw/needs-author` label and posting the re-admit comment are side effects of a re-admission: if one fails, the re-admission still reports `applied`, and the failure is recorded in that action's `warnings` list in the round report and logged as one timestamped stderr line instead of being discarded.
