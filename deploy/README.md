@@ -36,10 +36,15 @@ cut, and where its release notes come from, is documented in
 of a commit's statuses and check runs, on every forge, before ruling a batch
 green. Do not run the queue on `v0.5.0` or earlier, or on `sha-105b2f2`:
 those read only the first page, so a batch with a failing check on a later
-page can land. On `-forge github` the fix is also in `sha-9c5e8c0`, the tag
-the manifests pin. With `-forge forgejo`, `gitea` or `gitlab` it came later:
+page can land. On `-forge github` the fix is also in `sha-9c5e8c0` and
+later tags. With `-forge forgejo`, `gitea` or `gitlab` it came later:
 `sha-9c5e8c0` and every older tag still read only one page there, so run
 `sha-53d8666` or a later tag on those forges.
+
+Do not run the loop on `v0.5.1`, `sha-9c5e8c0` or anything earlier: there a
+supervised `loop --watch` exits when nothing is planned or a round fails, so
+the Deployment restarts over and over and `BuzzsawLoopStale` cannot fire. The
+manifests pin `sha-7cccb60`, which keeps watching.
 
 ## Upgrade
 
@@ -50,7 +55,7 @@ the manifests pin. With `-forge forgejo`, `gitea` or `gitlab` it came later:
    the manifests' args, or the pod crash-loops:
 
    ```yaml
-   image: ghcr.io/hivecommons/buzzsaw:sha-9c5e8c0
+   image: ghcr.io/hivecommons/buzzsaw:sha-7cccb60
    ```
 
 2. Commit the pin bump. The pin's git history is also how you find the
@@ -121,7 +126,11 @@ bytes.
    loop manifests once pinned, does not and crash-loops. If the previous tag
    is one named above as reading only the first page of checks, stop the queue
    ([Stop or pause the queue](#stop-or-pause-the-queue)) instead of rolling it
-   back, and do not use `rollout undo` on `deploy/buzzsaw-queue`.
+   back, and do not use `rollout undo` on `deploy/buzzsaw-queue`. If it is one
+   named above as unfit for the loop, keep `deploy/buzzsaw-loop` on the newer
+   pin or scale it to zero
+   (`kubectl -n <hive-namespace> scale deploy/buzzsaw-loop --replicas=0`)
+   instead of rolling it back.
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
