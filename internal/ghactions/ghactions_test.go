@@ -58,6 +58,49 @@ func TestListRunsBranchFilterAndCache(t *testing.T) {
 	}
 }
 
+// TestListRunsRerunRefetchesJobs covers a re-run, which keeps the run id: the
+// jobs cached for the earlier attempt must not be served for the new one.
+func TestListRunsRerunRefetchesJobs(t *testing.T) {
+	tests := []struct {
+		name    string
+		restart bool // a new adapter sees only the disk cache
+	}{
+		{"memory cache", false},
+		{"disk cache", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			listing := func(attempt int) string {
+				return fmt.Sprintf(`{"workflow_runs":[{"id":1,"name":"tests","run_attempt":%d,"pull_requests":[{"number":7,"base":{"ref":"main"}}]}]}`, attempt)
+			}
+			jobs := func(conclusion string) string {
+				return fmt.Sprintf(`{"jobs":[{"name":"j","conclusion":%q}]}`, conclusion)
+			}
+			api := &fakeAPI{routes: map[string]string{
+				"repos/o/r/actions/runs?": listing(1),
+				"repos/o/r/actions/runs/": jobs("failure"),
+			}}
+			cache := DirCache{Dir: t.TempDir()}
+			ad := New("o/r", api, cache)
+			if _, err := ad.ListRuns(context.Background(), ci.Query{}); err != nil {
+				t.Fatal(err)
+			}
+			api.routes["repos/o/r/actions/runs?"] = listing(2)
+			api.routes["repos/o/r/actions/runs/"] = jobs("success")
+			if tc.restart {
+				ad = New("o/r", api, cache)
+			}
+			runs, err := ad.ListRuns(context.Background(), ci.Query{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(runs) != 1 || len(runs[0].Jobs) != 1 || runs[0].Jobs[0].Conclusion != "success" {
+				t.Fatalf("attempt 2 served stale jobs: %+v", runs)
+			}
+		})
+	}
+}
+
 func TestPullRequestMerged(t *testing.T) {
 	api := &fakeAPI{routes: map[string]string{"repos/o/r/pulls/1": `{"state":"closed","merged_at":"2026-12-01T00:00:00Z"}`}}
 	pr, err := New("o/r", api, nil).PullRequest(context.Background(), 1)
