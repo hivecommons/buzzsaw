@@ -1,7 +1,7 @@
-`deploy/buzzsaw-queue.yaml` and `deploy/buzzsaw-loop.yaml` now carry a
-`readinessProbe` on `/healthz`, so `kubectl rollout status` reports success
-only after the first successful reconcile tick (queue) or round (loop)
-instead of as soon as the container is Running. `deploy/README.md`'s Verify
-section gains queue and loop checks (`buzzsaw_build_info`,
-`buzzsaw_queue_last_tick_success_seconds`,
-`buzzsaw_loop_last_round_success_seconds`).
+The queue and loop Deployments now probe `/healthz` for readiness.
+With this build, `kubectl rollout status` waits for a successful tick
+on every queue lane (including the optional integrator) or a successful
+loop round. For liveness checks on queue, loop and unstick, use
+`/healthz?probe=liveness` to allow three poll or pacing intervals for
+the first success. See `deploy/README.md` for the image upgrade and
+verification steps.

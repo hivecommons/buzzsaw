@@ -23,6 +23,8 @@
 # BuzzsawLoopMetricsAbsent, which fires for exactly that.
 # Image tags are published by the ci workflow's publish-image job as
 # sha-<short>, only after build, lint and tests pass.
+# For first-round readiness, set the image to a build containing the #470
+# fix before applying (deploy/README.md). The sha-7cccb60 pin predates it.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -113,25 +115,18 @@ spec:
             - name: metrics
               containerPort: 9103
           readinessProbe:
-            # Same /healthz as the liveness probe below: the pod counts as
-            # Ready (and `kubectl rollout status` completes) only once a
-            # round has succeeded, so a rollout whose rounds fail from the
-            # start (rotated token, forge change) stays NotReady instead of
-            # reporting success. The bound counts from process start, so a
-            # healthy cold start passes within the first round; the initial
-            # delay and 10s period tolerate that, and a failing probe
-            # only holds the pod NotReady (the liveness probe does the restarting).
+            # /healthz returns 503 until a round succeeds, then whenever
+            # the last success is older than three pacing intervals.
             httpGet:
               path: /healthz
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            # Fails while the last fully successful round is older than three
-            # pacing intervals (docs/loop.md, Observability), so a hung or
-            # failing loop is restarted instead of sitting silent.
+            # Allow the first round three pacing intervals from startup.
+            # After a success, both probes use the same freshness bound.
             httpGet:
-              path: /healthz
+              path: /healthz?probe=liveness
               port: metrics
             periodSeconds: 30
           resources:
