@@ -29,6 +29,8 @@ bin/buzzsaw loop     --repo OWNER/REPO --profile hive     # unstick and queue fe
 
 `diagnose` also prints a waste table: runner minutes that produced no result, by class (unchanged scheduled runs on the same SHA, duplicate same-SHA triggers, reruns that stayed red, timed out jobs, cancelled jobs, wait or polling jobs holding a runner idle). Each job is counted in one class only, so the classes never sum above the total, and every row carries example run links and a fix hint. The GitHub adapter lists `pull_request` runs only, so `unchanged-schedule` is marked not observed (never a measured zero) and `duplicate-event` counts only same-SHA `pull_request` retriggers; the table and JSON (`observed`, `coverage`, `events_listed`) say so; classes above 5% of a workflow's minutes become recommendations that cite that evidence.
 
+`diagnose` takes two knobs that shape every rule: the docs-only analysis and the replay safety check read the last `--replay-prs` merged PRs (default 200), and no rule fires on fewer than `--min-samples` observations (default 5), so a thin window yields no recommendation rather than one resting on a coincidence.
+
 `diagnose` also ranks artifact storage on GitHub Actions: count and GB per workflow and per artifact name pattern, the retention-days distribution, uploads per head and per merged PR, and an estimated monthly storage cost. The `artifact-retention` rule fires on workflows whose median artifact retention is longer than `--retention-days` (default 7) and add up to at least 1 GB or 1000 artifacts. Release artifacts kept on purpose are excluded by `--artifact-allow` (glob patterns on workflow or artifact name, default `*release*`, env `BUZZSAW_ARTIFACT_ALLOW`); pass an empty value to disable the allowlist. Naming the workflow of artifacts from non-PR runs costs one API read per run, capped by `BUZZSAW_ARTIFACT_RUN_LOOKUPS` (default 50); a run whose metadata cannot be read leaves the workflow unnamed instead of failing the diagnosis. At most 50 pages (the 5000 newest artifacts) are read: when that limit is hit before the start of the window the report sets `truncated`, labels itself `estimate` and every count, GB and cost is a lower bound.
 
 `unstick` classifies why open PRs are not merging (infra-stale, own-trivial, real failure, conflict, needs-human) and plans paced batches; read-only by default, `--apply` runs only allowlisted actions behind a kill switch. See `docs/unstick.md`.
@@ -86,16 +88,20 @@ alert links its entry in [`runbooks/`](runbooks/) covering symptom, diagnosis
 and remediation. Operators without prometheus-operator find the same
 expressions in the runbooks, ready to paste into their own stack.
 
-The collection path for those metrics ships in the serve manifest: its pod
-template carries the standard `prometheus.io/scrape: "true"`,
-`prometheus.io/port: "8088"` and `prometheus.io/path: /metrics` annotations,
-so a collector that honors them (Prometheus with annotation-based pod
-discovery, and most cluster collectors) finds `/metrics` on port 8088, the
-same port as the API, with no extra setup. That path scrapes pods directly,
-not through the Service, so `BuzzsawReadyzFailing` keeps its target while
-the pod is unready. Clusters running the Prometheus Operator can instead
-select the `buzzsaw` Service with a ServiceMonitor on port `http` and path
-`/metrics`.
+The collection path for those metrics ships in the manifests: every pod
+template (serve, queue and loop) carries the standard
+`prometheus.io/scrape: "true"`, `prometheus.io/port` and
+`prometheus.io/path: /metrics` annotations, so a collector that honors them
+(Prometheus with annotation-based pod discovery, and most cluster
+collectors) finds each `/metrics` endpoint with no extra setup: serve on
+port 8088, the same port as the API, the queue on port 9102 and the loop on
+port 9103, both their `--metrics-addr` listeners. That path scrapes pods
+directly, not through the Service, so `BuzzsawReadyzFailing` keeps its
+target while the pod is unready. Clusters running the Prometheus Operator
+can instead select the `buzzsaw` Service with a ServiceMonitor on port
+`http` and path `/metrics`, the `buzzsaw-loop` Service with one on port
+`metrics`, or the queue pods with a PodMonitor on port `metrics` (the
+queue manifest ships no Service).
 
 ## More documentation
 
