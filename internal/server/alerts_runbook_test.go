@@ -100,11 +100,13 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // TestSoleSignalAlerts guards the rules for failures no other signal reports:
 // one stale repo among fresh ones, which /readyz does not show; a queue
 // merging without its review check, which ticks and /healthz do not show;
-// and a queue wedged under the shipped liveness probe, which restarts it
+// a queue wedged under the shipped liveness probe, which restarts it
 // after roughly 3 minutes and resets the stuck gauge before its 30 minute
 // bound can page, so only a count of past-bound samples across restarts
 // (with the 90 second /healthz bound, three times the default -poll 30s)
-// reports it.
+// reports it; and event log writes failing on a full or unwritable volume,
+// which ticks and rounds keep succeeding through, so every other alert and
+// the health endpoints stay green while the audit trail silently stops.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
@@ -112,6 +114,8 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
+		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
+		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 	} {
 		for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/" + tc.runbook} {
 			b, err := os.ReadFile(path)
