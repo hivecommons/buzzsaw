@@ -114,7 +114,11 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // green while the audit trail silently stops; and a loop acting on no
 // PRs because it cannot read them, which still succeeds every round, so
 // last_round_success_seconds, /healthz and the action counters all stay
-// green.
+// green; and best-effort panel enrichment lookups and capacity issue
+// filings failing, which the panel serves fresh through (state 1, /readyz
+// 200) while its scoreboard, coverage, issue links, review timings or the
+// forge filing go missing, so serve SLO objective 6 (docs/slo.md) pages
+// nobody without these rules.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
@@ -130,6 +134,8 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
+		{"serve.md", "sum by (repo, source) (increase(buzzsaw_panel_enrich_failures_total[30m])) > 0"},
+		{"serve.md", "sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0"},
 	} {
 		for _, path := range []string{"../../deploy/buzzsaw-alerts.yaml", "../../runbooks/" + tc.runbook} {
 			b, err := os.ReadFile(path)

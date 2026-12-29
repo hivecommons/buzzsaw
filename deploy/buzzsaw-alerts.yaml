@@ -93,6 +93,24 @@ spec:
             summary: Buzzsaw serve answers 5xx on a user-facing route
             description: A route outside /readyz answered 5xx in the last 10 minutes (a failed computation's 502, or a handler panic, which the instrument middleware records as a 500). /readyz is excluded because its 503 is deliberate and has its own alert.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawserve5xx
+        - alert: BuzzsawPanelEnrichFailures
+          expr: sum by (repo, source) (increase(buzzsaw_panel_enrich_failures_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw panel enrichment lookups are failing
+            description: Best-effort lookups for the labelled repo and source have failed in the last 30 minutes (a fine-grained token without the scope the source needs, or a mistyped BUZZSAW_HIVE_URL), so the panel stays fresh and serves without that data while every other alert stays green.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawpanelenrichfailures
+        - alert: BuzzsawCapacityFilingErrors
+          expr: sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw capacity issue-filing is failing
+            description: Capacity issue-filing attempts for the labelled repo are failing (an open, comment or recover write error, or filing enabled without a token), so a detected shortfall stays unreported on the forge; the filing failure is itself the loss of the reporting channel.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawcapacityfilingerrors
     - name: buzzsaw.queue
       rules:
         - alert: BuzzsawQueueTickErrors
