@@ -143,6 +143,15 @@ spec:
             summary: Buzzsaw queue holds PRs but has landed none for 6 hours
             description: The labelled lane holds admitted PRs while nothing has landed for 6 hours. Review waits are a benign cause; check the review gauges before acting.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueuemergesstalled
+        - alert: BuzzsawQueueEventLogErrors
+          expr: increase(buzzsaw_queue_event_log_errors_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw queue event log writes are failing
+            description: Writes to the -events audit trail are failing (a full or read-only events volume, or lost fsGroup permissions); ticks keep succeeding, so the audit trail has a hole and queue report under-reports the run.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/queue.md#buzzsawqueueeventlogerrors
     - name: buzzsaw.loop
       rules:
         - alert: BuzzsawLoopStale
@@ -172,3 +181,12 @@ spec:
             summary: Buzzsaw loop restarted with its guard state lost
             description: The loop started from a missing state file, so re-admit budgets, comment and action dedupe and the ledger were reset. The state file is probably not on a persistent volume.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopstatefreshstart
+        - alert: BuzzsawLoopEventLogErrors
+          expr: increase(buzzsaw_loop_event_log_errors_total[30m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw loop event log writes are failing
+            description: Writes to the --events log are failing (a full or read-only state volume, or lost fsGroup permissions); rounds keep succeeding, so the run's durable history has a hole in it.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/loop.md#buzzsawloopeventlogerrors

@@ -108,3 +108,45 @@ at the PVC mount and that the claim is bound.
 
 **Remediation.** Fix the volume so later restarts keep state. Watch
 re-admitted and commented PRs for duplicates until the budgets refill.
+
+## BuzzsawLoopEventLogErrors
+
+```promql
+increase(buzzsaw_loop_event_log_errors_total[30m]) > 0
+```
+
+**Symptom.** Writes to the `--events` log (`/state/events.jsonl` on the
+`buzzsaw-loop-state` claim in
+[`deploy/buzzsaw-loop.yaml`](../deploy/buzzsaw-loop.yaml)) have failed in the
+last 30 minutes. Rounds keep collecting and applying by design (a failed
+event write is counted, not propagated), so `BuzzsawLoopStale`,
+`BuzzsawLoopActionFailures` and `/healthz` all stay green while the run's
+durable history is under-recorded: the window's round and action events are
+missing from the log.
+
+**Diagnosis.** Every write failure is counted, and stderr carries the first
+one plus at most one per minute at error severity as
+`loop events: <error>`, naming the error. The cause is almost always the
+state volume, which holds the guard state file and the event log together,
+so check in order:
+
+- The claim is full or the volume read-only:
+  `kubectl -n <hive-namespace> get pvc buzzsaw-loop-state` and the pod's
+  events. The log rotates at 512 MiB with two old files kept, so it needs
+  1536 MiB at the cap; the 2Gi claim sizes with headroom, but a
+  resized-down claim, or a rotation failure that keeps writing the old file
+  past its cap, overflows it.
+- `buzzsaw_events_rotate_failures_total` on `/metrics` for a rotation
+  failure, which leaves writing in the old file and can precede these
+  errors.
+- The fsGroup permissions were lost (the PVC mounts root-owned; fsGroup
+  65532 lets the distroless nonroot user write to it), so the write fails
+  with a permission error while the volume looks healthy.
+
+**Remediation.** Fix the volume: grow the claim, remount it writable, or
+restore the fsGroup so the nonroot user can write again. Every event is
+written on its own, so the log resumes on its own once the path is writable
+(a permission or mount fix that needs a pod start takes
+`kubectl rollout restart deploy/buzzsaw-loop`). The missed window cannot be
+recovered from the log: re-derive it from the forge state (the PR and commit
+history of the window) after repair.

@@ -211,7 +211,8 @@ order:
   means lanes whose changes overlap conflict at integration; those PRs need
   a rebase or routing change, not a queue fix.
 - `buzzsaw_queue_event_log_errors_total` non-zero means the run's audit
-  trail has a hole in it and `queue report` under-reports; fix the volume,
+  trail has a hole in it and `queue report` under-reports; see
+  [BuzzsawQueueEventLogErrors](#buzzsawqueueeventlogerrors), fix the volume,
   then re-diagnose from the forge state.
 
 Then summarise the lane directly: `buzzsaw queue report -events queue.jsonl`
@@ -228,3 +229,46 @@ heads are reviewed). Red CI: fix or eject the failing PRs. Integration
 conflicts: rebase the conflicting lane's PRs. A queue that is genuinely
 wedged shows up as [BuzzsawQueueStuck](#buzzsawqueuestuck) first; use that
 runbook before touching this one.
+
+## BuzzsawQueueEventLogErrors
+
+```promql
+increase(buzzsaw_queue_event_log_errors_total[30m]) > 0
+```
+
+**Symptom.** Writes to the `-events` audit trail have failed in the last 30
+minutes. Ticks keep succeeding by design (a failed event write is counted,
+not propagated), so `BuzzsawQueueTickErrors`, `BuzzsawQueueStuck` and
+`/healthz` all stay green while the audit trail, the durable record of what
+the run did, stops: the missing window is absent from
+`buzzsaw queue report -events queue.jsonl`, and an incident review of the
+trail finds the hole only after the fact.
+
+**Diagnosis.** Every write failure is counted, and stderr carries the first
+one plus at most one per minute at error severity (leveled `key=value`
+lines; `BUZZSAW_LOG_LEVEL` sets the verbosity) as `<variant> events: <error>`,
+naming the variant (the lane, `live`, `integrate` or a shadow variant) and
+the error. The cause is almost always the events volume
+(`buzzsaw-queue-events` in the shipped manifest), so check in order:
+
+- The claim is full or the volume read-only:
+  `kubectl -n <hive-namespace> get pvc buzzsaw-queue-events` and the pod's
+  events. Rotation bounds the log to 1536 MiB against the 2Gi claim, but a
+  resized-down claim, or a rotation failure that keeps writing the old file
+  past its cap, overflows it.
+- `buzzsaw_events_rotate_failures_total` on `/metrics` for a rotation
+  failure, which leaves writing in the old file and can precede these
+  errors.
+- The fsGroup permissions were lost (the PVC mounts root-owned; fsGroup
+  65532 lets the distroless nonroot user write to it), so the write fails
+  with a permission error while the volume looks healthy.
+- `buzzsaw_queue_event_log_bytes_total` flat while PRs keep landing
+  confirms writes stopped.
+
+**Remediation.** Fix the volume: grow the claim, remount it writable, or
+restore the fsGroup so the nonroot user can write again. Every event is
+written on its own, so the log resumes on its own once the path is writable
+(a permission or mount fix that needs a pod start takes
+`kubectl rollout restart deploy/buzzsaw-queue`). The missed window cannot be
+recovered from the log: re-derive it from the forge state (the PR and commit
+history of the window) after repair, since `queue report` under-reports it.
