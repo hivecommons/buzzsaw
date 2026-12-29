@@ -202,6 +202,20 @@ spec:
           # (buzzsaw_queue_tick_errors_total and
           # buzzsaw_queue_last_tick_success_seconds carry the run's health
           # to the alert rules in deploy/buzzsaw-alerts.yaml).
+          readinessProbe:
+            # Same /healthz as the liveness probe below: the pod counts as
+            # Ready (and `kubectl rollout status` completes) only once a
+            # tick has succeeded, so a rollout whose ticks fail from the
+            # start (rotated token, forge change) stays NotReady instead of
+            # reporting success. The bound counts from process start, so a
+            # healthy cold start passes within the first tick; the initial
+            # delay and 10s period tolerate that, and a failing probe
+            # only holds the pod NotReady (the liveness probe does the restarting).
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
           livenessProbe:
             # A queue failing every tick (revoked token, forge outage) or a
             # hung loop fails this probe and is restarted instead of sitting

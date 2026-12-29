@@ -112,6 +112,20 @@ spec:
           ports:
             - name: metrics
               containerPort: 9103
+          readinessProbe:
+            # Same /healthz as the liveness probe below: the pod counts as
+            # Ready (and `kubectl rollout status` completes) only once a
+            # round has succeeded, so a rollout whose rounds fail from the
+            # start (rotated token, forge change) stays NotReady instead of
+            # reporting success. The bound counts from process start, so a
+            # healthy cold start passes within the first round; the initial
+            # delay and 10s period tolerate that, and a failing probe
+            # only holds the pod NotReady (the liveness probe does the restarting).
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
           livenessProbe:
             # Fails while the last fully successful round is older than three
             # pacing intervals (docs/loop.md, Observability), so a hung or

@@ -102,6 +102,27 @@ curl -fsS 'localhost:8088/v1/panel?repo=OWNER/REPO'
   background refresh (`BUZZSAW_PANEL_REFRESH`, default 10m) fills it in, and
   configured repos refresh from startup.
 
+For the queue and loop Deployments, forward the metrics port (9102 for
+the queue, 9103 for the loop) and check the same things:
+
+```sh
+kubectl -n <hive-namespace> port-forward deploy/buzzsaw-queue 9102:9102
+curl -fsS localhost:9102/healthz
+curl -fsS localhost:9102/metrics | grep -E 'buzzsaw_build_info|buzzsaw_queue_last_tick_success_seconds'
+kubectl -n <hive-namespace> port-forward deploy/buzzsaw-loop 9103:9103
+curl -fsS localhost:9103/healthz
+curl -fsS localhost:9103/metrics | grep -E 'buzzsaw_build_info|buzzsaw_loop_last_round_success_seconds'
+```
+
+- Both Deployments carry a `readinessProbe` on `/healthz`, so
+  `kubectl rollout status` completes only after a first successful tick
+  (queue) or round (loop). A pod stuck NotReady points at the token or the
+  forge, not the image.
+- `buzzsaw_build_info{version="<tag>"}` must match the pin you just set.
+- `buzzsaw_queue_last_tick_success_seconds` (queue) and
+  `buzzsaw_loop_last_round_success_seconds` (loop) should stay near the poll
+  or pacing interval rather than grow.
+
 Also confirm the running pod actually uses the new tag:
 
 ```sh
