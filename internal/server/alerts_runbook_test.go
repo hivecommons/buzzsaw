@@ -100,14 +100,18 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // TestSoleSignalAlerts guards the rules for failures no other signal reports:
 // one stale repo among fresh ones, which /readyz does not show; a queue
 // merging without its review check, which ticks and /healthz do not show;
-// and a queue wedged under the shipped liveness probe, which restarts it
+// a queue wedged under the shipped liveness probe, which restarts it
 // after roughly 3 minutes and resets the stuck gauge before its 30 minute
 // bound can page, so only a count of past-bound samples across restarts
 // (with the 90 second /healthz bound, three times the default -poll 30s)
-// reports it.
+// reports it; and a 5xx or handler panic on a user-facing route, which the
+// instrument middleware records into buzzsaw_http_requests_total (a panic
+// as a 500) but no other alert selects, so serve SLO objective 4
+// (docs/slo.md) pages nobody without this rule.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
+		{"serve.md", `sum by (route) (increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])) > 0`},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},

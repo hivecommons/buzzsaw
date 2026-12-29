@@ -74,6 +74,15 @@ spec:
             summary: Buzzsaw history store writes are failing
             description: Trend-store writes for the labelled repo are failing (full or read-only cache volume); its panels serve without the history section.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawhistorywriteerrors
+        - alert: BuzzsawServe5xx
+          expr: sum by (route) (increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Buzzsaw serve answers 5xx on a user-facing route
+            description: A route outside /readyz answered 5xx in the last 10 minutes (a failed computation's 502, or a handler panic, which the instrument middleware records as a 500). /readyz is excluded because its 503 is deliberate and has its own alert.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawserve5xx
     - name: buzzsaw.queue
       rules:
         - alert: BuzzsawQueueTickErrors
