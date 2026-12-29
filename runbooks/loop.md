@@ -139,9 +139,11 @@ which of the three it is:
   exposition carries no rate gauge of its own, so
   `BuzzsawGitHubRateExhausted` cannot catch a loop-side spent budget; this
   alert is what does.
-- any other text is a failed read (a revoked token, a forge outage); the
-  round report on stdout and the `--events` log name each unread PR and its
-  own cause, and the WARN line repeats only the first one.
+- any other text is a failed read (a revoked token, a forge outage). The
+  round report on stdout gives each unread PR's own cause in its route
+  `reason` (a queued, parked or newly ejected PR shows that state there
+  instead), and the WARN line repeats only the first cause. The `--events`
+  log does not list unread PRs.
 
 **Remediation.** Wait out the rate reset (the gauge drops to 0 on the next
 round that reads every PR), reduce the per-round budget (`--budget`,
