@@ -15,6 +15,23 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+// checkResult asserts one table-test row: either the wanted error, or the
+// wanted value with no error. It exists once so the two table tests below
+// do not duplicate the assertion block.
+func checkResult(t *testing.T, what string, got, want float64, err error, wantErr string) {
+	t.Helper()
+	switch {
+	case wantErr != "":
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("%s error = %v, want %q", what, err, wantErr)
+		}
+	case err != nil:
+		t.Fatalf("unexpected %s error: %v", what, err)
+	case got != want:
+		t.Fatalf("%s = %v, want %v", what, got, want)
+	}
+}
+
 func TestTotalCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -67,18 +84,7 @@ func TestTotalCoverage(t *testing.T) {
 				write(t, path, tc.profile)
 			}
 			got, err := totalCoverage(path)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("totalCoverage error = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Fatalf("totalCoverage = %v, want %v", got, tc.want)
-			}
+			checkResult(t, "totalCoverage", got, tc.want, err, tc.wantErr)
 		})
 	}
 }
@@ -102,18 +108,7 @@ func TestReadFloor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, path, tc.floor)
 			got, err := readFloor(path)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("readFloor error = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Fatalf("readFloor = %v, want %v", got, tc.want)
-			}
+			checkResult(t, "readFloor", got, tc.want, err, tc.wantErr)
 		})
 	}
 }
