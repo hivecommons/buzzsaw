@@ -255,10 +255,17 @@ contract, not by this rule.
   panels, and the `/metrics` exposition takes it too). The refresh cadence is
   `BUZZSAW_PANEL_REFRESH` (default 10m); a mean that spikes on that cadence
   points at contention rather than payload.
-- On `GET /v1/size` the computation is local and bounded by the query
-  parameters, so a slow `/v1/size` with a healthy `/v1/panel` points at the
-  capacity model's inputs rather than the panel cache; check what the request
-  carries (many repos or a long horizon) before suspecting serve.
+- `GET /v1/size` accepts neither repos nor a horizon: its only query inputs
+  are the scalar capacity-model tunables (`merges_per_year`, `tier`,
+  `peak_factor`, `heads_per_pr` and the other overrides listed in
+  [`docs/sizing-model.md`](../docs/sizing-model.md)), and `size.Compute` is
+  fixed-arity arithmetic over them, so the cost of a request does not depend
+  on what it carries — and the handler never takes the panel cache mutex. A
+  slow `/v1/size` alongside a healthy `/v1/panel` is therefore neither a
+  payload problem nor cache contention: the process itself is starved (CPU
+  contention from the background refresh or the sweep, GC pauses) or the
+  handler has regressed, so capture the log and file it against the
+  repository; no request-side or deployment knob changes the computation.
 
 **Remediation.** For a grown payload, cap what the panel carries: shorten
 `BUZZSAW_HISTORY_RETENTION`, serve fewer repos from one instance, or file the
