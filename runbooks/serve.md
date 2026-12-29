@@ -279,7 +279,11 @@ restart once the mean over the window drops below the threshold.
 ## BuzzsawPanelEnrichFailures
 
 ```promql
-sum by (repo, source) (increase(buzzsaw_panel_enrich_failures_total[30m])) > 0
+sum by (repo, source) (
+  (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+    unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+  or increase(buzzsaw_panel_enrich_failures_total[30m])
+) > 0
 ```
 
 **Symptom.** Best-effort enrichment lookups for the labelled repo and source
@@ -312,10 +316,12 @@ credential or setting at fault:
   `BUZZSAW_HIVE_URL` (with `BUZZSAW_HIVE_TOKEN` when set), so a mistyped or
   unreachable hive URL fails here and the clock stays on estimation.
 
-A series appears only once a lookup has failed, so an absent series means
-the lookup never failed; a flat counter whose panel still lacks the data
-means the lookup is skipped in that deployment (for example an adapter that
-does not list merges), not that it fails.
+A series appears only once a lookup has failed, and it appears at 1. The
+rule counts a series that is new in the last 30 minutes as a failure, so the
+first one pages too. An absent series means the lookup never failed; a flat
+counter whose panel still lacks the data means the lookup is skipped in that
+deployment (for example an adapter that does not list merges), not that it
+fails.
 
 **Remediation.** Fix the named credential or setting: widen the
 fine-grained token's scopes to cover the labelled source, correct

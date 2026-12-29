@@ -151,7 +151,11 @@ and on() (max(buzzsaw_queue_queued) > 0)`},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
-		{"serve.md", "sum by (repo, source) (increase(buzzsaw_panel_enrich_failures_total[30m])) > 0"},
+		{"serve.md", `sum by (repo, source) (
+  (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+    unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+  or increase(buzzsaw_panel_enrich_failures_total[30m])
+) > 0`},
 		{"serve.md", "sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0"},
 		{"unstick.md", "buzzsaw_unstick_last_round_success_seconds > 1200"},
 		{"unstick.md", "sum by (action) (increase(buzzsaw_unstick_action_failures_total[30m])) > 0"},
