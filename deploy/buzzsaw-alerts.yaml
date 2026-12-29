@@ -93,6 +93,31 @@ spec:
             summary: Buzzsaw serve answers 5xx on a user-facing route
             description: A route outside /readyz answered 5xx in the last 10 minutes (a failed computation's 502, or a handler panic, which the instrument middleware records as a 500). /readyz is excluded because its 503 is deliberate and has its own alert.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawserve5xx
+        - alert: BuzzsawPanelEnrichFailures
+          # A series appears only once a lookup has failed, so the first
+          # failure creates a counter at 1 and increase alone misses it.
+          expr: |
+            sum by (repo, source) (
+              (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+                unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+              or increase(buzzsaw_panel_enrich_failures_total[30m])
+            ) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw panel enrichment lookups are failing
+            description: A best-effort enrichment lookup (the labelled source) for the labelled repo is failing; the panel stays fresh but serves without that data (scoreboard, merge coverage, issue links, queue-merge marking or review timings). Typical causes are a token without the needed scopes or a mistyped BUZZSAW_HIVE_URL.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawpanelenrichfailures
+        - alert: BuzzsawCapacityFilingErrors
+          expr: sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Buzzsaw capacity issue filing is failing
+            description: Filing a capacity issue for the labelled repo failed (open, comment, recover, or no token), so a capacity shortfall goes unreported on the forge.
+            runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawcapacityfilingerrors
     - name: buzzsaw.queue
       rules:
         - alert: BuzzsawQueueTickErrors

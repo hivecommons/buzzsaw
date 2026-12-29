@@ -206,3 +206,60 @@ restart to clear: the alert resolves once no new 5xx lands in the window.
 For a `panic` line, capture the log (the stack trace and the panic value)
 and file it against the repository, because no remediation on the deployment
 side removes a handler bug.
+
+## BuzzsawPanelEnrichFailures
+
+```promql
+sum by (repo, source) (
+  (last_over_time(buzzsaw_panel_enrich_failures_total[30m])
+    unless present_over_time(buzzsaw_panel_enrich_failures_total[30m] offset 30m))
+  or increase(buzzsaw_panel_enrich_failures_total[30m])
+) > 0
+```
+
+**Symptom.** A best-effort enrichment lookup for the labelled repo has been
+failing for more than 15 minutes. The panel stays fresh
+(`buzzsaw_panel_state` is 1), so [BuzzsawPanelStale](#buzzsawpanelstale) and
+[BuzzsawReadyzFailing](#buzzsawreadyzfailing) stay green, but it serves
+without the data the `source` label names: `issues` (issue links),
+`merged_prs` (the scoreboard), `merged_count` (merge coverage),
+`queue_merged` (queue-merge marking) or `review_timings`.
+
+A series appears only once a lookup has failed, so the first failure creates
+a counter at 1. The rule checks for a series that appeared in the last 30
+minutes and was absent in the preceding 30 minutes; for an existing series,
+`increase` catches new failures and lets the alert clear when the counter
+stays flat.
+
+**Diagnosis.** Run `kubectl -n <hive-namespace> logs deploy/buzzsaw` and
+look for the warning lines that name the failed lookup and its error. The
+usual causes are a fine-grained token without the scopes the source needs, a
+mistyped `BUZZSAW_HIVE_URL`, or a spent rate budget (see
+[BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted)).
+
+**Remediation.** Fix the named cause: grant the token the missing scopes or
+correct `BUZZSAW_HIVE_URL`, then restart the deployment to pick up the
+change. The counter needs no reset; the alert resolves once no new failure
+lands in the window.
+
+## BuzzsawCapacityFilingErrors
+
+```promql
+sum by (repo) (increase(buzzsaw_capacity_filing_errors_total[30m])) > 0
+```
+
+**Symptom.** Filing a capacity issue for the labelled repo has failed
+repeatedly for more than 15 minutes. Each failed attempt (open, comment,
+recover, or no token) leaves a capacity shortfall unreported on the forge,
+and the filing failure is itself the loss of the reporting channel, so
+nothing else notices.
+
+**Diagnosis.** Run `kubectl -n <hive-namespace> logs deploy/buzzsaw` and
+look for the capacity filing error lines, which name the step that failed.
+Check that a token is configured, that it may create and comment on issues
+in the repo, and that the rate budget is not spent (see
+[BuzzsawGitHubRateExhausted](#buzzsawgithubrateexhausted)).
+
+**Remediation.** Fix the named cause, then confirm the counter stops
+growing. Until it does, read the capacity figures from the panel directly,
+because no issue will report a shortfall.
