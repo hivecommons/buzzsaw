@@ -186,7 +186,9 @@ func TestListRunsConclusionMapping(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := &recorded{}
 			srv := tektonServer(t, rec,
-				func(string) (string, string) { return pipelineRunFixture("pr-1", "2026-12-20T10:00:00Z", triggerParams, "", tt.conditions), "" },
+				func(string) (string, string) {
+					return pipelineRunFixture("pr-1", "2026-12-20T10:00:00Z", triggerParams, "", tt.conditions), ""
+				},
 				func(string) string { return "" })
 			ad := testAdapter(t, srv, nil)
 			runs, err := ad.ListRuns(context.Background(), ci.Query{})
@@ -215,10 +217,12 @@ func TestListRunsConclusionMapping(t *testing.T) {
 func TestListRunsMatrixTaskRuns(t *testing.T) {
 	trs := taskRunFixture("pr-1-build-0", "build", "2026-12-20T10:00:10Z", "2026-12-20T10:00:20Z", "2026-12-20T10:01:20Z", succeededTrue) + "," +
 		taskRunFixture("pr-1-build-1", "build", "2026-12-20T10:00:10Z", "2026-12-20T10:00:21Z", "2026-12-20T10:02:21Z", succeededTrue) + "," +
-		`{"metadata":{"name":"pr-1-standalone","namespace":"ci","creationTimestamp":"2026-12-20T10:00:10Z","labels":{` + labelPipelineRun + `:"pr-1"}},"spec":{"taskRef":{"name":"lint"}},"status":{"startTime":"2026-12-20T10:00:30Z","completionTime":"2026-12-20T10:01:30Z","conditions":[` + succeededTrue + `]}}`
+		`{"metadata":{"name":"pr-1-standalone","namespace":"ci","creationTimestamp":"2026-12-20T10:00:10Z","labels":{"` + labelPipelineRun + `":"pr-1"}},"spec":{"taskRef":{"name":"lint"}},"status":{"startTime":"2026-12-20T10:00:30Z","completionTime":"2026-12-20T10:01:30Z","conditions":[` + succeededTrue + `]}}`
 	rec := &recorded{}
 	srv := tektonServer(t, rec,
-		func(string) (string, string) { return pipelineRunFixture("pr-1", "2026-12-20T10:00:00Z", triggerParams, "", succeededTrue), "" },
+		func(string) (string, string) {
+			return pipelineRunFixture("pr-1", "2026-12-20T10:00:00Z", triggerParams, "", succeededTrue), ""
+		},
 		func(string) string { return trs })
 	ad := testAdapter(t, srv, nil)
 	runs, err := ad.ListRuns(context.Background(), ci.Query{})
@@ -305,7 +309,9 @@ func TestListRunsPacLabels(t *testing.T) {
 func TestListRunsUnmarkedRepoKept(t *testing.T) {
 	rec := &recorded{}
 	srv := tektonServer(t, rec,
-		func(string) (string, string) { return pipelineRunFixture("pr-manual", "2026-12-20T10:00:00Z", `{"name":"prs","value":"7"}`, "", succeededTrue), "" },
+		func(string) (string, string) {
+			return pipelineRunFixture("pr-manual", "2026-12-20T10:00:00Z", `{"name":"prs","value":"7"}`, "", succeededTrue), ""
+		},
 		func(string) string { return "" })
 	ad := testAdapter(t, srv, nil)
 	runs, err := ad.ListRuns(context.Background(), ci.Query{})
@@ -415,11 +421,16 @@ func TestListRunsPagination(t *testing.T) {
 }
 
 // TestListRunsRetries pins that a 5xx response is retried and a persistent
-// one gives up with the attempt count.
+// one gives up with the attempt count. Only the PipelineRun list is counted:
+// a successful listing also fetches the TaskRun list of every kept run.
 func TestListRunsRetries(t *testing.T) {
 	var requests int
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/"+resourcePipelineRuns) {
+			fmt.Fprint(w, listBody("", ""))
+			return
+		}
 		mu.Lock()
 		requests++
 		n := requests
@@ -437,7 +448,7 @@ func TestListRunsRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(runs) != 1 || requests != 2 {
-		t.Fatalf("retried listing off: %d runs, %d requests", len(runs), requests)
+		t.Fatalf("retried listing off: %d runs, %d PipelineRun list requests", len(runs), requests)
 	}
 
 	alwaysDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

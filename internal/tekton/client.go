@@ -103,7 +103,7 @@ func list[T any](ctx context.Context, c *client, namespace, resource string, max
 	var out []T
 	for page := 0; page < maxPages; page++ {
 		var d struct {
-			Items []T `json:"items"`
+			Items    []T `json:"items"`
 			Metadata struct {
 				Continue string `json:"continue"`
 			} `json:"metadata"`

@@ -248,7 +248,7 @@ func (a *Adapter) ListRuns(ctx context.Context, q ci.Query) ([]ci.Run, error) {
 			// must not kill the process; it flows out as this slot's error.
 			defer panics.Recover(&errs[i], "task runs for "+kept[i].Metadata.Name)
 			trs, err := list[taskRun](ctx, a.cl, a.ns, resourceTaskRuns, defaultPages, url.Values{
-				labelPipelineRun: {kept[i].Metadata.Name},
+				"labelSelector": {labelPipelineRun + "=" + kept[i].Metadata.Name},
 			})
 			if err != nil {
 				errs[i] = err
