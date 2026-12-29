@@ -111,7 +111,11 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
 		{"serve.md", "buzzsaw_panel_state == 2"},
-		{"serve.md", `sum by (route) (increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])) > 0`},
+		{"serve.md", `sum by (route) (
+  (last_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+    unless present_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m] offset 10m))
+  or increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+) > 0`},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
@@ -122,7 +126,8 @@ func TestSoleSignalAlerts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(b), tc.expr) {
+			// YAML indents multiline expressions further than the runbook.
+			if !strings.Contains(strings.Join(strings.Fields(string(b)), " "), strings.Join(strings.Fields(tc.expr), " ")) {
 				t.Errorf("%s: missing %q", path, tc.expr)
 			}
 		}

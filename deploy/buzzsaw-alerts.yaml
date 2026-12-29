@@ -75,7 +75,14 @@ spec:
             description: Trend-store writes for the labelled repo are failing (full or read-only cache volume); its panels serve without the history section.
             runbook_url: https://github.com/hivecommons/buzzsaw/blob/main/runbooks/serve.md#buzzsawhistorywriteerrors
         - alert: BuzzsawServe5xx
-          expr: sum by (route) (increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])) > 0
+          # The first 5xx creates a counter at 1, so increase alone misses it.
+          # Check for a new series before grouping, then use increase for repeats.
+          expr: |
+            sum by (route) (
+              (last_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+                unless present_over_time(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m] offset 10m))
+              or increase(buzzsaw_http_requests_total{code=~"5..",route!="GET /readyz"}[10m])
+            ) > 0
           for: 5m
           labels:
             severity: critical
