@@ -13,6 +13,8 @@ Override the token variable with `--token-env`. Self-hosted instances: pass `--a
 
 On GitHub the two command groups read different token variables. The queue commands (`queue run`, `queue shadow`, `queue report`) read `GITHUB_TOKEN` by default, and `--token-env` overrides it. `unstick`, `loop`, `measure`, `diagnose` and `serve` instead resolve their token from `GH_TOKEN`, then `gh auth token`, and never read `GITHUB_TOKEN`; `GITHUB_TOKEN` is also stripped from the environment passed to `gh`, so `gh` falls back to its stored credentials (`serve` checks `BUZZSAW_CAPACITY_TOKEN` first for issue filing, see [capacity-detection.md](capacity-detection.md)). `export GH_TOKEN=$(gh auth token)`, as the README quickstart does, covers the second group only: the queue commands have no `GH_TOKEN` or `gh auth token` fallback and call the API unauthenticated when `GITHUB_TOKEN` is unset, so also `export GITHUB_TOKEN=$GH_TOKEN` or pass `--token-env GH_TOKEN`.
 
+One exception: on the `tekton` adapter, `measure`, `diagnose` and `serve` read PR state from the forge that hosts the repository, selected with `--pr-source` (default `github`, which keeps the `GH_TOKEN` resolution above). With `--pr-source forgejo` or `gitea` they read `FORGEJO_TOKEN` or `GITEA_TOKEN` (`--token-env` overrides it, `--api-url` or `BUZZSAW_FORGE_URL` names the host) and need no GitHub token at all.
+
 ## Forgejo and Gitea
 
 ```
@@ -72,4 +74,4 @@ What is not covered: gitlab.com itself (needs a credentialed account and a dispo
 
 ## Limits
 
-`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` are GitHub only; other forges are rejected with a clear error. The loop needs a forge adapter that can label PRs, and only the GitHub adapter implements that.
+`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` are GitHub only; other forges are rejected with a clear error. The loop needs a forge adapter that can label PRs, and only the GitHub adapter implements that. The same holds for serve's `/v1/unstick` and `/v1/loop` endpoints, which read the GitHub forge even when serve measures a Tekton source whose PR state comes from another forge.
