@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,14 +30,15 @@ type fakeForge struct {
 
 func (f *fakeForge) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v1")
 		f.mu.Lock()
-		f.served = append(f.served, r.URL.Path+"?"+r.URL.RawQuery)
+		f.served = append(f.served, path+"?"+r.URL.RawQuery)
 		f.auth = r.Header.Get("Authorization")
 		f.mu.Unlock()
 		switch {
-		case r.URL.Path == "/repos/o/r/pulls/7":
+		case path == "/repos/o/r/pulls/7":
 			fmt.Fprint(w, f.pull)
-		case r.URL.Path == "/repos/o/r/pulls/7/files":
+		case path == "/repos/o/r/pulls/7/files":
 			q := r.URL.Query()
 			if q.Get("limit") != "50" {
 				t.Errorf("files page limit = %q, want 50", q.Get("limit"))
@@ -66,16 +68,21 @@ func (f *fakeForge) handler(t *testing.T) http.Handler {
 	})
 }
 
-func (f *fakeForge) requests() []string {
+// snapshot reads the fake's recorded state under its lock.
+func (f *fakeForge) snapshot() (served []string, auth string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]string(nil), f.served...)
+	return slices.Clone(f.served), f.auth
+}
+
+func (f *fakeForge) requests() []string {
+	served, _ := f.snapshot()
+	return served
 }
 
 func (f *fakeForge) authorization() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.auth
+	_, auth := f.snapshot()
+	return auth
 }
 
 // TestPullRequest table-tests merged state: a merged PR, a closed unmerged
@@ -163,8 +170,8 @@ func TestPullRequestFiles(t *testing.T) {
 	if len(files) != 120 {
 		t.Fatalf("cached read returned %d files, want 120", len(files))
 	}
-	if got := len(f.requests()); got != 4 {
-		t.Errorf("%d API reads after two calls, want 4 (three pages, then the cache)", got)
+	if got := len(f.requests()); got != 3 {
+		t.Errorf("%d API reads after two calls, want 3 (three pages, then the cache)", got)
 	}
 }
 
@@ -172,8 +179,13 @@ func TestPullRequestFiles(t *testing.T) {
 // with the forge named.
 func TestNewRequiresBaseURL(t *testing.T) {
 	_, err := New(Config{Kind: "gitea", Repo: "o/r"})
-	if err == nil || !strings.Contains(err.Error(), "gitea") || !strings.Contains(err.Error(), "API base URL") {
-		t.Fatalf("err = %v, want the missing API base URL named for gitea", err)
+	if err == nil {
+		t.Fatal("want an error naming the missing API base URL")
+	}
+	for _, want := range []string{"gitea", "API base URL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want %q named", err, want)
+		}
 	}
 }
 

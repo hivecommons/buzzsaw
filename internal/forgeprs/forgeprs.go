@@ -172,7 +172,7 @@ func (s *Source) files(ctx context.Context, number int) ([]string, error) {
 }
 
 // get reads one API path into out.
-func (s *Source) get(ctx context.Context, path string, out any) error {
-	_, err := s.api.Do(ctx, http.MethodGet, path, nil, out)
-	return err
+func (s *Source) get(ctx context.Context, path string, out any) (err error) {
+	_, err = s.api.Do(ctx, http.MethodGet, path, nil, out)
+	return
 }
