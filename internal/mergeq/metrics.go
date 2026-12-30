@@ -142,6 +142,7 @@ var families = []family{
 	{"review_oldest_wait_seconds", "gauge", "Longest current wait for reviews (measured).", func(s Snapshot) float64 { return s.ReviewOldestWait.Seconds() }},
 	{"oldest_wait_seconds", "gauge", "Age of the oldest waiting PR.", func(s Snapshot) float64 { return s.OldestWait.Seconds() }},
 	{"tick_errors_total", "counter", tickErrorsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickErrors) }},
+	{"tick_panics_total", "counter", tickPanicsHelp, func(s Snapshot) float64 { return float64(s.Stats.TickPanics) }},
 	{"events_total", "counter", "Events written to the event log (measured).", func(s Snapshot) float64 { return float64(s.EventLogWrites) }},
 	{"event_log_bytes_total", "counter", "Bytes written to the event log (measured), so its growth rate is visible from a scrape.", func(s Snapshot) float64 { return float64(s.EventLogBytes) }},
 	{"event_log_errors_total", "counter", "Event log writes that failed; the audit trail stopped, so queue report under-reports the run.", func(s Snapshot) float64 { return float64(s.EventLogErrors) }},
@@ -162,6 +163,7 @@ var forgeFamilies = []family{
 	{"forge_not_found_exhausted_total", "counter", "Refusal retry budgets spent: a 404 still returned after the last retry, a tick error (Forgejo, Gitea), or a mergeability poll budget spent (GitLab).", func(s Snapshot) float64 { return float64(s.ForgeRetries.NotFoundExhausted) }},
 	{"forge_unnumbered_pulls_total", "counter", "Pull request creations answered without a number and recovered by lookup.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Unnumbered) }},
 	{"forge_reused_pulls_total", "counter", "Scratch pull requests found already open and merged instead of recreated.", func(s Snapshot) float64 { return float64(s.ForgeRetries.Reused) }},
+	{"forge_cleanup_errors_total", "counter", "Temp ref deletes that failed while rolling back a failed batch build inside the adapter; the ref stays on the host until it is deleted by hand.", func(s Snapshot) float64 { return float64(s.ForgeRetries.CleanupErrors) }},
 }
 
 // rateFamilies are the adapter's request budget, adapter-wide like the retry
