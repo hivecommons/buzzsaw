@@ -49,6 +49,11 @@ failure. Adjacent counters narrow it down:
 - `buzzsaw_queue_trigger_errors_total` counts CI dispatches that failed; the
   temp branch is deleted and the batch rebuilt on a later tick, so a few are
   tolerable, a steady climb is not.
+- `buzzsaw_queue_tick_panics_total{lane}` counts recovered panics in a
+  lane's tick: a bug, not a forge failure, and not counted in
+  `tick_errors_total`. An intermittent panic never ages the last-success
+  gauge, so this counter is the only series that shows it. Report it with
+  the stack from the log.
 - `buzzsaw_queue_integrate_tick_panics_total` (with `-integrate`) counts
   recovered panics in the integration lane's tick: a bug, not a forge
   failure. A panic unwinds past the error recording, so it never reaches
@@ -380,6 +385,46 @@ needed. The window the failures cover is missing from the trail for good:
 re-derive what landed in it from the forge state (merged PRs, their labels
 and check runs) rather than `queue report`, and note the gap in any
 incident review that reads the trail.
+
+## BuzzsawQueueLandCommentErrors
+
+```promql
+sum by (lane) (increase(buzzsaw_queue_land_comment_errors_total[30m])) > 0
+```
+
+**Symptom.** Merge notice comments on landed PRs have been failing to post
+for more than 15 minutes. A landing is a fast-forward of the base branch,
+not a PR merge, so the "Merged by buzzsaw queue in <sha>." comment is the
+only trace the queue leaves on a PR; while this counter climbs, PRs keep
+landing (`buzzsaw_queue_landed_total` rises), ticks keep succeeding and
+`/healthz` keeps answering 200, so every other queue alert stays green and
+each merged PR from the window carries no record of how or why it merged.
+
+**Diagnosis.** A failed notice does not roll the landing back: the base
+branch already moved, so the failure is only counted and logged. stderr
+carries one line per lost notice at error severity
+(`<variant> merge notice on PR #<number>: <error>`), the event log records
+a `comment` event with ok false next to the land event of its batch, and
+`queue report` folds the window into its "Comments lost" column, so all
+three name the affected PRs. The causes are the comment write itself, not
+the merge:
+
+- Token scope: the queue's token lost the pull-request comment write
+  permission (a permissions change on the bot or GitHub App behind
+  `-app-key-file`). Every landing on every lane loses its notice while
+  merges keep succeeding.
+- Forge side: the comment API failing (an outage, or a rate limit; a
+  spent budget also shows in `buzzsaw_queue_forge_rate_remaining` and
+  pages as [BuzzsawGitHubRateExhausted](serve.md#buzzsawgithubrateexhausted)
+  before it reaches here).
+
+**Remediation.** Restore the token's comment write scope, or wait out the
+forge outage; notices recover on their own on the next landings, no
+restart needed. The PRs merged inside the window keep no notice for good:
+the event log's failed `comment` events and the "Comments lost" column of
+`queue report` name them, so post the notice on each by hand (the batch's
+land event carries the short sha) or note the gap in review when the
+merge's provenance matters.
 
 ## BuzzsawEventLogRotateFailures
 
