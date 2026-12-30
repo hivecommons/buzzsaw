@@ -180,7 +180,7 @@ jobs:
             echo
             echo "Whoever can move an upstream tag controls what CI runs on every pull request, so re-pin each image to the digest its tag points at now. When the move is a version bump, update the tested-version table in \`docs/forges.md\` together with the pin, and prefer upstream release lines still in security maintenance."
           } > "$bodyfile"
-          existing="$(gh issue list --state open --limit 100 --json number,title \
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --json number,title \
             --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$bodyfile"
