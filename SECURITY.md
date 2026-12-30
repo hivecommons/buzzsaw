@@ -15,3 +15,7 @@ That read scope is enough for the default configuration. Enabling capacity issue
 ## Published images
 
 The `publish-image` job of the `ci` workflow publishes `ghcr.io/hivecommons/buzzsaw` with provenance and SBOM attestations (`docker buildx build --provenance=mode=max --sbom=true`), and scans the pushed image with trivy before finishing, failing on fixable critical CVEs. To verify a tag yourself, check its attestations and source revision with `docker buildx imagetools inspect ghcr.io/hivecommons/buzzsaw:<tag>`, and scan the digest it reports with `trivy image ghcr.io/hivecommons/buzzsaw@sha256:<digest>`.
+
+## CI images
+
+Every third-party container image the CI workflows run (the live-test forge hosts and the trivy scanner) is pinned by digest, `name:tag@sha256:...` in `ci.yml` and `live.yml`, so whoever can move an upstream tag cannot change what runs on pull requests without the change appearing in a reviewed diff. Dependabot's docker ecosystem covers only the `Dockerfile`; the scheduled `pin-check` workflow re-resolves each pinned tag and opens an issue when a pin no longer matches, so drift is surfaced rather than silently followed.
