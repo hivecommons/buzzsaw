@@ -211,7 +211,7 @@ jobs:
             fi
             sleep $((attempt * 10))
           done
-          docker run -d --name forge -p 127.0.0.1:3000:3000 \
+          docker run -d --name forge -p 3000:3000 \
             -e ${{ matrix.envprefix }}__security__INSTALL_LOCK=true \
             -e ${{ matrix.envprefix }}__database__DB_TYPE=sqlite3 \
             -e ${{ matrix.envprefix }}__server__ROOT_URL=http://localhost:3000/ \
