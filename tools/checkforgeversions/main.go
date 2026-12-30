@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -304,8 +305,22 @@ func forgejoMaintained(client *http.Client) ([]maintainedLine, error) {
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("no Latest or LTS version label found on %s; the page changed and this parser needs updating", forgejoDocsURL)
 	}
-	sort.Slice(lines, func(i, j int) bool { return lines[j].line.less(lines[i].line) })
+	newestFirst(lines)
 	return lines, nil
+}
+
+// newestFirst orders the maintained lines with the newest release train
+// first, the order reports list them in.
+func newestFirst(lines []maintainedLine) {
+	slices.SortFunc(lines, func(a, b maintainedLine) int {
+		switch {
+		case b.line.less(a.line):
+			return -1
+		case a.line.less(b.line):
+			return 1
+		}
+		return 0
+	})
 }
 
 // giteaRelease is one entry of the Gitea releases API.

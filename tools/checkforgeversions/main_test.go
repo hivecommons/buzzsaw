@@ -76,15 +76,17 @@ func writeWorkflows(t *testing.T, forgejo, gitea, gitlab string) string {
 	if gitea != "" {
 		ci += "            image: docker.io/gitea/gitea:" + gitea + "@sha256:33bc0c980fc8e4b4760f14b4c0beeed6c0539127f8c14d7b1a474091b54b2605\n"
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ci.yml"), []byte("jobs:\n  forge-live:\n"+ci), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	live := ""
 	if gitlab != "" {
 		live = "            gitlab/gitlab-ce:" + gitlab + "@sha256:1479c25f46fd57b3aee2f4075180b8d12545f4675c160f5f2d30ca07f8e027ed\n"
 	}
-	if err := os.WriteFile(filepath.Join(dir, "live.yml"), []byte("jobs:\n  gitlab-live:\n"+live), 0o644); err != nil {
-		t.Fatal(err)
+	for name, content := range map[string]string{
+		"ci.yml":   "jobs:\n  forge-live:\n" + ci,
+		"live.yml": "jobs:\n  gitlab-live:\n" + live,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root
 }
@@ -116,11 +118,10 @@ func TestParseLine(t *testing.T) {
 		{"19.6.4-ce.0", versionLine{major: 19, minor: 6, hasMinor: true}},
 	} {
 		got, err := parseLine(tc.in)
-		if err != nil {
+		switch {
+		case err != nil:
 			t.Errorf("parseLine(%q): %v", tc.in, err)
-			continue
-		}
-		if got != tc.want {
+		case got != tc.want:
 			t.Errorf("parseLine(%q) = %+v, want %+v", tc.in, got, tc.want)
 		}
 	}
@@ -185,6 +186,11 @@ func TestWorkflowPins(t *testing.T) {
 	}
 }
 
+// expectedLine builds one expected entry for the parser tables below.
+func expectedLine(major, minor int, note string) maintainedLine {
+	return maintainedLine{line: versionLine{major: major, minor: minor, hasMinor: true}, note: note}
+}
+
 func TestMaintainedLines(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -197,8 +203,8 @@ func TestMaintainedLines(t *testing.T) {
 			fixture: "forgejo-docs.html",
 			fetch:   forgejoMaintained,
 			want: []maintainedLine{
-				{line: versionLine{major: 17, minor: 0, hasMinor: true}, note: "latest"},
-				{line: versionLine{major: 15, minor: 0, hasMinor: true}, note: "lts"},
+				expectedLine(17, 0, "latest"),
+				expectedLine(15, 0, "lts"),
 			},
 		},
 		{
@@ -206,8 +212,8 @@ func TestMaintainedLines(t *testing.T) {
 			fixture: "gitea-releases.json",
 			fetch:   giteaMaintained,
 			want: []maintainedLine{
-				{line: versionLine{major: 29, minor: 0, hasMinor: true}, note: "current"},
-				{line: versionLine{major: 28, minor: 5, hasMinor: true}, note: "previous"},
+				expectedLine(29, 0, "current"),
+				expectedLine(28, 5, "previous"),
 			},
 		},
 		{
@@ -215,9 +221,9 @@ func TestMaintainedLines(t *testing.T) {
 			fixture: "gitlab-policy.html",
 			fetch:   gitlabMaintained,
 			want: []maintainedLine{
-				{line: versionLine{major: 19, minor: 7, hasMinor: true}, note: "bug and security fixes"},
-				{line: versionLine{major: 19, minor: 6, hasMinor: true}, note: "security fixes"},
-				{line: versionLine{major: 19, minor: 5, hasMinor: true}, note: "security fixes"},
+				expectedLine(19, 7, "bug and security fixes"),
+				expectedLine(19, 6, "security fixes"),
+				expectedLine(19, 5, "security fixes"),
 			},
 		},
 	} {
@@ -343,9 +349,7 @@ func TestRun(t *testing.T) {
 }
 
 func TestRunUnreachableUpstream(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
+	srv := httptest.NewServer(http.HandlerFunc(forbid))
 	t.Cleanup(srv.Close)
 	serveUpstreams(t, srv.URL, srv.URL, srv.URL)
 	root := writeWorkflows(t, "15", "29", "19.6.4-ce.0")
@@ -353,4 +357,10 @@ func TestRunUnreachableUpstream(t *testing.T) {
 	if status := run(root, "", &out, &errOut); status != 1 {
 		t.Fatalf("run() = %d, want 1; output:\n%s%s", status, out.String(), errOut.String())
 	}
+}
+
+// forbid answers every request with HTTP 403, standing in for an upstream
+// host the check cannot read.
+func forbid(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusForbidden)
 }
