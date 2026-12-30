@@ -33,6 +33,11 @@ const (
 	// token, so an unbounded value lets one request pin the request timeout
 	// and drain the shared rate limit. Twice the adapter default of 50.
 	maxPagesCap = 100
+	// replayPRsCap bounds the client-controlled replay_prs parameter. Every
+	// replayed PR costs one PullRequestFiles call on the server token, so an
+	// unbounded value lets one unauthenticated request spend the shared rate
+	// budget the same way max_pages does. Twice DefaultReplayPRs (200).
+	replayPRsCap = 400
 )
 
 // drainTimeout is the budget in-flight requests get to finish once Serve
@@ -158,7 +163,7 @@ func New(b Backend, opts ...Option) http.Handler {
 			return
 		}
 		var opts diagnose.Options
-		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+		if opts.ReplayPRs, err = replayPRsParam(q); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
@@ -192,7 +197,7 @@ func New(b Backend, opts ...Option) http.Handler {
 			return
 		}
 		var opts diagnose.Options
-		if opts.ReplayPRs, err = intParam(q, "replay_prs"); err != nil {
+		if opts.ReplayPRs, err = replayPRsParam(q); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
@@ -315,6 +320,21 @@ func intParam(q url.Values, name string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("invalid %s %q", name, v)
+	}
+	return n, nil
+}
+
+// replayPRsParam reads replay_prs with the intParam shape and bounds it at
+// replayPRsCap, the same guard maxPagesCap gives max_pages: each replayed PR
+// is a GitHub API call on the server token, so the cap keeps one request
+// inside the documented per-request budget.
+func replayPRsParam(q url.Values) (int, error) {
+	n, err := intParam(q, "replay_prs")
+	if err != nil {
+		return 0, err
+	}
+	if n > replayPRsCap {
+		return 0, fmt.Errorf("replay_prs must be at most %d", replayPRsCap)
 	}
 	return n, nil
 }
