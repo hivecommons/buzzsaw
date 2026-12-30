@@ -461,7 +461,8 @@ func TestMetricsExportsGithubRetries(t *testing.T) {
 
 // TestMetricsExportsDiskCacheStats covers the /metrics wiring: once a disk
 // cache has been used, the hit and miss counters appear per surface (a
-// closed label set) together with the label-free entry and byte gauges, in
+// closed label set) together with the eviction counters per cap that fired
+// (another closed label set) and the label-free entry and byte gauges, in
 // an exposition that stays valid. The counters are process-wide, so the
 // series values are parsed and compared, not matched exactly.
 func TestMetricsExportsDiskCacheStats(t *testing.T) {
@@ -484,6 +485,17 @@ func TestMetricsExportsDiskCacheStats(t *testing.T) {
 		}
 		if n, err := strconv.Atoi(m[1]); err != nil || n < 1 {
 			t.Errorf("%s = %s, want at least 1", family, m[1])
+		}
+	}
+	// Both caps are always present once the cache family is active, so a
+	// rule can watch the byte budget work from the first scrape.
+	for _, reason := range []string{"bytes", "entries"} {
+		m := regexp.MustCompile(`(?m)^buzzsaw_cache_evictions_total\{reason="` + reason + `"\} (\d+)$`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("buzzsaw_cache_evictions_total{reason=%q} series missing:\n%s", reason, body)
+		}
+		if n, err := strconv.Atoi(m[1]); err != nil || n < 0 {
+			t.Errorf("buzzsaw_cache_evictions_total{reason=%q} = %s, want a count", reason, m[1])
 		}
 	}
 	for _, gauge := range []struct {
