@@ -63,21 +63,39 @@ type Decision struct {
 	Reason   string
 }
 
+// insufficientData reports whether the detector declines to judge the
+// observation, and why. Step returns the cause in its decision reason and
+// Manager.status shares the same gate, so the panel never reports ok where
+// the detector took no action. Not insufficient: enough recent samples, an
+// idle queue (recovery needs no wait samples) and a queue at or over the
+// queued threshold (the queue-stuck trigger needs none either).
+func insufficientData(o Observation, cfg Config) (bool, string) {
+	if o.Recent != nil && o.Recent.N >= cfg.MinSamples {
+		return false, ""
+	}
+	if !o.PendingKnown {
+		return true, "no queue samples and the live queue was not read"
+	}
+	if o.Queued == 0 || o.Queued >= cfg.QueuedThreshold {
+		return false, ""
+	}
+	return true, "too few queue samples to judge"
+}
+
 // Step advances the state with one observation and returns the action wanted.
 // It changes timers and Active only; the manager records the issue and comment
 // times once the forge call has succeeded, so a failed write is retried.
 func Step(st *State, o Observation, cfg Config, now time.Time) Decision {
 	st.Version, st.LastTick = stateVersion, now
+	if bad, cause := insufficientData(o, cfg); bad {
+		st.BreachSince, st.RecoverSince = time.Time{}, time.Time{}
+		if !o.PendingKnown {
+			st.RunningBaseline = nil
+		}
+		return Decision{Reason: "insufficient data: " + cause}
+	}
 	waitKnown := o.Recent != nil && o.Recent.N >= cfg.MinSamples
 	idle := o.PendingKnown && o.Queued == 0 && !waitKnown
-	if !waitKnown && !o.PendingKnown {
-		st.BreachSince, st.RecoverSince, st.RunningBaseline = time.Time{}, time.Time{}, nil
-		return Decision{Reason: "insufficient data: no queue samples and the live queue was not read"}
-	}
-	if !waitKnown && !idle && !(o.PendingKnown && o.Queued >= cfg.QueuedThreshold) {
-		st.BreachSince, st.RecoverSince = time.Time{}, time.Time{}
-		return Decision{Reason: "insufficient data: too few queue samples to judge"}
-	}
 	p90 := 0.0
 	if waitKnown {
 		p90 = o.Recent.P90

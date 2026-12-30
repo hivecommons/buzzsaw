@@ -252,10 +252,17 @@ func (m *Manager) status(o Observation) Status {
 		}
 	case !st.BreachSince.IsZero():
 		s.State, s.Summary = StateWatching, "Runner capacity: queue wait elevated, watching"
-	case o.Recent == nil && !o.PendingKnown:
-		s.State, s.Summary = StateUnknown, "Runner capacity: unknown (no queue data)"
 	default:
-		s.State, s.Summary = StateOK, "Runner capacity: ok"
+		// The same gate Step declines on: too few recent samples to judge and
+		// neither an idle queue nor one over the threshold, or the live queue
+		// was not read at all. The cause reaches the summary so a degraded
+		// data path is not reported as a healthy runner pool.
+		if bad, cause := insufficientData(o, m.Cfg); bad {
+			s.State = StateUnknown
+			s.Summary = "Runner capacity: unknown (" + cause + ")"
+		} else {
+			s.State, s.Summary = StateOK, "Runner capacity: ok"
+		}
 	}
 	return s
 }
