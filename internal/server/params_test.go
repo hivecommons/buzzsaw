@@ -5,11 +5,24 @@ import (
 	"testing"
 )
 
+// validateCase is one input for a query parameter validator.
+type validateCase struct {
+	value   string
+	wantErr bool
+}
+
+// checkValidate runs a validator over the cases and reports each failure.
+func checkValidate(t *testing.T, name string, fn func(string) error, cases []validateCase) {
+	t.Helper()
+	for _, c := range cases {
+		if err := fn(c.value); (err != nil) != c.wantErr {
+			t.Errorf("%s(%q) err = %v, wantErr %v", name, c.value, err, c.wantErr)
+		}
+	}
+}
+
 func TestValidateRepo(t *testing.T) {
-	cases := []struct {
-		repo    string
-		wantErr bool
-	}{
+	checkValidate(t, "validateRepo", validateRepo, []validateCase{
 		{"hivecommons/buzzsaw", false},
 		{"", true},
 		{"noslash", true},
@@ -18,20 +31,11 @@ func TestValidateRepo(t *testing.T) {
 		{"../repo", true},
 		{"owner/.", true},
 		{"owner/repo name", true},
-	}
-	for _, c := range cases {
-		err := validateRepo(c.repo)
-		if (err != nil) != c.wantErr {
-			t.Errorf("validateRepo(%q) err = %v, wantErr %v", c.repo, err, c.wantErr)
-		}
-	}
+	})
 }
 
 func TestValidateBase(t *testing.T) {
-	cases := []struct {
-		base    string
-		wantErr bool
-	}{
+	checkValidate(t, "validateBase", validateBase, []validateCase{
 		{"main", false},
 		{"fix/520-validate-unstick-base", false},
 		{"release/v1.2", false},
@@ -46,13 +50,7 @@ func TestValidateBase(t *testing.T) {
 		{"main#frag", true},
 		{"ma in", true},
 		{"main%2f", true},
-	}
-	for _, c := range cases {
-		err := validateBase(c.base)
-		if (err != nil) != c.wantErr {
-			t.Errorf("validateBase(%q) err = %v, wantErr %v", c.base, err, c.wantErr)
-		}
-	}
+	})
 }
 
 func TestUnstickQueryBase(t *testing.T) {

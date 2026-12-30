@@ -151,27 +151,10 @@ func (g *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var r struct {
 		Object struct{ SHA string } `json:"object"`
 	}
-	if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+refPath(base), nil, &r); err != nil {
+	if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+forge.RefPath(base), nil, &r); err != nil {
 		return "", err
 	}
 	return r.Object.SHA, nil
-}
-
-// refPath escapes a branch or prefix name for splicing into a ref endpoint
-// path. The slashes that separate nested branch segments (fix/123-thing) stay
-// literal because the API addresses them as path segments, and every other
-// character is escaped per segment, so a caller's value cannot steer the
-// request off /repos/OWNER/REPO/git/... with query or fragment
-// metacharacters.
-func refPath(name string) string {
-	var b strings.Builder
-	for i, seg := range strings.Split(name, "/") {
-		if i > 0 {
-			b.WriteByte('/')
-		}
-		b.WriteString(url.PathEscape(seg))
-	}
-	return b.String()
 }
 
 // excluded reports whether a PR must stay out of the queue.
@@ -478,7 +461,7 @@ func (g *Forge) suiteConclusions(ctx context.Context, sha string) (map[int64]str
 const notFastForward = "not a fast forward"
 
 func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
-	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+refPath(base), map[string]any{"sha": sha, "force": false}, nil)
+	_, err := g.do(ctx, http.MethodPatch, "/git/refs/heads/"+forge.RefPath(base), map[string]any{"sha": sha, "force": false}, nil)
 	var ae *ghrest.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity &&
 		strings.Contains(strings.ToLower(ae.Body), notFastForward) {
@@ -488,7 +471,7 @@ func (g *Forge) FastForward(ctx context.Context, base, sha string) error {
 }
 
 func (g *Forge) DeleteRef(ctx context.Context, name string) error {
-	_, err := g.do(ctx, http.MethodDelete, "/git/refs/heads/"+refPath(name), nil, nil)
+	_, err := g.do(ctx, http.MethodDelete, "/git/refs/heads/"+forge.RefPath(name), nil, nil)
 	var ae *ghrest.APIError
 	if errors.As(err, &ae) && (ae.Status == http.StatusUnprocessableEntity || ae.Status == http.StatusNotFound) {
 		return nil
@@ -501,7 +484,7 @@ func (g *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
 	var refs []struct {
 		Ref string `json:"ref"`
 	}
-	if _, err := g.do(ctx, http.MethodGet, "/git/matching-refs/heads/"+refPath(prefix), nil, &refs); err != nil {
+	if _, err := g.do(ctx, http.MethodGet, "/git/matching-refs/heads/"+forge.RefPath(prefix), nil, &refs); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(refs))
