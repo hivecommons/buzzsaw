@@ -268,21 +268,27 @@ func (c *Client) RateBudget() (remaining int, reset time.Time, known bool) {
 // this client (RateBudget) and on the shared Budget observer when set.
 // Search and other resources have their own small budgets; tracking them
 // here would make every core call wait for a reset it does not need.
+// The remaining count alone marks the budget known, and the reset time is
+// recorded only when the response carries it; the shared observer is told
+// only when both were present, which is what the process-wide accounting
+// has always required.
 func (c *Client) noteBudget(resp *http.Response) {
 	if res := resp.Header.Get("X-RateLimit-Resource"); res != "" && res != "core" {
 		return
 	}
-	rem, err1 := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
-	reset, err2 := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
-	if err1 != nil || err2 != nil {
+	rem, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
+	if err != nil {
 		return
 	}
-	r := time.Unix(reset, 0)
+	reset, resetErr := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
 	c.mu.Lock()
-	c.remaining, c.reset, c.known = rem, r, true
+	c.remaining, c.known = rem, true
+	if resetErr == nil {
+		c.reset = time.Unix(reset, 0)
+	}
 	c.mu.Unlock()
-	if c.Budget != nil {
-		c.Budget.Observe(rem, r)
+	if c.Budget != nil && resetErr == nil {
+		c.Budget.Observe(rem, time.Unix(reset, 0))
 	}
 }
 
@@ -407,7 +413,7 @@ func (c *Client) maxAttempts() int {
 
 func (c *Client) now() time.Time {
 	if c.Now != nil {
-		return c.Now
+		return c.Now()
 	}
 	return time.Now()
 }

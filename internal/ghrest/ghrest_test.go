@@ -388,6 +388,23 @@ func TestRateLimit(t *testing.T) {
 			t.Fatalf("calls=%d waits=%v", *calls, waits)
 		}
 	})
+	t.Run("an injected Now times the wait from that clock", func(t *testing.T) {
+		srv, calls := serve(t, http.StatusForbidden, map[string]string{"Retry-After": "7"}, "")
+		var waits []time.Duration
+		fake := time.Unix(1700000000, 0)
+		c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), MaxRateWait: DefaultMaxRateWait,
+			Sleep: recordingSleep(&waits), Now: func() time.Time { return fake }}
+		if _, err := c.Do(context.Background(), http.MethodGet, "/x", nil, nil); err == nil || !strings.Contains(err.Error(), "rate limited") {
+			t.Fatalf("err=%v", err)
+		}
+		if _, err := c.Do(context.Background(), http.MethodGet, "/x", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		// The wait is measured from the injected clock, so it is exact.
+		if *calls != 2 || len(waits) != 1 || waits[0] != 7*time.Second {
+			t.Fatalf("calls=%d waits=%v", *calls, waits)
+		}
+	})
 	t.Run("a 403 without rate-limit markers is a plain API error", func(t *testing.T) {
 		srv, _ := serve(t, http.StatusForbidden, nil, "forbidden for you")
 		var waits []time.Duration
@@ -403,7 +420,7 @@ func TestRateLimit(t *testing.T) {
 	t.Run("secondary limit without headers waits a minute", func(t *testing.T) {
 		srv, _ := serve(t, http.StatusForbidden, nil, "You have exceeded a rate limit")
 		var waits []time.Duration
-		c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Sleep: recordingSleep(&waits)}
+		c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), MaxRateWait: DefaultMaxRateWait, Sleep: recordingSleep(&waits)}
 		if _, err := c.Do(context.Background(), http.MethodGet, "/x", nil, nil); err == nil || !strings.Contains(err.Error(), "rate limited") {
 			t.Fatalf("err=%v", err)
 		}
@@ -501,6 +518,24 @@ func TestBudgetObservation(t *testing.T) {
 		}
 		if rem, _, known := c.RateBudget(); !known || rem != 42 {
 			t.Fatalf("RateBudget=%d %v", rem, known)
+		}
+	})
+	t.Run("remaining alone marks the budget known", func(t *testing.T) {
+		srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "7")
+			w.WriteHeader(http.StatusOK)
+		})
+		b := &fakeBudget{}
+		c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Budget: b}
+		if _, err := c.Do(context.Background(), http.MethodGet, "/x", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if rem, _, known := c.RateBudget(); !known || rem != 7 {
+			t.Fatalf("RateBudget=%d %v", rem, known)
+		}
+		// The shared accounting has always required both headers.
+		if b.calls != 0 {
+			t.Fatalf("budget=%+v", b)
 		}
 	})
 	t.Run("other resources are not tracked", func(t *testing.T) {
