@@ -4,14 +4,14 @@ The merge queue talks to a git host only through `forge.Forge` (see `docs/design
 
 | `--forge` | Host | Queue (`queue run`) | `queue shadow` | `unstick` | `loop` | Default token env |
 |---|---|---|---|---|---|---|
-| `github` (default) | github.com, GitHub Enterprise Server | yes | yes | yes | yes | `GITHUB_TOKEN` (queue), `GH_TOKEN` (unstick, loop) |
+| `github` (default) | github.com, GitHub Enterprise Server | yes | yes | yes | yes | `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token` (queue), `GH_TOKEN` or `gh auth token` (unstick, loop) |
 | `forgejo` | Forgejo, Codeberg | yes | no | not yet | not yet | `FORGEJO_TOKEN` |
 | `gitea` | Gitea | yes | no | not yet | not yet | `GITEA_TOKEN` |
 | `gitlab` | gitlab.com, self-managed GitLab | yes | no | not yet | not yet | `GITLAB_TOKEN` |
 
 Override the token variable with `--token-env`. Self-hosted instances: pass `--api-url` or set `BUZZSAW_FORGE_URL` (the flag wins).
 
-On GitHub the two command groups read different token variables. The queue commands (`queue run`, `queue shadow`, `queue report`) read `GITHUB_TOKEN` by default, and `--token-env` overrides it. `unstick`, `loop`, `measure`, `diagnose` and `serve` instead resolve their token from `GH_TOKEN`, then `gh auth token`, and never read `GITHUB_TOKEN`; `GITHUB_TOKEN` is also stripped from the environment passed to `gh`, so `gh` falls back to its stored credentials (`serve` checks `BUZZSAW_CAPACITY_TOKEN` first for issue filing, see [capacity-detection.md](capacity-detection.md)). `export GH_TOKEN=$(gh auth token)`, as the README quickstart does, covers the second group only: the queue commands have no `GH_TOKEN` or `gh auth token` fallback and call the API unauthenticated when `GITHUB_TOKEN` is unset, so also `export GITHUB_TOKEN=$GH_TOKEN` or pass `--token-env GH_TOKEN`.
+On GitHub every command resolves its token through one shared contract (`internal/ghtoken`): the named environment variables in order, then `gh auth token`, with `GITHUB_TOKEN` removed from the environment passed to `gh` so `gh` reports its stored credentials. The queue commands (`queue run`, `queue shadow`, `queue report`) read `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, so a queue inside GitHub Actions keeps the workflow token and the README quickstart's `export GH_TOKEN=$(gh auth token)` also covers the queue. An explicit `--token-env` is read on its own, with no fallback. `unstick`, `loop`, `measure`, `diagnose` and `serve` read `GH_TOKEN`, then `gh auth token`, and do not read `GITHUB_TOKEN` (`serve` checks `BUZZSAW_CAPACITY_TOKEN` first for issue filing, see [capacity-detection.md](capacity-detection.md)). When a queue command finds no token it logs a warning at startup before it calls the API unauthenticated (60 requests an hour, and private repositories answer 404).
 
 ## Forgejo and Gitea
 

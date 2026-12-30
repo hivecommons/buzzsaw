@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/ghtoken"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
@@ -66,6 +67,27 @@ func DefaultTokenEnv(name string) string {
 		return "GITLAB_TOKEN"
 	}
 	return "GITHUB_TOKEN"
+}
+
+// ResolveToken returns the API token for forge name. An explicit env (from
+// --token-env) is read as is. Without one, the GitHub forge resolves through
+// the shared ghtoken contract: GITHUB_TOKEN first, so a queue inside GitHub
+// Actions keeps the workflow token, then GH_TOKEN, then `gh auth token`, the
+// same fallback the measure, serve and unstick commands use. Other forges read
+// their DefaultTokenEnv. source names where the token came from; err is set
+// when no token was found, and the caller decides whether to go on
+// unauthenticated.
+func ResolveToken(name, env string) (token, source string, err error) {
+	if env == "" && (name == "" || strings.EqualFold(name, GitHub)) {
+		return ghtoken.Resolve(ghtoken.GitHubTokenEnv, ghtoken.GHTokenEnv)
+	}
+	if env == "" {
+		env = DefaultTokenEnv(name)
+	}
+	if t := strings.TrimSpace(os.Getenv(env)); t != "" {
+		return t, env, nil
+	}
+	return "", "", fmt.Errorf("no API token: %s is not set", env)
 }
 
 // ResolveURL returns the flag value, else the environment fallback.
