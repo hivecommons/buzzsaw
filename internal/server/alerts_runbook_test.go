@@ -120,7 +120,11 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // writes failing
 // on a full or unwritable volume, which ticks and rounds keep succeeding
 // through, so every other alert and the health endpoints stay green while
-// the audit trail silently stops; a loop acting on no PRs because it
+// the audit trail silently stops; merge notice comments on landed PRs
+// failing to post, which the queue lands through (the base branch already
+// moved, so the failure never rolls the landing back), so landed_total
+// keeps rising and every queue alert stays green while each merged PR
+// carries no trace of how or why it merged; a loop acting on no PRs because it
 // cannot read them, which still succeeds every round, so
 // last_round_success_seconds, /healthz and the action counters all stay
 // green; best-effort panel enrichment lookups and capacity issue filings
@@ -129,7 +133,10 @@ func TestQueueAlertsCoverIntegrationLane(t *testing.T) {
 // filing go missing, so serve SLO objective 6 (docs/slo.md) pages nobody
 // without these rules; GitHub App token mints failing inside the renewal
 // window, which the queue serves through on the cached token with ticks and
-// /healthz green until it expires; and a component whose whole exposition is gone,
+// /healthz green until it expires; an integration lane tick that panics and
+// is recovered, which unwinds past the error recording so the tick error
+// rule stays flat for it while the loop's retry keeps the stuck gauges,
+// /healthz and every other signal green; and a component whose whole exposition is gone,
 // which leaves every other rule in its group empty.
 func TestSoleSignalAlerts(t *testing.T) {
 	for _, tc := range []struct{ runbook, expr string }{
@@ -146,11 +153,13 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"loop.md", "absent(buzzsaw_loop_last_round_success_seconds)"},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
+		{"queue.md", "increase(buzzsaw_queue_integrate_tick_panics_total[30m]) > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", `(buzzsaw_panel_merges_per_hr < buzzsaw_panel_pace_avg_per_hr)
 and on() (max(buzzsaw_queue_queued) > 0)`},
 		{"queue.md", "increase(buzzsaw_queue_event_log_errors_total[30m]) > 0"},
+		{"queue.md", "sum by (lane) (increase(buzzsaw_queue_land_comment_errors_total[30m])) > 0"},
 		{"queue.md", `increase(buzzsaw_token_mints_total{result="error"}[30m]) > 0`},
 		{"loop.md", "increase(buzzsaw_loop_event_log_errors_total[30m]) > 0"},
 		{"loop.md", "buzzsaw_loop_unread_prs > 0"},
