@@ -238,7 +238,7 @@ func (q *queueFlags) forgeToken() string {
 		return q.token
 	}
 	q.tokenResolved = true
-	tok, _, err := forges.ResolveToken(q.forgeName, q.tokenEnv, forges.ResolveURL(q.apiURL))
+	tok, err := forges.ResolveToken(q.forgeName, q.tokenEnv, forges.ResolveURL(q.apiURL))
 	if err != nil && q.appID == 0 {
 		warnNoToken("queue", err)
 	}
@@ -418,7 +418,7 @@ func (q *queueFlags) openTrigger() (citrigger.Trigger, error) {
 		secret = os.Getenv(q.triggerSecretEnv)
 	}
 	return citrigger.Open(citrigger.Options{Kind: q.trigger, Repo: q.repo, URL: q.triggerURL, Secret: secret,
-		Token: tok, Workflow: q.triggerWorkflow, APIURL: q.apiURL})
+		Token: tok, Workflow: q.triggerWorkflow, APIURL: forges.ResolveURL(q.apiURL)})
 }
 
 func (q *queueFlags) adapter(dry bool) (forge.Forge, error) {
@@ -846,7 +846,7 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	first, last := evs[0].T, evs[len(evs)-1].T
-	tok, _, err := forges.ResolveToken(forges.GitHub, *tokenEnv, "")
+	tok, err := forges.ResolveToken(forges.GitHub, *tokenEnv, "")
 	if err != nil {
 		warnNoToken("queue report", err)
 	}

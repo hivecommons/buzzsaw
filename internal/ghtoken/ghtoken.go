@@ -6,13 +6,15 @@
 // Resolution tries the named environment variables in order and then falls
 // back to `gh auth token`. Callers choose only which variables come first, so
 // each keeps its documented precedence while sharing the fallback. The
-// fallback always names the host the caller will call, so it returns that
-// host's credential and no other.
+// fallback always names the host the caller will call, passed as a host
+// (ResolveForHost), as the host of an API URL (ResolveForURL) or defaulted to
+// github.com, so it returns that host's credential and no other.
 package ghtoken
 
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,8 +26,6 @@ const (
 	GHTokenEnv = "GH_TOKEN"
 	// GitHubTokenEnv is the variable GitHub Actions sets for a workflow.
 	GitHubTokenEnv = "GITHUB_TOKEN"
-	// GHAuthSource is the source Resolve reports for the gh fallback.
-	GHAuthSource = "gh auth token"
 	// DefaultHost is the host every caller that does not name an API URL
 	// talks to, and the host the gh fallback resolves for.
 	DefaultHost = "github.com"
@@ -57,35 +57,55 @@ var ghAuthToken = func(host string) (string, error) {
 }
 
 // Resolve returns the first non-blank value of envs, else the output of
-// `gh auth token` for DefaultHost. source names where the token came from
-// (the variable name, or GHAuthSource) so callers can log it without logging
-// the token. The error wraps ErrNoToken and says how to supply one.
-func Resolve(envs ...string) (token, source string, err error) {
+// `gh auth token` for DefaultHost. The error wraps ErrNoToken and says how
+// to supply one.
+func Resolve(envs ...string) (string, error) {
 	return ResolveForHost(DefaultHost, envs...)
 }
 
-// ResolveForHost is Resolve for callers that name the host they will call
-// (the host of a GitHub Enterprise --api-url): the gh fallback asks for that
-// host's credential, and a GH_HOST pointing elsewhere cannot change which
-// credential is returned. A blank host means DefaultHost.
-func ResolveForHost(host string, envs ...string) (token, source string, err error) {
+// ResolveForHost is Resolve for callers that name the host they will call:
+// the gh fallback asks for that host's credential, and a GH_HOST pointing
+// elsewhere cannot change which credential is returned. A blank host means
+// DefaultHost.
+func ResolveForHost(host string, envs ...string) (string, error) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
 		host = DefaultHost
 	}
 	for _, name := range envs {
 		if t := strings.TrimSpace(os.Getenv(name)); t != "" {
-			return t, name, nil
+			return t, nil
 		}
 	}
 	out, gerr := ghAuthToken(host)
 	if gerr != nil {
-		return "", "", fmt.Errorf("%w: %s", ErrNoToken, hint(envs))
+		return "", fmt.Errorf("%w: %s", ErrNoToken, hint(envs))
 	}
 	if t := strings.TrimSpace(out); t != "" {
-		return t, GHAuthSource, nil
+		return t, nil
 	}
-	return "", "", fmt.Errorf("%w: `gh auth token` returned nothing; %s", ErrNoToken, hint(envs))
+	return "", fmt.Errorf("%w: `gh auth token` returned nothing; %s", ErrNoToken, hint(envs))
+}
+
+// ResolveForURL is Resolve for callers that name the API base URL they will
+// call (a GitHub Enterprise --api-url): the gh fallback asks for that URL's
+// host credential. A blank URL, or one that names no host, means
+// DefaultHost.
+func ResolveForURL(apiURL string, envs ...string) (string, error) {
+	return ResolveForHost(hostOf(apiURL), envs...)
+}
+
+// hostOf returns the hostname apiURL names, or "" when it is empty or names
+// no host, which ResolveForHost reads as the default github.com.
+func hostOf(apiURL string) string {
+	if apiURL == "" {
+		return ""
+	}
+	u, err := url.Parse(apiURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // hint says how to supply a token: "set GH_TOKEN or run `gh auth login`".

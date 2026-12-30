@@ -41,8 +41,15 @@ const waitLogThreshold = 30 * time.Second
 // the shared ghtoken contract. GITHUB_TOKEN is deliberately not consulted and
 // is removed from the gh environment so gh uses its stored credentials.
 func Token() (string, error) {
-	t, _, err := ghtoken.Resolve(ghtoken.GHTokenEnv)
-	return t, err
+	return TokenForURL("")
+}
+
+// TokenForURL is Token for callers that name the API base URL they will call
+// (unstick's and loop's GitHub Enterprise --api-url): the gh fallback asks
+// for that URL's host credential, so it cannot hand back one stored for a
+// different instance. An empty URL means github.com.
+func TokenForURL(apiURL string) (string, error) {
+	return ghtoken.ResolveForURL(apiURL, ghtoken.GHTokenEnv)
 }
 
 // Budget is the GitHub core rate-limit budget as last observed: the remaining

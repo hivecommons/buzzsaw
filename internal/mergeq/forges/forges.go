@@ -5,7 +5,6 @@ package forges
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -78,33 +77,19 @@ func DefaultTokenEnv(name string) string {
 // unstick commands use. Naming the host (default github.com) keeps the
 // fallback on the credential for the instance the queue calls, so a GH_HOST
 // pointing elsewhere cannot hand it one for a different host. Other forges
-// read their DefaultTokenEnv. source names where the token came from; err is
-// set when no token was found, and the caller decides whether to go on
-// unauthenticated.
-func ResolveToken(name, env, apiURL string) (token, source string, err error) {
+// read their DefaultTokenEnv. err is set when no token was found, and the
+// caller decides whether to go on unauthenticated.
+func ResolveToken(name, env, apiURL string) (string, error) {
 	if env == "" && (name == "" || strings.EqualFold(name, GitHub)) {
-		return ghtoken.ResolveForHost(hostOf(apiURL), ghtoken.GitHubTokenEnv, ghtoken.GHTokenEnv)
+		return ghtoken.ResolveForURL(apiURL, ghtoken.GitHubTokenEnv, ghtoken.GHTokenEnv)
 	}
 	if env == "" {
 		env = DefaultTokenEnv(name)
 	}
 	if t := strings.TrimSpace(os.Getenv(env)); t != "" {
-		return t, env, nil
+		return t, nil
 	}
-	return "", "", fmt.Errorf("no API token: %s is not set", env)
-}
-
-// hostOf returns the hostname apiURL names, or "" when it is empty or names
-// no host, which ghtoken reads as the default github.com.
-func hostOf(apiURL string) string {
-	if apiURL == "" {
-		return ""
-	}
-	u, err := url.Parse(apiURL)
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
+	return "", fmt.Errorf("no API token: %s is not set", env)
 }
 
 // ResolveURL returns the flag value, else the environment fallback.

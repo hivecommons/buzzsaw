@@ -10,3 +10,8 @@ An explicit `--token-env` is read on its own, as before. The `gh auth token`
 fallback now names the host the command calls (`--hostname`, the host of
 `--api-url`, default github.com) and ignores `GH_HOST`, so a credential stored
 for another instance can no longer be sent to the wrong host.
+`unstick` and `loop` pin the fallback the same way, to the host of their
+`--api-url`, so a GitHub Enterprise base URL gets that instance's credential
+and never github.com's. The github-actions trigger now dispatches to the
+resolved forge URL (`--api-url`, else `BUZZSAW_FORGE_URL`), the host its
+token was resolved for.
