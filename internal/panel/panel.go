@@ -110,7 +110,7 @@ type Panel struct {
 	QueueSecondsN      int    `json:"queue_seconds_n"`
 	QueueSecondsDefine string `json:"queue_seconds_defined_as"`
 	// ChangeCI is the per merged change split of CI time into waiting for a
-	// runner and running; null until min_samples merged changes with full
+	// runner and running; absent until min_samples merged changes with full
 	// job timestamps are in the window. It is computed in the same refresh
 	// as the rest of the panel, so reading it costs no extra calls.
 	ChangeCI          *measure.ChangeCI `json:"change_ci,omitempty"`

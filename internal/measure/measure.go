@@ -420,10 +420,11 @@ type changeSample struct {
 // whose latest queue creation is latest. A PR's last pushed head is the one
 // that merges, and with a merge queue the group head is a late head too and
 // is the head that merges; heads pushed earlier were superseded by a push or
-// a rebase, so their CI is not part of the change's final CI time. A run's
-// creation time is the head's push signal, so it wins over job timestamps;
-// job queue times are the fallback for histories whose runs carry no
-// creation time. ok is false when the PR has no head with a run.
+// a rebase, so their CI is not part of the change's final CI time. A head's
+// push signal is the latest of its run's creation time and its jobs' queue
+// times, so job timestamps decide whenever they are later than the run's
+// creation; a history whose runs carry no creation time falls back to job
+// queue times alone. ok is false when the PR has no head with a run.
 func mergedHead(runs []ci.Run, heads map[string]bool) (string, bool) {
 	best, bestAt := "", time.Time{}
 	for _, r := range runs {

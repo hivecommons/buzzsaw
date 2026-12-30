@@ -73,8 +73,16 @@ per change total is a guess. `measure` therefore reports the split directly
   (a run timed at run level because the job fetch budget ran out), that
   change is not counted, so `n` can sit below the merged PR count, and with
   fewer changes than `--min-samples` (default 5, `min_samples` on the
-  endpoints) the whole section is null rather than a number built on a
-  smaller sample.
+  endpoints) the whole section is left out of the document rather than
+  reported as a number built on a smaller sample.
+
+On `/v1/panel`, `min_samples` is one parameter with two effects: it gates
+`change_ci` as above, and it is also the minimum observations before each
+diagnose rule fires (on `/v1/diagnose` it is only the rule threshold). The
+two cannot be set independently, so a dashboard lowering `min_samples` to
+surface `change_ci` on a small repository also lowers every rule's firing
+threshold; check the panel's recommendation cards for rules that started
+firing on the smaller sample.
 
 Worked example, one change, two jobs on one head:
 

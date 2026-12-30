@@ -28,7 +28,7 @@ const (
 const QueueDefinedAs = "runner queue wait: job created_at to started_at, from per job data (measured); null when no job data was read"
 
 // ChangeCIDefinedAs states what change_ci measures.
-const ChangeCIDefinedAs = "per merged change, on the head that merged across attempts: wall time from the first job queued to the last job completed, split into blocked waiting (at least one job queued, none running) and running (at least one job running), measured from job timestamps; the two need not sum to the wall, and null until min_samples changes carry full job timestamps"
+const ChangeCIDefinedAs = "per merged change, on the head that merged across attempts: wall time from the first job queued to the last job completed, split into blocked waiting (at least one job queued, none running) and running (at least one job running), measured from job timestamps; the two need not sum to the wall, and absent until min_samples changes carry full job timestamps"
 
 // WithQueue sets the queue time card from the measured distribution. With no
 // samples (the quick phase reads run level data only) it is null, not 0.
