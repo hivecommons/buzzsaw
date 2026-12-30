@@ -23,7 +23,7 @@ const unstickMetricsPrefix = "buzzsaw_unstick_"
 func runUnstick(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("unstick", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
+	forge := newForgeFlag(fs, "unstick", forges.Capabilities{Unstick: true})
 	repo := fs.String("repo", "", "repository as OWNER/REPO (required)")
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
@@ -55,6 +55,9 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unstick: --loop requires --apply")
 		return 2
 	}
+	if code := forge.validate(stderr); code != 0 {
+		return code
+	}
 	rules, err := unstick.Resolve(*profile, *rulesFile)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -64,7 +67,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, unstick.ErrKilled)
 		return 1
 	}
-	f, err := openUnstickForge(*forgeName, *repo, *apiURL, !*apply)
+	f, err := openUnstickForge(*forge.name, *repo, *apiURL, !*apply)
 	if err != nil {
 		fmt.Fprintln(stderr, "unstick:", err)
 		return 1
@@ -138,14 +141,50 @@ func writeUnstick(w io.Writer, format string, rep unstick.Report) error {
 	return writeJSON(w, rep)
 }
 
-// openUnstickForge picks the unstick adapter. Only GitHub has one so far; the
-// other forges run the merge queue (buzzsaw queue) but not the PR triage.
+// forgeFlag binds one command's --forge flag to the forge capability
+// registry: the help text lists only the forges that serve need, and
+// validate rejects any other value at flag-validation time with the gap
+// named, so the advertised flag surface and the behavior behind it cannot
+// drift apart (they did: unstick once advertised every queue forge and
+// rejected all but GitHub at runtime). The loop shares it, because its
+// host is the unstick adapter.
+type forgeFlag struct {
+	command string
+	need    forges.Capabilities
+	name    *string
+}
+
+// newForgeFlag registers the --forge flag of the command named command.
+func newForgeFlag(fs *flag.FlagSet, command string, need forges.Capabilities) forgeFlag {
+	return forgeFlag{command: command, need: need,
+		name: fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.NamesFor(need), ", "))}
+}
+
+// validate returns the command's exit code for the chosen forge: 2 with the
+// capability gap named when the forge cannot serve the command, 0 when it
+// can.
+func (f forgeFlag) validate(stderr io.Writer) int {
+	if err := forges.Check(*f.name, f.command, f.need); err != nil {
+		fmt.Fprintln(stderr, f.command+":", err)
+		return 2
+	}
+	return 0
+}
+
+// openUnstickForge picks the unstick adapter. The --forge flag was already
+// validated against the forge capability registry, so only GitHub, the one
+// forge with a triage adapter so far, reaches the switch; the other forges
+// run the merge queue (buzzsaw queue) but not the PR triage. A name that
+// slips past validation still gets the registry's answer, and a forge the
+// registry marks capable but that has no adapter above fails loud instead
+// of silently returning a nil forge.
 func openUnstickForge(name, repo, apiURL string, readOnly bool) (unstick.Forge, error) {
 	switch strings.ToLower(name) {
 	case "", forges.GitHub:
 		return ghforge.Open(repo, apiURL, readOnly)
-	case forges.Forgejo, forges.Gitea, forges.GitLab:
-		return nil, fmt.Errorf("--forge %s is not supported by unstick yet (supported: github); the merge queue supports it", name)
 	}
-	return nil, fmt.Errorf("unknown --forge %q (want one of %s)", name, strings.Join(forges.Names(), ", "))
+	if err := forges.Check(name, "unstick", forges.Capabilities{Unstick: true}); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("--forge %s is in the forge registry for unstick but has no adapter", name)
 }

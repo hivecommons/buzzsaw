@@ -114,9 +114,12 @@ func DefaultCacheDir() string {
 	return ".buzzsaw-cache"
 }
 
-// PR source names accepted by Source.PRSource; the non-GitHub ones are the
-// merge queue's forge names, because a repository's PR source and queue
-// forge are the same host.
+// PR source names the construction switch in prSource builds; which names
+// are accepted at all is decided by the forge capability registry
+// (forges.Lookup), the same table the queue, unstick and loop --forge flags
+// read, so the accepted set cannot drift from the forge registry. The
+// non-GitHub ones are the merge queue's forge names, because a repository's
+// PR source and queue forge are the same host.
 const (
 	prSourceGitHub  = "github"
 	prSourceForgejo = forges.Forgejo
@@ -136,16 +139,17 @@ func (s Source) ValidateBackend() error {
 	if s.Backend != "tekton" {
 		return nil
 	}
-	switch strings.ToLower(s.PRSource) {
-	case "", prSourceGitHub:
-		return nil
-	case prSourceForgejo, prSourceGitea:
-		if s.forgeURL() == "" {
-			return fmt.Errorf("%s PR source needs an API base URL (--api-url or %s), for example https://host/api/v1", strings.ToLower(s.PRSource), forges.URLEnv)
-		}
-		return nil
+	name := strings.ToLower(s.PRSource)
+	if name == "" {
+		name = prSourceGitHub
 	}
-	return fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+	if c, ok := forges.Lookup(name); !ok || !c.PRSource {
+		return fmt.Errorf("unsupported PR source %q (supported: %s)", s.PRSource, strings.Join(forges.NamesFor(forges.Capabilities{PRSource: true}), ", "))
+	}
+	if name != prSourceGitHub && s.forgeURL() == "" {
+		return fmt.Errorf("%s PR source needs an API base URL (--api-url or %s), for example https://host/api/v1", name, forges.URLEnv)
+	}
+	return nil
 }
 
 // forgeURL is the explicit API root of a non-GitHub PR source, else the
@@ -222,7 +226,7 @@ func (s Source) prSource(cache ghactions.Cache) (tekton.PRSource, error) {
 			Cache:   cache,
 		})
 	}
-	return nil, fmt.Errorf("unsupported PR source %q (supported: github, forgejo, gitea)", s.PRSource)
+	return nil, fmt.Errorf("unsupported PR source %q (supported: %s)", s.PRSource, strings.Join(forges.NamesFor(forges.Capabilities{PRSource: true}), ", "))
 }
 
 // githubBacked reports whether PR state comes from GitHub: the

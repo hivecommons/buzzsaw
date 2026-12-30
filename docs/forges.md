@@ -77,3 +77,5 @@ What is not covered: gitlab.com itself (needs a credentialed account and a dispo
 ## Limits
 
 `queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` are GitHub only; other forges are rejected with a clear error. The loop needs a forge adapter that can label PRs, and only the GitHub adapter implements that. The same holds for serve's `/v1/unstick` and `/v1/loop` endpoints, which read the GitHub forge even when serve measures a Tekton source whose PR state comes from another forge.
+
+The `--forge` help text and validation of every command, and the `--pr-source` names the tekton adapter accepts, derive from one capability registry in `internal/mergeq/forges` (`Capabilities`, the same table behind the matrix above), so a flag never advertises a forge its command rejects: `unstick` and `loop` list only `github`, and a queue-only forge fails at flag validation with the gap named.

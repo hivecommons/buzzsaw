@@ -23,7 +23,7 @@ const loopMetricsPrefix = "buzzsaw_loop_"
 func runLoop(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("loop", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
+	forge := newForgeFlag(fs, "loop", forges.Capabilities{Loop: true})
 	repo := fs.String("repo", "", "repository as OWNER/REPO (required)")
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
@@ -57,6 +57,9 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "loop: --watch requires --apply")
 		return 2
 	}
+	if code := forge.validate(stderr); code != 0 {
+		return code
+	}
 	rules, err := unstick.Resolve(*profile, *rulesFile)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -66,7 +69,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, bzloop.ErrKilled)
 		return 1
 	}
-	host, err := openLoopHost(*forgeName, *repo, *apiURL, !*apply)
+	host, err := openLoopHost(*forge.name, *repo, *apiURL, !*apply)
 	if err != nil {
 		fmt.Fprintln(stderr, "loop:", err)
 		return 1
