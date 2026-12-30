@@ -6,4 +6,7 @@ token), then `GH_TOKEN`, then `gh auth token`. Before, they read only
 (`export GH_TOKEN=$(gh auth token)`) ran the queue unauthenticated, with no
 error, until it hit the 60 requests an hour limit or a private repository's
 404. A queue command that still finds no token now logs a warning at startup.
-An explicit `--token-env` is read on its own, as before.
+An explicit `--token-env` is read on its own, as before. The `gh auth token`
+fallback now names the host the command calls (`--hostname`, the host of
+`--api-url`, default github.com) and ignores `GH_HOST`, so a credential stored
+for another instance can no longer be sent to the wrong host.

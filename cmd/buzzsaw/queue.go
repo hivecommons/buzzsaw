@@ -231,13 +231,14 @@ func (q *queueFlags) resolveLabels(fs *flag.FlagSet) error {
 // forgeToken resolves the forge API token once (forges.ResolveToken). With
 // App auth the adapter mints its own tokens, so a missing forge token is only
 // a warning there for the trigger; without it the queue would call the API
-// unauthenticated, so the warning names that.
+// unauthenticated, so the warning names that. The resolved API URL names the
+// host the gh auth token fallback takes its credential for.
 func (q *queueFlags) forgeToken() string {
 	if q.tokenResolved {
 		return q.token
 	}
 	q.tokenResolved = true
-	tok, _, err := forges.ResolveToken(q.forgeName, q.tokenEnv)
+	tok, _, err := forges.ResolveToken(q.forgeName, q.tokenEnv, forges.ResolveURL(q.apiURL))
 	if err != nil && q.appID == 0 {
 		warnNoToken("queue", err)
 	}
@@ -845,7 +846,7 @@ func runQueueReport(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	first, last := evs[0].T, evs[len(evs)-1].T
-	tok, _, err := forges.ResolveToken(forges.GitHub, *tokenEnv)
+	tok, _, err := forges.ResolveToken(forges.GitHub, *tokenEnv, "")
 	if err != nil {
 		warnNoToken("queue report", err)
 	}

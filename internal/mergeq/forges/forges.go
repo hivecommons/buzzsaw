@@ -5,6 +5,7 @@ package forges
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -71,15 +72,18 @@ func DefaultTokenEnv(name string) string {
 
 // ResolveToken returns the API token for forge name. An explicit env (from
 // --token-env) is read as is. Without one, the GitHub forge resolves through
-// the shared ghtoken contract: GITHUB_TOKEN first, so a queue inside GitHub
-// Actions keeps the workflow token, then GH_TOKEN, then `gh auth token`, the
-// same fallback the measure, serve and unstick commands use. Other forges read
-// their DefaultTokenEnv. source names where the token came from; err is set
-// when no token was found, and the caller decides whether to go on
+// the shared ghtoken contract for the host of apiURL: GITHUB_TOKEN first, so
+// a queue inside GitHub Actions keeps the workflow token, then GH_TOKEN, then
+// `gh auth token --hostname <host>`, the same fallback the measure, serve and
+// unstick commands use. Naming the host (default github.com) keeps the
+// fallback on the credential for the instance the queue calls, so a GH_HOST
+// pointing elsewhere cannot hand it one for a different host. Other forges
+// read their DefaultTokenEnv. source names where the token came from; err is
+// set when no token was found, and the caller decides whether to go on
 // unauthenticated.
-func ResolveToken(name, env string) (token, source string, err error) {
+func ResolveToken(name, env, apiURL string) (token, source string, err error) {
 	if env == "" && (name == "" || strings.EqualFold(name, GitHub)) {
-		return ghtoken.Resolve(ghtoken.GitHubTokenEnv, ghtoken.GHTokenEnv)
+		return ghtoken.ResolveForHost(hostOf(apiURL), ghtoken.GitHubTokenEnv, ghtoken.GHTokenEnv)
 	}
 	if env == "" {
 		env = DefaultTokenEnv(name)
@@ -88,6 +92,19 @@ func ResolveToken(name, env string) (token, source string, err error) {
 		return t, env, nil
 	}
 	return "", "", fmt.Errorf("no API token: %s is not set", env)
+}
+
+// hostOf returns the hostname apiURL names, or "" when it is empty or names
+// no host, which ghtoken reads as the default github.com.
+func hostOf(apiURL string) string {
+	if apiURL == "" {
+		return ""
+	}
+	u, err := url.Parse(apiURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // ResolveURL returns the flag value, else the environment fallback.
