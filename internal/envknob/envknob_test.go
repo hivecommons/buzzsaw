@@ -1,7 +1,6 @@
 package envknob
 
 import (
-	"strconv"
 	"testing"
 	"time"
 
@@ -97,5 +96,8 @@ func TestWarningNamesVariableValueAndDefault(t *testing.T) {
 	if got := PositiveInt(name, 300); got != 300 {
 		t.Fatalf("PositiveInt(%q) = %d, want 300", "2h", got)
 	}
-	testutil.WantWarns(t, log, 1, "level=WARN", "ignoring invalid "+name, strconv.Quote("2h"), "keeping default 300")
+	// The text handler quotes the whole message and escapes the quotes the
+	// warning puts around the value, so the buffer holds NAME=\"2h\": assert
+	// the raw value, not the quoted form, to stay independent of that.
+	testutil.WantWarns(t, log, 1, "level=WARN", "ignoring invalid "+name, "2h", "keeping default 300")
 }
