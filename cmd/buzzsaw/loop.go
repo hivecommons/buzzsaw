@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
+	"github.com/hivecommons/buzzsaw/internal/diskcache"
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	bzloop "github.com/hivecommons/buzzsaw/internal/loop"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
@@ -23,7 +24,7 @@ const loopMetricsPrefix = "buzzsaw_loop_"
 func runLoop(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("loop", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Names(), ", "))
+	forgeName := fs.String("forge", forges.GitHub, "git host: "+strings.Join(forges.Supporting(forges.CapLoop), ", "))
 	repo := fs.String("repo", "", "repository as OWNER/REPO (required)")
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
@@ -47,6 +48,10 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	eventsFile := fs.String("events", "", "event log file, JSON lines ('-' for stdout): one event per round and applied action")
 	ackOwner := fs.String("ack-owner", "", "with --apply: acknowledge by name the governor the profile says owns red and merge management (hive profile: hive); without it a governed profile is report-only (default "+unstick.OwnerAckEnv+")")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := forges.CheckFlag(*forgeName, forges.CapLoop); err != nil {
+		fmt.Fprintln(stderr, "loop:", err)
 		return 2
 	}
 	if *repo == "" {
@@ -78,7 +83,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	ucfg := unstick.Config{MaxPerInterval: *batch, Interval: *interval, Budget: *budget,
 		RateFloor: ghactions.RateFloor(), Cache: unstick.NopCache{}, OwnerAck: *ackOwner}
 	if !*noCache {
-		ucfg.Cache = ghactions.DirCache{Dir: dir}
+		ucfg.Cache = diskcache.DirCache{Dir: dir}
 	}
 	cfg := bzloop.Config{Repo: *repo, Base: *base, Rules: rules, Unstick: ucfg, MaxReadmits: *maxReadmits, Cooldown: *cooldown,
 		Allow: split(*allow), Labels: policy.Labels{Queue: *queueLabel, Failed: *failedLabel}}
