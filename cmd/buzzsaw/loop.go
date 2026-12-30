@@ -132,6 +132,25 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	// memory: applying again would stack more unpersisted writes for a
 	// restart to replay.
 	var suspended bool
+	// failRound reports one failed round and its error, then decides whether
+	// the run ends or a supervised one keeps watching through the failure.
+	// Exiting a supervised run here would restart the pod into the conditions
+	// it failed in, a failing collect or the stale state file that suspended
+	// applying, which resets the metrics and replays the batch, so the run
+	// waits the health interval instead and /healthz and BuzzsawLoopStale see
+	// the failure persist. It returns the run's exit code when done is true,
+	// or done=false when the loop should run another round.
+	failRound := func(applied []unstick.ApplyResult, cause error) (code int, done bool) {
+		watchlog.round(applied, false, cause)
+		fmt.Fprintln(stderr, "loop:", cause)
+		if !*watch || *metricsAddr == "" || bzloop.Killed() {
+			return 1, true
+		}
+		if !waitInterval(ctx, int(watchHealthInterval(*interval).Seconds())) {
+			return 0, true
+		}
+		return 0, false
+	}
 	for round := 1; ; round++ {
 		// A dry run observes into a copy and never persists anything.
 		run := st
@@ -140,16 +159,8 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 		}
 		rep, err := bzloop.Collect(ctx, host, cfg, run)
 		if err != nil {
-			watchlog.round(rep.Applied, false, err)
-			fmt.Fprintln(stderr, "loop:", err)
-			// Exiting a supervised run here would restart the last-success
-			// gauge before BuzzsawLoopStale's threshold, so it retries and
-			// lets /healthz and the alert see the failure persist.
-			if !*watch || *metricsAddr == "" || bzloop.Killed() {
-				return 1
-			}
-			if !waitInterval(ctx, int(watchHealthInterval(*interval).Seconds())) {
-				return 0
+			if code, done := failRound(rep.Applied, err); done {
+				return code
 			}
 			continue
 		}
@@ -215,19 +226,14 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if saveErr != nil {
-			watchlog.round(rep.Applied, false, saveErr)
-			fmt.Fprintln(stderr, "loop:", saveErr)
 			// Exiting a supervised run here would restart the pod into the
 			// same stale state file and re-apply the batch, so the run keeps
 			// watching and retrying the save instead; /healthz answers 200
 			// with the suspension as its reason (a restart would only replay
 			// the batch), while BuzzsawLoopStale still sees every failing
 			// round. The same supervision line the collect path draws.
-			if !*watch || *metricsAddr == "" || bzloop.Killed() {
-				return 1
-			}
-			if !waitInterval(ctx, int(watchHealthInterval(*interval).Seconds())) {
-				return 0
+			if code, done := failRound(rep.Applied, saveErr); done {
+				return code
 			}
 			continue
 		}
