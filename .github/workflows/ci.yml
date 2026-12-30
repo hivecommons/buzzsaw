@@ -189,7 +189,7 @@ jobs:
             cli: forgejo
             envprefix: FORGEJO
           - kind: gitea
-            image: docker.io/gitea/gitea:1.27@sha256:87a67ee09d3ae0d1df5fda5dcda3e2a1f9236a45b0a59025d6e00e46adc43bef
+            image: docker.io/gitea/gitea:29@sha256:33bc0c980fc8e4b4760f14b4c0beeed6c0539127f8c14d7b1a474091b54b2605
             cli: gitea
             envprefix: GITEA
     env:
@@ -211,7 +211,7 @@ jobs:
             fi
             sleep $((attempt * 10))
           done
-          docker run -d --name forge -p 3000:3000 \
+          docker run -d --name forge -p 127.0.0.1:3000:3000 \
             -e ${{ matrix.envprefix }}__security__INSTALL_LOCK=true \
             -e ${{ matrix.envprefix }}__database__DB_TYPE=sqlite3 \
             -e ${{ matrix.envprefix }}__server__ROOT_URL=http://localhost:3000/ \
