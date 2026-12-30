@@ -11,7 +11,8 @@ import (
 // package's types, so callers written against them keep compiling and
 // behave identically.
 func TestCacheNamesAreTheDiskCache(t *testing.T) {
-	var c Cache = DirCache{Dir: t.TempDir()}
+	var _ Cache = DirCache{}
+	c := DirCache{Dir: t.TempDir()}
 	if c.MaxEntries != 0 || c.MaxBytes != 0 {
 		t.Fatalf("DirCache zero value = %+v, want unset caps", c)
 	}
