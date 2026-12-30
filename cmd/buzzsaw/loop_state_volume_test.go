@@ -244,28 +244,38 @@ func parseQuantityBytes(q string) (int64, error) {
 }
 
 func TestParseQuantityBytes(t *testing.T) {
-	for _, tc := range []struct {
-		q    string
-		want int64
+	cases := []struct {
+		name    string
+		q       string
+		want    int64
+		wantErr bool
 	}{
-		{"1024", 1024},
-		{"1Ki", 1 << 10},
-		{"512Mi", 512 << 20},
-		{"2Gi", 2 << 30},
-		{"1Ti", 1 << 40},
-	} {
-		got, err := parseQuantityBytes(tc.q)
-		if err != nil {
-			t.Errorf("parseQuantityBytes(%q): %v", tc.q, err)
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("parseQuantityBytes(%q) = %d, want %d", tc.q, got, tc.want)
-		}
+		{name: "plain byte count", q: "1024", want: 1024},
+		{name: "kibi", q: "1Ki", want: 1 << 10},
+		{name: "mebi", q: "512Mi", want: 512 << 20},
+		{name: "gibi", q: "2Gi", want: 2 << 30},
+		{name: "tebi", q: "1Ti", want: 1 << 40},
+		{name: "empty", q: "", wantErr: true},
+		{name: "decimal suffix", q: "2G", wantErr: true},
+		{name: "fractional", q: "1.5Gi", wantErr: true},
+		{name: "suffix alone", q: "Gi", wantErr: true},
+		{name: "not a number", q: "abc", wantErr: true},
 	}
-	for _, q := range []string{"", "2G", "1.5Gi", "Gi", "abc"} {
-		if _, err := parseQuantityBytes(q); err == nil {
-			t.Errorf("parseQuantityBytes(%q) accepted a quantity the manifests never write", q)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseQuantityBytes(tc.q)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseQuantityBytes(%q) accepted a quantity the manifests never write", tc.q)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseQuantityBytes(%q): %v", tc.q, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseQuantityBytes(%q) = %d, want %d", tc.q, got, tc.want)
+			}
+		})
 	}
 }
