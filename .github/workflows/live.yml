@@ -64,6 +64,17 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          # Unset, the action's kind (v0.33.0) pulls its default node image
+          # by mutable tag, so whoever can move the tag on the registry
+          # controls the cluster this job builds. Pin the node image by
+          # digest instead; it is kind v0.33.0's documented default
+          # (measured from Docker Hub on 2026-12-30, tag unchanged), so
+          # only the bytes are verified and nothing else changes. The
+          # reference matches pin-check.yml's grep, so the weekly watch
+          # covers it. Bump the version and the digest together, by hand,
+          # the way the Tekton pins below are bumped.
+          node_image: "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
       - name: Install Tekton Pipelines and Triggers
         # Pinned Tekton versions, downloaded from the immutable previous/
         # paths and checked against the sha256 digests recorded below before

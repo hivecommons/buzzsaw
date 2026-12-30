@@ -1,6 +1,7 @@
 name: pin-check
 # Watches every digest-pinned third-party image the CI workflows run (the
-# forge hosts in ci.yml and live.yml, plus the trivy scanner). Dependabot's
+# forge hosts in ci.yml and live.yml, the trivy scanner and the kind node
+# image). Dependabot's
 # docker ecosystem only sees the Dockerfile, so without this check nothing
 # would notice an upstream tag moving off its pinned digest. On pull requests
 # that touch the pins it verifies each pinned digest still resolves; on the
