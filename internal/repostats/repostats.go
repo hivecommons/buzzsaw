@@ -3,7 +3,8 @@
 // refresh already computes, and answers every repository in one document over
 // a rolling window. Reading never calls the forge: the figures come from
 // samples persisted next to the other Buzzsaw cache files, so they survive a
-// restart, and the store is bounded.
+// restart, and both the in-memory store and its files are bounded (Record
+// caps the samples, Sweep removes files whose data left the window).
 package repostats
 
 import (
@@ -53,6 +54,7 @@ const (
 	fileVersion   = 1
 	filePerm      = 0o644
 	dirPerm       = 0o755
+	fileExt       = ".json"
 	tmpPrefix     = ".repostats-"
 )
 
@@ -203,16 +205,21 @@ func Open(path string, window time.Duration, maxSamples int) *Store {
 // Record merges samples into the store (a sample whose key is already present
 // replaces it), drops samples that left the window and the oldest beyond the
 // cap, stamps asOf and saves. It is called once per successful panel refresh,
-// so asOf is when the figures were last worked out.
+// so asOf is when the figures were last worked out. A sample without a key
+// fails the whole call before anything is merged, leaving the store and its
+// file exactly as they were: a rejected call cannot leave the memory ahead of
+// the file.
 func (s *Store) Record(now time.Time, samples []Sample) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.asOf = now.UTC()
-	s.f.AsOf = s.asOf
 	for _, x := range samples {
 		if x.Key == "" {
 			return fmt.Errorf("repo stats: sample for stage %s has no key", x.Stage)
 		}
+	}
+	s.asOf = now.UTC()
+	s.f.AsOf = s.asOf
+	for _, x := range samples {
 		s.byKey[x.Key] = x
 	}
 	s.trim(now)
@@ -372,6 +379,46 @@ func (s *Store) Stats(now time.Time, minSamples int) []Stage {
 		out = append(out, st)
 	}
 	return out
+}
+
+// Sweep removes the store files under dir that no live store holds and that
+// have not been written for longer than the window, so files of repositories
+// that stop being requested do not accumulate forever: a store untouched that
+// long holds only samples outside the window, since every Record drops those.
+// A missing directory is not an error, and neither is a file that vanishes
+// mid sweep. See history.Sweep for the directly analogous history sweep.
+func Sweep(dir string, now time.Time, window time.Duration, held map[string]bool) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if err := sweepOne(dir, e, now, window, held); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sweepOne removes one directory entry when it is an unheld store file whose
+// data has all left the window. Temporary files a crashed save left behind
+// are swept the same way.
+func sweepOne(dir string, e os.DirEntry, now time.Time, window time.Duration, held map[string]bool) error {
+	name := e.Name()
+	ours := strings.HasSuffix(name, fileExt) || strings.HasPrefix(name, tmpPrefix)
+	if !ours || !e.Type().IsRegular() {
+		return nil
+	}
+	path := filepath.Join(dir, name)
+	if held[path] {
+		return nil
+	}
+	info, err := e.Info()
+	if err != nil || !info.ModTime().Before(now.UTC().Add(-window)) {
+		return err
+	}
+	return os.Remove(path)
 }
 
 // stageRank keeps the documented stages first and in a fixed order; an

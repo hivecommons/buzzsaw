@@ -9,6 +9,7 @@ import (
 
 	"github.com/hivecommons/buzzsaw/internal/capacity"
 	"github.com/hivecommons/buzzsaw/internal/history"
+	"github.com/hivecommons/buzzsaw/internal/repostats"
 )
 
 // PruneTelemetry drops the process-wide per-repo state (open history and
@@ -17,7 +18,8 @@ import (
 // live, then closes the least recently used stores beyond maxStores (0 or less
 // means no cap): one live repo can be requested with any number of branches,
 // and each branch has its own store. A dropped store loses nothing that was
-// saved, since the next panel for it reopens the file; a dropped count restarts
+// saved, since the next panel for it reopens the file and so does every read
+// of the repo-stats view; a dropped count restarts
 // from zero, which Prometheus treats as a counter reset.
 func PruneTelemetry(live map[string]bool, maxStores int) {
 	pruneStores(live, maxStores)
@@ -97,6 +99,26 @@ func SweepHistoryFiles(now time.Time) {
 	for dir := range dirs {
 		if err := history.Sweep(dir, now, history.RetentionFromEnv(), held); err != nil {
 			historyLogf("history sweep failed dir=%s: %v", dir, err)
+		}
+	}
+}
+
+// SweepRepoStatsFiles removes store files whose data has all left the window
+// (see repostats.Sweep) from every repo-stats directory a store was opened
+// in, including directories whose stores the idle sweep has since pruned, so
+// files for repositories that stop being requested do not accumulate forever.
+// A failure is logged and retried on the next call.
+func SweepRepoStatsFiles(now time.Time) {
+	repoStatsMu.Lock()
+	held := make(map[string]bool, len(repoStatsStores))
+	for _, h := range repoStatsStores {
+		held[h.path] = true
+	}
+	dirs := slices.Collect(maps.Keys(repoStatsDirs))
+	repoStatsMu.Unlock()
+	for _, dir := range dirs {
+		if err := repostats.Sweep(dir, now, repostats.WindowFromEnv(), held); err != nil {
+			repoStatsLogf("repo stats sweep failed dir=%s: %v", dir, err)
 		}
 	}
 }

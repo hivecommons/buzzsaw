@@ -209,13 +209,44 @@ func TestRecordDedupesByKey(t *testing.T) {
 	wantPtr(t, "p50", c.P50Minutes, 25)
 }
 
+// rejectKeyless records one sample without a key and fails the test when the
+// store accepts it.
+func rejectKeyless(t *testing.T, s *Store, at time.Time) {
+	t.Helper()
+	if err := s.Record(at, []Sample{{Stage: StageChecks, Minutes: 5, At: at}}); err == nil {
+		t.Fatalf("keyless sample at %v: err = nil, want an error", at)
+	}
+}
+
 // TestRecordRejectsKeylessSample covers the guard: a sample without a key
 // cannot be deduplicated, so it is refused rather than silently counted every
-// refresh.
+// refresh. The refusal leaves no trace: neither the in-memory store nor its
+// file moves, so a rejected call cannot leave the memory ahead of the file.
 func TestRecordRejectsKeylessSample(t *testing.T) {
 	s := Open("", 7*24*time.Hour, 100)
-	if err := s.Record(base, []Sample{{Stage: StageChecks, Minutes: 5, At: base}}); err == nil {
-		t.Error("keyless sample: err = nil, want an error")
+	rejectKeyless(t, s, base)
+	path := filepath.Join(t.TempDir(), "store.json")
+	s = Open(path, 7*24*time.Hour, 100)
+	mustRecord(t, s, base, checksSample("pr/7", 15, base))
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := base.Add(time.Hour)
+	rejectKeyless(t, s, later)
+	if !s.LastRecord().Equal(base) {
+		t.Errorf("as_of = %v, want the accepted record's %v", s.LastRecord(), base)
+	}
+	c := stage(t, s.Stats(later, 1), StageChecks)
+	if c.Samples != 1 || c.P50Minutes == nil || *c.P50Minutes != 15 {
+		t.Errorf("checks = %+v, want the accepted sample only", c)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Error("the rejected call rewrote the store file")
 	}
 }
 

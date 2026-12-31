@@ -14,7 +14,8 @@ curl 'http://127.0.0.1:8088/v1/repo-stats?repo=hivecommons/hive&repo=hivecommons
 
 The optional `repo` filter can be repeated. Without it the answer covers the
 configured repositories (`serve --repo`, env `BUZZSAW_SERVE_REPO`); when serve
-has no configured repositories, every repository that has recorded samples.
+has no configured repositories, every repository that has recorded samples,
+held in memory or persisted under the cache directory.
 
 ## The answer
 
@@ -68,14 +69,19 @@ The added forge calls per repository are none. An open review clock is left
 out until a later refresh records it closed.
 
 Samples survive a restart when the cache directory does, and so does the
-`as_of` they were last recorded from. Samples older than
-the window are dropped, which is what makes the window roll.
+`as_of` they were last recorded from. Reading a repository reopens its
+persisted store, so a repository whose panels stopped being requested (a quiet
+repository the idle sweep dropped, or a fresh process after a restart) is
+still answered from its samples. Samples older than the window are dropped,
+which is what makes the window roll, and a store file no refresh has written
+for longer than the window is swept away, so the persisted stores stay
+bounded too.
 
 ## Settings
 
 | Knob | Default | Meaning |
 |---|---|---|
-| `BUZZSAW_REPO_STATS_WINDOW` | `168h` (7 days) | The rolling window the figures cover |
+| `BUZZSAW_REPO_STATS_WINDOW` | `168h` (7 days) | The rolling window the figures cover; a value below one hour keeps the default, since a shorter window cannot smooth a daily cycle |
 | `BUZZSAW_REPO_STATS_MIN_SAMPLES` | `5` | Fewest samples a stage needs before its durations are reported |
 | `BUZZSAW_REPO_STATS_MAX_SAMPLES` | `10000` | Stored samples per repository |
 

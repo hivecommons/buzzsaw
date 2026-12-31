@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/repostats"
 	"github.com/hivecommons/buzzsaw/internal/reviewtime"
+	"github.com/hivecommons/buzzsaw/internal/tekton"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
@@ -33,6 +37,23 @@ func panelFixture(repo, cacheDir string) Source {
 	return Source{Repo: repo, Adapter: testutil.Fixture(), CacheDir: cacheDir, MinSamples: 2}
 }
 
+// wantChecksStage fails the test unless the document answers only repo, with
+// just the checks stage over wantSamples samples, and returns that entry.
+func wantChecksStage(t *testing.T, d repostats.Doc, repo string, wantSamples int) repostats.RepoStats {
+	t.Helper()
+	if len(d.Repos) != 1 || d.Repos[0].Repo != repo {
+		t.Fatalf("repos = %+v, want only %s", d.Repos, repo)
+	}
+	rs := d.Repos[0]
+	if len(rs.Stages) != 1 || rs.Stages[0].Stage != repostats.StageChecks {
+		t.Fatalf("%s stages = %+v, want only checks", repo, rs.Stages)
+	}
+	if rs.Stages[0].Samples != wantSamples {
+		t.Fatalf("%s checks samples = %d, want %d", repo, rs.Stages[0].Samples, wantSamples)
+	}
+	return rs
+}
+
 // TestPanelRecordsRepoStats covers the filling path: a panel refresh hands
 // its per-change CI splits to the store, a second refresh does not double
 // count them, and the view answers for the repository without calling the
@@ -45,33 +66,23 @@ func TestPanelRecordsRepoStats(t *testing.T) {
 	if _, err := Panel(context.Background(), s, statsNow, diagnose.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	d := RepoStatsView([]string{repo}, statsNow, "github-actions", "github")
-	if len(d.Repos) != 1 || d.Repos[0].Repo != repo {
-		t.Fatalf("repos = %+v, want only %s", d.Repos, repo)
-	}
-	rs := d.Repos[0]
+	rs := wantChecksStage(t, RepoStatsView(s, []string{repo}, statsNow), repo, 3)
 	if rs.Backend != "github-actions" || rs.Forge != "github" {
 		t.Errorf("backend/forge = %s/%s", rs.Backend, rs.Forge)
 	}
 	if rs.AsOf.IsZero() {
 		t.Error("as_of is zero, want the refresh time")
 	}
-	if len(rs.Stages) != 1 || rs.Stages[0].Stage != repostats.StageChecks {
-		t.Fatalf("stages = %+v, want only checks (the fake adapter has no review source)", rs.Stages)
-	}
 	c := rs.Stages[0]
-	if c.Samples != 3 || c.P50Minutes == nil || c.Label != "measured" {
-		t.Errorf("checks = %+v, want 3 samples with durations", c)
+	if c.P50Minutes == nil || c.Label != "measured" {
+		t.Errorf("checks = %+v, want durations", c)
 	}
 	// A second refresh sees the same three merged PRs and must not count
 	// them twice.
 	if _, err := Panel(context.Background(), s, statsNow.Add(time.Minute), diagnose.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	d = RepoStatsView([]string{repo}, statsNow.Add(time.Minute), "github-actions", "github")
-	if c := d.Repos[0].Stages[0]; c.Samples != 3 {
-		t.Errorf("samples = %d, want 3 (deduplicated by PR)", c.Samples)
-	}
+	wantChecksStage(t, RepoStatsView(s, []string{repo}, statsNow.Add(time.Minute)), repo, 3)
 }
 
 // TestRepoStatsSurvivesRestart covers the restart: the store file reopens
@@ -93,12 +104,9 @@ func TestRepoStatsSurvivesRestart(t *testing.T) {
 	if _, err := Panel(context.Background(), s, later, diagnose.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	d := RepoStatsView([]string{repo}, later, "github-actions", "github")
-	if len(d.Repos) != 1 || len(d.Repos[0].Stages) != 1 {
-		t.Fatalf("repos = %+v, want the restarted store's stages", d.Repos)
-	}
-	if c := d.Repos[0].Stages[0]; c.Samples != 3 || c.P50Minutes == nil {
-		t.Errorf("checks = %+v, want the 3 samples the file held across the restart", c)
+	restarted := wantChecksStage(t, RepoStatsView(s, []string{repo}, later), repo, 3)
+	if restarted.Stages[0].P50Minutes == nil {
+		t.Error("p50 is nil, want the samples the file held across the restart")
 	}
 }
 
@@ -116,7 +124,8 @@ func TestRepoStatsViewCoversTwoRepos(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d := RepoStatsView(nil, statsNow, "tekton", "forgejo")
+	base := Source{Backend: "tekton", PRSource: "forgejo", NoCache: true}
+	d := RepoStatsView(base, nil, statsNow)
 	if len(d.Repos) != 2 {
 		t.Fatalf("repos = %+v, want both recorded repositories", d.Repos)
 	}
@@ -132,7 +141,7 @@ func TestRepoStatsViewCoversTwoRepos(t *testing.T) {
 			t.Errorf("%s stages = %+v", rs.Repo, rs.Stages)
 		}
 	}
-	d = RepoStatsView([]string{"acme/one", "acme/missing", "acme/one"}, statsNow, "github-actions", "github")
+	d = RepoStatsView(Source{NoCache: true}, []string{"acme/one", "acme/missing", "acme/one"}, statsNow)
 	if len(d.Repos) != 2 {
 		t.Fatalf("repos = %+v, want the named repositories without duplicates", d.Repos)
 	}
@@ -233,10 +242,7 @@ func TestRecordRepoStatsLogsWriteFailure(t *testing.T) {
 		t.Errorf("log does not name the write failure:\n%s", log)
 	}
 	// The in-memory figures still answer.
-	d := RepoStatsView([]string{repo}, statsNow, "github-actions", "github")
-	if len(d.Repos) != 1 || len(d.Repos[0].Stages) != 1 || d.Repos[0].Stages[0].Samples != 3 {
-		t.Errorf("repos = %+v, want the in-memory samples", d.Repos)
-	}
+	wantChecksStage(t, RepoStatsView(s, []string{repo}, statsNow), repo, 3)
 }
 
 // TestPruneRepoStatsStores covers the telemetry pruning: stores of repos no
@@ -260,5 +266,103 @@ func TestPruneRepoStatsStores(t *testing.T) {
 	repoStatsMu.Unlock()
 	if held != 1 || !kept {
 		t.Errorf("held=%d kept=%v, want only the live, most recently used store", held, kept)
+	}
+}
+
+// TestRepoStatsViewReopensPersistedStores covers the quiet repository: the
+// panel cache's idle sweep prunes the store of a repository whose panels
+// stopped being requested, and a fresh process holds none, but the samples
+// persist, so the view reopens them instead of dropping the repository (or
+// answering it with no stages).
+func TestRepoStatsViewReopensPersistedStores(t *testing.T) {
+	t.Setenv("BUZZSAW_REPO_STATS_MIN_SAMPLES", "2")
+	repo := "acme/quiet"
+	t.Cleanup(func() { dropRepoStatsStore(repo) })
+	dir := t.TempDir()
+	s := panelFixture(repo, dir)
+	if _, err := Panel(context.Background(), s, statsNow, diagnose.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the idle sweep: the repository's panels stop being requested,
+	// so its entry (and with it its store) is pruned.
+	dropRepoStatsStore(repo)
+	rs := wantChecksStage(t, RepoStatsView(s, nil, statsNow), repo, 3)
+	if rs.AsOf.IsZero() {
+		t.Fatal("as_of is zero, want the time the samples were recorded from")
+	}
+	// A named repository is reopened the same way.
+	wantChecksStage(t, RepoStatsView(s, []string{repo}, statsNow), repo, 3)
+	// The reopened store is not held: a read must not grow the registry the
+	// sweep keeps bounded.
+	repoStatsMu.Lock()
+	held := repoStatsStores[repo] != nil
+	repoStatsMu.Unlock()
+	if held {
+		t.Error("the view held the reopened store; reads must not grow the registry")
+	}
+	// With caching disabled nothing is persisted, so only held stores answer.
+	nocache := s
+	nocache.NoCache = true
+	if d := RepoStatsView(nocache, nil, statsNow); len(d.Repos) != 0 {
+		t.Errorf("repos = %+v, want none: nothing is persisted without a cache", d.Repos)
+	}
+}
+
+// tektonPipelineRunFixture is one merged PR's PipelineRun on the buzzsaw
+// trigger params, created at the fixture Epoch and succeeded.
+const tektonPipelineRunFixture = `{"metadata":{"name":"pr-7","namespace":"ci","creationTimestamp":"2026-12-01T00:00:00Z"},` +
+	`"spec":{"pipelineRef":{"name":"ci-pipeline"},"params":[{"name":"repo","value":"owner/repo"},` +
+	`{"name":"prs","value":"7"},{"name":"sha","value":"sha7"},{"name":"base","value":"main"}]},` +
+	`"status":{"conditions":[{"type":"Succeeded","status":"True","reason":"Succeeded"}]}}`
+
+// tektonTaskRunFixture is its one TaskRun: queued five minutes (creation to
+// start) then running ten (start to completion).
+const tektonTaskRunFixture = `{"metadata":{"name":"task-unit","namespace":"ci","creationTimestamp":"2026-12-01T00:00:00Z",` +
+	`"labels":{"tekton.dev/pipelineRun":"pr-7","tekton.dev/pipelineTask":"unit"}},` +
+	`"spec":{"taskRef":{"name":"unit"}},` +
+	`"status":{"startTime":"2026-12-01T00:05:00Z","completionTime":"2026-12-01T00:15:00Z",` +
+	`"conditions":[{"type":"Succeeded","status":"True","reason":"Succeeded"}]}}`
+
+// TestPanelRecordsRepoStatsTekton drives the recording path through the
+// tekton backend: a merged PR's PipelineRun and its TaskRuns, with their
+// creation-to-start queue wait, reach the store as the checks stage's
+// wait/run split, so the endpoint serves a checks stage for tekton
+// repositories too.
+func TestPanelRecordsRepoStatsTekton(t *testing.T) {
+	t.Setenv("BUZZSAW_REPO_STATS_MIN_SAMPLES", "1")
+	repo := "owner/repo"
+	t.Cleanup(func() { dropRepoStatsStore(repo) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/tekton.dev/v1/namespaces/ci/pipelineruns":
+			fmt.Fprint(w, `{"items":[`+tektonPipelineRunFixture+`]}`)
+		case "/apis/tekton.dev/v1/namespaces/ci/taskruns":
+			fmt.Fprint(w, `{"items":[`+tektonTaskRunFixture+`]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ad, err := tekton.New(repo, tekton.Options{Server: srv.URL, Token: "cluster-token", Namespace: "ci",
+		PRs: &testutil.FakeAdapter{RepoName: repo, Merged: map[int]bool{7: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Source{Repo: repo, Backend: "tekton", Adapter: ad, CacheDir: t.TempDir()}
+	if _, err := Panel(context.Background(), s, statsNow, diagnose.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	rs := wantChecksStage(t, RepoStatsView(s, []string{repo}, statsNow), repo, 1)
+	if rs.Backend != "tekton" || rs.Forge != "github" {
+		t.Errorf("backend/forge = %s/%s, want tekton on the github forge", rs.Backend, rs.Forge)
+	}
+	c := rs.Stages[0]
+	if c.P50Minutes == nil || *c.P50Minutes != 15 {
+		t.Errorf("checks = %+v, want one 15 minute sample", c)
+	}
+	if c.WaitP50 == nil || *c.WaitP50 != 5 || c.RunP50 == nil || *c.RunP50 != 10 {
+		t.Errorf("checks split = %+v, want 5 minutes queued and 10 running", c)
 	}
 }

@@ -11,5 +11,8 @@ wait/run split of `change_ci` along; below the minimum sample count
 (`BUZZSAW_REPO_STATS_MIN_SAMPLES`, default 5) a stage says so with its samples
 and no durations; a repository whose refresh fails keeps its last figures with
 their `as_of` and an error. Samples survive a restart and are capped
-(`BUZZSAW_REPO_STATS_MAX_SAMPLES`, default 10000 per repository). Works for
+(`BUZZSAW_REPO_STATS_MAX_SAMPLES`, default 10000 per repository); reading a
+repository reopens its persisted samples, so a quiet repository stays answered
+after the idle sweep drops its panels, and a store file untouched for longer
+than the window is swept away so the persisted stores stay bounded. Works for
 the GitHub Actions and Tekton backends alike. See `docs/repo-stats.md`.

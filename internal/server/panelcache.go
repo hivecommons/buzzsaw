@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -243,15 +244,26 @@ func (c *panelCache) configuredRepos() []string {
 
 // lastErrors returns each repository's last refresh error, keyed by repo, for
 // /v1/repo-stats: a repository that keeps failing to refresh is answered with
-// its last figures and that error instead of being hidden.
+// its last figures and that error instead of being hidden. One repository can
+// have several entries (the same repo asked for with two windows); the most
+// recently requested one wins, and an exact tie falls to the later cache key,
+// so the answer never depends on map iteration order.
 func (c *panelCache) lastErrors() map[string]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := map[string]string{}
-	for _, e := range c.entries {
-		if e.lastErr != "" {
-			out[e.src.Repo] = e.lastErr
+	chosen := map[string]*panelEntry{}
+	for _, k := range slices.Sorted(maps.Keys(c.entries)) {
+		e := c.entries[k]
+		if e.lastErr == "" {
+			continue
 		}
+		if cur, ok := chosen[e.src.Repo]; !ok || !e.lastReq.Before(cur.lastReq) {
+			chosen[e.src.Repo] = e
+		}
+	}
+	out := make(map[string]string, len(chosen))
+	for r, e := range chosen {
+		out[r] = e.lastErr
 	}
 	return out
 }
@@ -372,8 +384,9 @@ func (c *panelCache) tick(b Backend) {
 		case <-c.ctx.Done():
 			return
 		case <-t.C:
-			// Outside c.mu: the disk scan must not hold up requests.
+			// Outside c.mu: the disk scans must not hold up requests.
 			app.SweepHistoryFiles(time.Now())
+			app.SweepRepoStatsFiles(time.Now())
 			if !c.sweep(b) {
 				return
 			}

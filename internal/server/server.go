@@ -100,8 +100,7 @@ func LiveBackend(base app.Source) Backend {
 		Unstick: liveUnstick(base.CacheDir, base.NoCache, base.ForgeURL),
 		Loop:    liveLoop(base.CacheDir, base.NoCache, base.ForgeURL),
 		RepoStats: func(repos []string, now time.Time) repostats.Doc {
-			backend, forge := app.RepoStatsNames(base)
-			return app.RepoStatsView(repos, now, backend, forge)
+			return app.RepoStatsView(base, repos, now)
 		},
 	}
 }

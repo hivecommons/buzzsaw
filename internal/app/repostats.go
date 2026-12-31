@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +29,11 @@ var (
 	repoStatsMu     sync.Mutex
 	repoStatsStores = map[string]*heldRepoStats{}
 
+	// repoStatsDirs names every store directory a store was opened in, so
+	// the on-disk sweep keeps covering a directory after the idle sweep
+	// prunes the stores that introduced it. Guarded by repoStatsMu.
+	repoStatsDirs = map[string]bool{}
+
 	// repoStatsLogf logs store write failures; tests may redirect it.
 	repoStatsLogf = oplog.Errorf
 )
@@ -37,32 +43,58 @@ var (
 type heldRepoStats struct {
 	*repostats.Store
 	repo string
+	path string
 	used time.Time
 }
 
 func (h *heldRepoStats) heldRepo() string    { return h.repo }
 func (h *heldRepoStats) heldUsed() time.Time { return h.used }
 
+// repoStatsCacheDir resolves the cache directory root for a source: empty
+// when caching is disabled.
+func (s Source) repoStatsCacheDir() string {
+	if s.NoCache {
+		return ""
+	}
+	if s.CacheDir != "" {
+		return s.CacheDir
+	}
+	return DefaultCacheDir()
+}
+
+// repoStatsPath returns the store file path for repo under root, or empty
+// with caching disabled. Each "/" in a repository name is doubled, so the
+// name is one path element whatever the repository is called.
+func repoStatsPath(root, repo string) string {
+	if root == "" {
+		return ""
+	}
+	name := strings.NewReplacer("/", "__").Replace(repo)
+	return filepath.Join(root, repoStatsDir, name+repoStatsFileExt)
+}
+
+// noteRepoStatsDir remembers the directory a store file lives in, so the
+// sweep keeps covering it after the store itself is pruned. Must be called
+// with repoStatsMu held; a pathless store (caching disabled) names none.
+func noteRepoStatsDir(path string) {
+	if path != "" {
+		repoStatsDirs[filepath.Dir(path)] = true
+	}
+}
+
 // repoStatsStore returns the shared store for the source's repository. Unlike
 // the history store it is never nil: with caching disabled the samples are
 // kept in memory only, so the endpoint still answers with what the process
 // has learned since startup.
 func (s Source) repoStatsStore() *repostats.Store {
-	var path string
-	if !s.NoCache {
-		dir := s.CacheDir
-		if dir == "" {
-			dir = DefaultCacheDir()
-		}
-		name := strings.NewReplacer("/", "__").Replace(s.Repo)
-		path = filepath.Join(dir, repoStatsDir, name+repoStatsFileExt)
-	}
+	path := repoStatsPath(s.repoStatsCacheDir(), s.Repo)
 	repoStatsMu.Lock()
 	defer repoStatsMu.Unlock()
 	st := repoStatsStores[s.Repo]
 	if st == nil {
-		st = &heldRepoStats{Store: repostats.Open(path, repostats.WindowFromEnv(), repostats.MaxSamplesFromEnv()), repo: s.Repo}
+		st = &heldRepoStats{Store: repostats.Open(path, repostats.WindowFromEnv(), repostats.MaxSamplesFromEnv()), repo: s.Repo, path: path}
 		repoStatsStores[s.Repo] = st
+		noteRepoStatsDir(path)
 	}
 	st.used = time.Now()
 	return st.Store
@@ -133,12 +165,17 @@ func RepoStatsNames(s Source) (backend, forge string) {
 	return backend, forge
 }
 
-// RepoStatsView aggregates the recorded samples into one document. repos nil
-// or empty means every repository recorded in this process, sorted by name;
-// named repositories appear in the order asked for, and one that has no store
-// yet appears with no stages, so a configured repository whose first refresh
-// failed is still answered with its error rather than being hidden.
-func RepoStatsView(repos []string, now time.Time, backend, forge string) repostats.Doc {
+// RepoStatsView aggregates the recorded samples into one document for the
+// serve configuration base: its backend and forge names, and its cache
+// directory, from which repositories whose store is no longer held are
+// reopened. repos nil or empty means every repository with recorded samples,
+// held in memory or persisted on disk, sorted by name; named repositories
+// appear in the order asked for, and one that has no samples at all appears
+// with no stages, so a configured repository whose first refresh failed is
+// still answered with its error rather than being hidden.
+func RepoStatsView(base Source, repos []string, now time.Time) repostats.Doc {
+	backend, forge := RepoStatsNames(base)
+	dir := base.repoStatsCacheDir()
 	d := repostats.Doc{SchemaVersion: repostats.SchemaVersion, WindowHours: repostats.WindowFromEnv().Hours(),
 		MinSamples: repostats.MinSamplesFromEnv(), Repos: []repostats.RepoStats{}}
 	entry := func(repo string, st *repostats.Store) repostats.RepoStats {
@@ -151,9 +188,35 @@ func RepoStatsView(repos []string, now time.Time, backend, forge string) reposta
 	}
 	repoStatsMu.Lock()
 	defer repoStatsMu.Unlock()
+	// open answers a repository from its held store when there is one, else
+	// from its persisted file. The panel cache's idle sweep drops the stores
+	// of quiet repositories and a fresh process holds none, but the samples
+	// persist, so reading reopens them instead of answering nothing; with
+	// caching disabled nothing is persisted and only the held stores answer.
+	// The reopened store is not held, so a read cannot grow the registry the
+	// sweep keeps bounded, and a held store always wins over its file, since
+	// a failed save can leave it ahead of it.
+	open := func(repo string) *repostats.Store {
+		if h := repoStatsStores[repo]; h != nil {
+			return h.Store
+		}
+		path := repoStatsPath(dir, repo)
+		if path == "" {
+			return nil
+		}
+		noteRepoStatsDir(path)
+		return repostats.Open(path, repostats.WindowFromEnv(), repostats.MaxSamplesFromEnv())
+	}
 	if len(repos) == 0 {
-		for _, r := range slices.Sorted(maps.Keys(repoStatsStores)) {
-			d.Repos = append(d.Repos, entry(r, repoStatsStores[r].Store))
+		names := map[string]bool{}
+		for r := range repoStatsStores {
+			names[r] = true
+		}
+		for _, r := range repoStatsPersisted(dir) {
+			names[r] = true
+		}
+		for _, r := range slices.Sorted(maps.Keys(names)) {
+			d.Repos = append(d.Repos, entry(r, open(r)))
 		}
 		return d
 	}
@@ -163,19 +226,36 @@ func RepoStatsView(repos []string, now time.Time, backend, forge string) reposta
 			continue
 		}
 		seen[r] = true
-		var st *repostats.Store
-		if h := repoStatsStores[r]; h != nil {
-			st = h.Store
-		}
-		d.Repos = append(d.Repos, entry(r, st))
+		d.Repos = append(d.Repos, entry(r, open(r)))
 	}
 	return d
 }
 
+// repoStatsPersisted lists the repositories with a persisted store under
+// root, decoded from the file names repoStatsPath writes. An unreadable or
+// missing directory answers nil: the view then covers the held stores only.
+func repoStatsPersisted(root string) []string {
+	if root == "" {
+		return nil
+	}
+	ents, err := os.ReadDir(filepath.Join(root, repoStatsDir))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		name := e.Name()
+		if e.Type().IsRegular() && strings.HasSuffix(name, repoStatsFileExt) {
+			out = append(out, strings.ReplaceAll(strings.TrimSuffix(name, repoStatsFileExt), "__", "/"))
+		}
+	}
+	return out
+}
+
 // pruneRepoStatsStores drops the stores of every repo not in live, then the
 // least recently used beyond maxStores, like the history stores. A dropped
-// store loses nothing that was saved; the next panel for its repo reopens
-// the file.
+// store loses nothing that was saved: the next panel for its repo reopens
+// the file, and so does every read of the view.
 func pruneRepoStatsStores(live map[string]bool, maxStores int) {
 	pruneHeld(&repoStatsMu, repoStatsStores, live, maxStores)
 }
