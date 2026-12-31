@@ -465,7 +465,7 @@ func TestIntegratorTrailKeepsDispatchSemantics(t *testing.T) {
 			builds++
 		case obs.EvCancel:
 			cancels++
-			assertDispatchFailureDetail(t, e.Detail)
+			assertDispatchFailureDetail(t, e.Detail, errTrigger)
 		}
 	}
 	if builds != 1 {
@@ -478,9 +478,9 @@ func TestIntegratorTrailKeepsDispatchSemantics(t *testing.T) {
 
 // assertDispatchFailureDetail fails the test unless a cancel event's detail
 // names both the dispatch failure and the underlying trigger error.
-func assertDispatchFailureDetail(t *testing.T, detail string) {
+func assertDispatchFailureDetail(t *testing.T, detail string, cause error) {
 	t.Helper()
-	if !strings.Contains(detail, "dispatch failed") || !strings.Contains(detail, errTrigger.Error()) {
+	if !strings.Contains(detail, "dispatch failed") || !strings.Contains(detail, cause.Error()) {
 		t.Errorf("cancel detail %q, want the dispatch failure and its error named", detail)
 	}
 }

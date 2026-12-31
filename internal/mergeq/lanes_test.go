@@ -252,7 +252,7 @@ func TestLaneTrailKeepsDispatchSemantics(t *testing.T) {
 		for _, e := range evs {
 			if e.Ev == obs.EvCancel {
 				cancels++
-				assertDispatchFailureDetail(t, e.Detail)
+				assertDispatchFailureDetail(t, e.Detail, errTrigger)
 			}
 		}
 		if cancels == 0 {
