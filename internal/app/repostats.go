@@ -40,6 +40,9 @@ type heldRepoStats struct {
 	used time.Time
 }
 
+func (h *heldRepoStats) heldRepo() string    { return h.repo }
+func (h *heldRepoStats) heldUsed() time.Time { return h.used }
+
 // repoStatsStore returns the shared store for the source's repository. Unlike
 // the history store it is never nil: with caching disabled the samples are
 // kept in memory only, so the endpoint still answers with what the process
@@ -174,16 +177,5 @@ func RepoStatsView(repos []string, now time.Time, backend, forge string) reposta
 // store loses nothing that was saved; the next panel for its repo reopens
 // the file.
 func pruneRepoStatsStores(live map[string]bool, maxStores int) {
-	repoStatsMu.Lock()
-	defer repoStatsMu.Unlock()
-	maps.DeleteFunc(repoStatsStores, func(_ string, h *heldRepoStats) bool { return !live[h.repo] })
-	if maxStores <= 0 || len(repoStatsStores) <= maxStores {
-		return
-	}
-	oldestFirst := slices.SortedFunc(maps.Keys(repoStatsStores), func(a, b string) int {
-		return repoStatsStores[a].used.Compare(repoStatsStores[b].used)
-	})
-	for _, repo := range oldestFirst[:len(repoStatsStores)-maxStores] {
-		delete(repoStatsStores, repo)
-	}
+	pruneHeld(&repoStatsMu, repoStatsStores, live, maxStores)
 }

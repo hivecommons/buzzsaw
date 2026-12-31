@@ -17,25 +17,32 @@ import (
 )
 
 // cannedRepoStats is a Backend.RepoStats that records the repositories it
-// was asked for and answers a fixed document.
+// was asked for and answers a fixed document: one entry per named repository,
+// in the order asked for, or the two canned ones when none is named.
 func cannedRepoStats(asked *[][]string) func([]string, time.Time) repostats.Doc {
 	return func(repos []string, now time.Time) repostats.Doc {
 		if asked != nil {
 			*asked = append(*asked, repos)
 		}
-		return repostats.Doc{
-			SchemaVersion: repostats.SchemaVersion, WindowHours: 168, MinSamples: 5,
-			Repos: []repostats.RepoStats{
-				{Repo: "o/one", Forge: "github", Backend: "github-actions", Stages: []repostats.Stage{
-					{Stage: repostats.StageChecks, Samples: 3, Label: "measured", BelowMin: true,
-						WindowStart: now.Add(-168 * time.Hour), WindowEnd: now, AsOf: now},
-				}},
-				{Repo: "o/two", Forge: "github", Backend: "github-actions", Stages: []repostats.Stage{
-					{Stage: repostats.StageChecks, Samples: 12, Label: "measured",
-						WindowStart: now.Add(-168 * time.Hour), WindowEnd: now, AsOf: now},
-				}},
-			},
+		if repos == nil {
+			repos = []string{"o/one", "o/two"}
 		}
+		d := repostats.Doc{SchemaVersion: repostats.SchemaVersion, WindowHours: 168, MinSamples: 5}
+		for _, r := range repos {
+			// o/one is below the minimum sample count, o/two is not.
+			samples, below := 12, false
+			if r == "o/one" {
+				samples, below = 3, true
+			}
+			d.Repos = append(d.Repos, repostats.RepoStats{
+				Repo: r, Forge: "github", Backend: "github-actions",
+				Stages: []repostats.Stage{{
+					Stage: repostats.StageChecks, Samples: samples, Label: "measured", BelowMin: below,
+					WindowStart: now.Add(-168 * time.Hour), WindowEnd: now, AsOf: now,
+				}},
+			})
+		}
+		return d
 	}
 }
 
@@ -150,8 +157,11 @@ func TestRepoStatsServesConfiguredRepos(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Repos) != 2 || d.Repos[0].Repo != "o/one" || d.Repos[1].Repo != "o/two" {
-		t.Fatalf("repos = %+v, want the configured repositories", d.Repos)
+	if len(d.Repos) != 2 {
+		t.Fatalf("repos = %+v, want the two configured repositories", d.Repos)
+	}
+	if d.Repos[0].Repo != "o/one" || d.Repos[1].Repo != "o/two" {
+		t.Fatalf("repo order = %+v, want the configured repositories in order", d.Repos)
 	}
 	if d.Repos[0].Error != "" {
 		t.Errorf("o/one error = %q, want none (its refresh succeeds)", d.Repos[0].Error)

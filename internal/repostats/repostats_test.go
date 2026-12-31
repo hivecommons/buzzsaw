@@ -11,6 +11,15 @@ import (
 // base is a fixed clock for the tests.
 var base = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
+// mustRecord records samples into the store, failing the test on a write
+// error.
+func mustRecord(t *testing.T, s *Store, at time.Time, samples ...Sample) {
+	t.Helper()
+	if err := s.Record(at, samples); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // checksSample builds one checks stage sample carrying the wait/run split.
 func checksSample(key string, mins float64, at time.Time) Sample {
 	wait, run := mins/2, mins/2
@@ -56,9 +65,7 @@ func TestStatsAggregatesStages(t *testing.T) {
 		samples = append(samples, Sample{Stage: StageInReview, Key: keyFor(20 + i), Minutes: m,
 			At: base.Add(-time.Duration(i+1) * time.Hour)})
 	}
-	if err := s.Record(base, samples); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, base, samples...)
 	stages := s.Stats(base, 3)
 	if len(stages) != 3 {
 		t.Fatalf("got %d stages, want 3: %+v", len(stages), stages)
@@ -112,9 +119,7 @@ func TestStatsBelowMinimum(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		samples = append(samples, Sample{Stage: StageChecks, Key: keyFor(i), Minutes: 10, At: base})
 	}
-	if err := s.Record(base, samples); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, base, samples...)
 	stages := s.Stats(base, 5)
 	if len(stages) != 1 {
 		t.Fatalf("got %d stages, want 1: %+v", len(stages), stages)
@@ -134,16 +139,12 @@ func TestStatsBelowMinimum(t *testing.T) {
 func TestWindowRolls(t *testing.T) {
 	s := Open("", 24*time.Hour, 100)
 	old := checksSample("old", 99, base.Add(-23*time.Hour))
-	if err := s.Record(base, []Sample{old}); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, base, old)
 	if c := stage(t, s.Stats(base, 1), StageChecks); c.Samples != 1 {
 		t.Errorf("samples = %d, want 1", c.Samples)
 	}
 	later := base.Add(2 * time.Hour)
-	if err := s.Record(later, []Sample{checksSample("new", 5, later.Add(-time.Hour))}); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, later, checksSample("new", 5, later.Add(-time.Hour)))
 	stages := s.Stats(later, 1)
 	if len(stages) != 1 {
 		t.Fatalf("got %d stages, want 1: %+v", len(stages), stages)
@@ -163,9 +164,7 @@ func TestWindowRolls(t *testing.T) {
 func TestStorePersistsAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "acme__widgets.json")
 	first := Open(path, 7*24*time.Hour, 100)
-	if err := first.Record(base, []Sample{checksSample("pr/1", 12, base.Add(-time.Hour))}); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, first, base, checksSample("pr/1", 12, base.Add(-time.Hour)))
 	reopened := Open(path, 7*24*time.Hour, 100)
 	if got := reopened.LastRecord(); !got.Equal(base) {
 		t.Errorf("as_of = %v, want %v", got, base)
@@ -187,9 +186,7 @@ func TestStoreCapDropsOldest(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		samples = append(samples, checksSample(keyFor(i), float64(i+1), base.Add(-time.Duration(5-i)*time.Hour)))
 	}
-	if err := s.Record(base, samples); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, base, samples...)
 	c := stage(t, s.Stats(base, 1), StageChecks)
 	if c.Samples != 3 {
 		t.Fatalf("samples = %d, want 3 (the cap)", c.Samples)
@@ -203,12 +200,8 @@ func TestStoreCapDropsOldest(t *testing.T) {
 // open change recorded closed later keeps one sample.
 func TestRecordDedupesByKey(t *testing.T) {
 	s := Open("", 7*24*time.Hour, 100)
-	if err := s.Record(base, []Sample{checksSample("pr/7", 10, base.Add(-2*time.Hour))}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Record(base, []Sample{checksSample("pr/7", 25, base.Add(-time.Hour))}); err != nil {
-		t.Fatal(err)
-	}
+	mustRecord(t, s, base, checksSample("pr/7", 10, base.Add(-2*time.Hour)))
+	mustRecord(t, s, base, checksSample("pr/7", 25, base.Add(-time.Hour)))
 	c := stage(t, s.Stats(base, 1), StageChecks)
 	if c.Samples != 1 {
 		t.Fatalf("samples = %d, want 1", c.Samples)

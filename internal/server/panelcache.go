@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -237,7 +238,7 @@ func (c *panelCache) panels() []panel.Panel {
 func (c *panelCache) configuredRepos() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]string(nil), c.repos...)
+	return slices.Clone(c.repos)
 }
 
 // lastErrors returns each repository's last refresh error, keyed by repo, for

@@ -41,6 +41,9 @@ type heldStore struct {
 	used time.Time
 }
 
+func (h *heldStore) heldRepo() string    { return h.repo }
+func (h *heldStore) heldUsed() time.Time { return h.used }
+
 // historyLogf logs history store write failures; tests may redirect it.
 var historyLogf = oplog.Errorf
 

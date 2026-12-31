@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,10 +139,12 @@ type Doc struct {
 }
 
 // file is the persisted store: the samples of one repository, deduplicated by
-// key, sorted by (At, Key) so the file is stable between saves.
+// key, sorted by (At, Key) so the file is stable between saves, and when they
+// were last recorded from, so a restart keeps serving the true as_of.
 type file struct {
-	Version int      `json:"version"`
-	Samples []Sample `json:"samples"`
+	Version int       `json:"version"`
+	Samples []Sample  `json:"samples"`
+	AsOf    time.Time `json:"as_of"`
 }
 
 // Store holds the samples of one repository. A Store with an empty path keeps
@@ -189,6 +193,7 @@ func Open(path string, window time.Duration, maxSamples int) *Store {
 		return s
 	}
 	s.f = f
+	s.asOf = f.AsOf
 	for _, x := range f.Samples {
 		s.byKey[x.Key] = x
 	}
@@ -203,6 +208,7 @@ func (s *Store) Record(now time.Time, samples []Sample) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asOf = now.UTC()
+	s.f.AsOf = s.asOf
 	for _, x := range samples {
 		if x.Key == "" {
 			return fmt.Errorf("repo stats: sample for stage %s has no key", x.Stage)
@@ -244,11 +250,11 @@ func (s *Store) trim(now time.Time) {
 }
 
 func sortSamples(xs []Sample) {
-	sort.Slice(xs, func(i, j int) bool {
-		if !xs[i].At.Equal(xs[j].At) {
-			return xs[i].At.Before(xs[j].At)
+	slices.SortFunc(xs, func(a, b Sample) int {
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
 		}
-		return xs[i].Key < xs[j].Key
+		return strings.Compare(a.Key, b.Key)
 	})
 }
 
@@ -346,7 +352,7 @@ func (s *Store) Stats(now time.Time, minSamples int) []Stage {
 		for i, x := range xs {
 			mins[i] = x.Minutes
 		}
-		st.P50Minutes, st.P90Minutes = ptr(stats.Round(stats.Percentile(mins, 0.5), decimals)), ptr(stats.Round(stats.Percentile(mins, 0.9), decimals))
+		st.P50Minutes, st.P90Minutes = stagePercentiles(mins)
 		// Carry the checks wait/run split along where the samples have it.
 		var wait, run []float64
 		for _, x := range xs {
@@ -358,10 +364,10 @@ func (s *Store) Stats(now time.Time, minSamples int) []Stage {
 			}
 		}
 		if len(wait) >= minSamples {
-			st.WaitP50, st.WaitP90 = ptr(stats.Round(stats.Percentile(wait, 0.5), decimals)), ptr(stats.Round(stats.Percentile(wait, 0.9), decimals))
+			st.WaitP50, st.WaitP90 = stagePercentiles(wait)
 		}
 		if len(run) >= minSamples {
-			st.RunP50, st.RunP90 = ptr(stats.Round(stats.Percentile(run, 0.5), decimals)), ptr(stats.Round(stats.Percentile(run, 0.9), decimals))
+			st.RunP50, st.RunP90 = stagePercentiles(run)
 		}
 		out = append(out, st)
 	}
@@ -380,3 +386,9 @@ func stageRank(name string) int {
 }
 
 func ptr(v float64) *float64 { return &v }
+
+// stagePercentiles rounds the p50 and p90 of the sample minutes, for the stage
+// durations and the checks wait/run split alike.
+func stagePercentiles(xs []float64) (p50, p90 *float64) {
+	return ptr(stats.Round(stats.Percentile(xs, 0.5), decimals)), ptr(stats.Round(stats.Percentile(xs, 0.9), decimals))
+}

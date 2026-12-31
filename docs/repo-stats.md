@@ -67,7 +67,8 @@ computation hands its per-change CI splits and review clocks to the store.
 The added forge calls per repository are none. An open review clock is left
 out until a later refresh records it closed.
 
-Samples survive a restart when the cache directory does. Samples older than
+Samples survive a restart when the cache directory does, and so does the
+`as_of` they were last recorded from. Samples older than
 the window are dropped, which is what makes the window roll.
 
 ## Settings

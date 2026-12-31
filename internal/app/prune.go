@@ -4,6 +4,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/capacity"
@@ -44,17 +45,32 @@ func pruneCapacityManagers(live map[string]bool) {
 }
 
 func pruneStores(live map[string]bool, maxStores int) {
-	storesMu.Lock()
-	defer storesMu.Unlock()
-	maps.DeleteFunc(stores, func(_ string, st *heldStore) bool { return !live[st.repo] })
-	if maxStores <= 0 || len(stores) <= maxStores {
+	pruneHeld(&storesMu, stores, live, maxStores)
+}
+
+// heldEntry is a per-repository store PruneTelemetry can drop: the repo it
+// belongs to and when it was last used.
+type heldEntry interface {
+	heldRepo() string
+	heldUsed() time.Time
+}
+
+// pruneHeld drops the entries of every repository not in live, then the least
+// recently used beyond maxStores (0 or less means no cap). A dropped store
+// loses nothing that was saved, since the next panel for its repo reopens the
+// file.
+func pruneHeld[T heldEntry](mu *sync.Mutex, held map[string]T, live map[string]bool, maxStores int) {
+	mu.Lock()
+	defer mu.Unlock()
+	maps.DeleteFunc(held, func(_ string, h T) bool { return !live[h.heldRepo()] })
+	if maxStores <= 0 || len(held) <= maxStores {
 		return
 	}
-	oldestFirst := slices.SortedFunc(maps.Keys(stores), func(a, b string) int {
-		return stores[a].used.Compare(stores[b].used)
+	oldestFirst := slices.SortedFunc(maps.Keys(held), func(a, b string) int {
+		return held[a].heldUsed().Compare(held[b].heldUsed())
 	})
-	for _, path := range oldestFirst[:len(stores)-maxStores] {
-		delete(stores, path)
+	for _, key := range oldestFirst[:len(held)-maxStores] {
+		delete(held, key)
 	}
 }
 
