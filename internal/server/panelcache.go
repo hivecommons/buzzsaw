@@ -387,6 +387,7 @@ func (c *panelCache) tick(b Backend) {
 			// Outside c.mu: the disk scans must not hold up requests.
 			app.SweepHistoryFiles(time.Now())
 			app.SweepRepoStatsFiles(time.Now())
+			app.SweepCapacityFiles(time.Now())
 			if !c.sweep(b) {
 				return
 			}
