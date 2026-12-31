@@ -232,6 +232,29 @@ func (c *panelCache) panels() []panel.Panel {
 	return out
 }
 
+// configuredRepos returns the configured repositories, the ones /v1/repo-stats
+// answers for when no repo filter names any.
+func (c *panelCache) configuredRepos() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.repos...)
+}
+
+// lastErrors returns each repository's last refresh error, keyed by repo, for
+// /v1/repo-stats: a repository that keeps failing to refresh is answered with
+// its last figures and that error instead of being hidden.
+func (c *panelCache) lastErrors() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]string{}
+	for _, e := range c.entries {
+		if e.lastErr != "" {
+			out[e.src.Repo] = e.lastErr
+		}
+	}
+	return out
+}
+
 func (c *panelCache) snapshot(e *panelEntry) panel.Panel {
 	if e.p == nil {
 		return panel.Panel{SchemaVersion: panel.SchemaVersion, Repo: e.src.Repo, Branch: e.src.Branch, State: stateWarming, Refreshing: e.refreshing, LastError: e.lastErr,

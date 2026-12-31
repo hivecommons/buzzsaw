@@ -10,8 +10,9 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/history"
 )
 
-// PruneTelemetry drops the process-wide per-repo state (open history stores,
-// history write error counts, enrichment error counts, capacity managers) of every repo not in
+// PruneTelemetry drops the process-wide per-repo state (open history and
+// repo-stats stores, history write error counts, enrichment error counts,
+// capacity managers) of every repo not in
 // live, then closes the least recently used stores beyond maxStores (0 or less
 // means no cap): one live repo can be requested with any number of branches,
 // and each branch has its own store. A dropped store loses nothing that was
@@ -19,6 +20,7 @@ import (
 // from zero, which Prometheus treats as a counter reset.
 func PruneTelemetry(live map[string]bool, maxStores int) {
 	pruneStores(live, maxStores)
+	pruneRepoStatsStores(live, maxStores)
 
 	historyErrsMu.Lock()
 	maps.DeleteFunc(historyErrs, func(repo string, _ uint64) bool { return !live[repo] })
