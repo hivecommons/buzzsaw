@@ -121,6 +121,35 @@ type Options struct {
 	GitMerge bool
 }
 
+// Validate rejects Options whose per-forge fields are set for a forge that
+// ignores them, the way CheckFlag rejects a forge a command does not serve,
+// so a flag carried from another forge's deployment fails loudly instead of
+// steering nothing. The error names the flag and the forges that honor it.
+// The zero value of every field stays valid on every forge: an unset field
+// means "forge default".
+func (o Options) Validate() error {
+	f := Normalize(o.Forge)
+	if f != GitHub {
+		switch {
+		case o.ExcludeBranches != nil:
+			return fmt.Errorf("-exclude-branches is GitHub only")
+		case o.AllowForks:
+			return fmt.Errorf("-allow-forks is GitHub only")
+		case o.TokenSource != nil:
+			return fmt.Errorf("TokenSource is GitHub only")
+		}
+	}
+	if f != Forgejo && f != Gitea {
+		switch {
+		case o.ListCacheTTL != 0:
+			return fmt.Errorf("-list-cache is Forgejo and Gitea only")
+		case o.GitMerge:
+			return fmt.Errorf("-git-merge is Forgejo and Gitea only")
+		}
+	}
+	return nil
+}
+
 // DefaultTokenEnv is the token variable consulted when none is named.
 func DefaultTokenEnv(name string) string {
 	switch strings.ToLower(name) {
@@ -169,6 +198,9 @@ func ResolveURL(flag string) string {
 func Open(o Options) (forge.Forge, error) {
 	if o.Repo == "" {
 		return nil, fmt.Errorf("-repo is required")
+	}
+	if err := o.Validate(); err != nil {
+		return nil, err
 	}
 	url := ResolveURL(o.APIURL)
 	switch strings.ToLower(o.Forge) {

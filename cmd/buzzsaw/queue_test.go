@@ -311,6 +311,65 @@ func TestOptionsExcludeBranches(t *testing.T) {
 	}
 }
 
+// The -exclude-branches default must not reach a forge that ignores the
+// flag: the default list is GitHub only, so forwarding it would turn every
+// GitLab and Forgejo run into the forges.Open validation error. A flag the
+// operator set explicitly is forwarded, and Open names the mismatch.
+func TestOptionsExcludeBranchesNotForwardedToOtherForges(t *testing.T) {
+	_, qf := parseQueueFlags(t, "-forge", "gitlab", "-repo", "g/p")
+	if got := qf.options(false).ExcludeBranches; got != nil {
+		t.Errorf("ExcludeBranches = %#v, want nil for a forge that ignores the flag", got)
+	}
+	fs, qf := parseQueueFlags(t, "-forge", "gitlab", "-repo", "g/p", "-exclude-branches", "bot/")
+	qf.noteExplicit(fs)
+	if got := qf.options(false).ExcludeBranches; got == nil {
+		t.Fatal("an explicitly set -exclude-branches must be forwarded so Open can reject it")
+	}
+}
+
+// TestAdapterRejectsForgeMismatchedOptions pins the wiring issue #589
+// reports: the queue forwards the per-forge flags whatever -forge says, so
+// a flag the chosen forge ignores must fail the run naming the flag, the
+// way -app-id does, instead of running with the option silently dropped.
+func TestAdapterRejectsForgeMismatchedOptions(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"git merge on gitlab", []string{"-forge", "gitlab", "-repo", "g/p", "-git-merge"},
+			"-git-merge is Forgejo and Gitea only"},
+		{"list cache on github", []string{"-repo", "o/r", "-list-cache", "5m"},
+			"-list-cache is Forgejo and Gitea only"},
+		{"allow forks on forgejo", []string{"-forge", "forgejo", "-repo", "o/r", "-api-url", "https://h/api/v1", "-allow-forks"},
+			"-allow-forks is GitHub only"},
+		{"exclude branches on gitea", []string{"-forge", "gitea", "-repo", "o/r", "-api-url", "https://h/api/v1", "-exclude-branches", "bot/"},
+			"-exclude-branches is GitHub only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, qf := parseQueueFlags(t, tc.args...)
+			qf.noteExplicit(fs)
+			_, err := qf.adapter(false)
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("adapter() = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+	// A forge that honors the flags, and a forge with none of them set,
+	// must keep building an adapter.
+	fs, qf := parseQueueFlags(t, "-forge", "forgejo", "-repo", "o/r", "-api-url", "https://h/api/v1", "-git-merge", "-list-cache", "5m")
+	qf.noteExplicit(fs)
+	if _, err := qf.adapter(false); err != nil {
+		t.Errorf("adapter() with the flags the forge honors = %v, want no error", err)
+	}
+	fs, qf = parseQueueFlags(t, "-forge", "gitlab", "-repo", "g/p")
+	qf.noteExplicit(fs)
+	if _, err := qf.adapter(false); err != nil {
+		t.Errorf("adapter() with no per-forge flags set = %v, want no error", err)
+	}
+}
+
 func TestTickErrLimiterRateLimitsAndResets(t *testing.T) {
 	t0 := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	now := t0

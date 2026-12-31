@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
@@ -38,6 +40,52 @@ func TestEnvSuppliesSelfHostedURL(t *testing.T) {
 	t.Setenv(forges.URLEnv, "https://git.example.com/api/v1")
 	if _, err := forges.Open(forges.Options{Forge: "gitea", Repo: "o/r"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOpenRejectsForgeSpecificOptions pins the contract issue #589 reports:
+// a per-forge field set for a forge that ignores it is a usage error naming
+// the flag and the forges that honor it, mirroring the -app-id and CheckFlag
+// style, never a silent drop. The zero value of every field stays valid on
+// every forge, so an unset field keeps meaning "forge default".
+func TestOpenRejectsForgeSpecificOptions(t *testing.T) {
+	cases := []struct {
+		name    string
+		honored []string
+		set     func(*forges.Options)
+		wantErr string
+	}{
+		{"ExcludeBranches", []string{forges.GitHub}, func(o *forges.Options) { o.ExcludeBranches = []string{"sync/"} },
+			"-exclude-branches is GitHub only"},
+		{"AllowForks", []string{forges.GitHub}, func(o *forges.Options) { o.AllowForks = true },
+			"-allow-forks is GitHub only"},
+		{"TokenSource", []string{forges.GitHub}, func(o *forges.Options) {
+			o.TokenSource = func(context.Context) (string, error) { return "", nil }
+		}, "TokenSource is GitHub only"},
+		{"ListCacheTTL", []string{forges.Forgejo, forges.Gitea}, func(o *forges.Options) { o.ListCacheTTL = time.Minute },
+			"-list-cache is Forgejo and Gitea only"},
+		{"GitMerge", []string{forges.Forgejo, forges.Gitea}, func(o *forges.Options) { o.GitMerge = true },
+			"-git-merge is Forgejo and Gitea only"},
+	}
+	for _, forgeName := range forges.Names() {
+		if _, err := forges.Open(forges.Options{Forge: forgeName, Repo: "o/r", APIURL: "https://h/api/v1"}); err != nil {
+			t.Errorf("Open(%s) with only forge-independent options: %v", forgeName, err)
+		}
+		for _, c := range cases {
+			var o forges.Options
+			c.set(&o)
+			o.Forge, o.Repo, o.APIURL = forgeName, "o/r", "https://h/api/v1"
+			_, err := forges.Open(o)
+			if slices.Contains(c.honored, forgeName) {
+				if err != nil {
+					t.Errorf("Open(%s) with %s set = %v; the forge honors it, want no error", forgeName, c.name, err)
+				}
+				continue
+			}
+			if err == nil || err.Error() != c.wantErr {
+				t.Errorf("Open(%s) with %s set = %v; the forge ignores it, want %q", forgeName, c.name, err, c.wantErr)
+			}
+		}
 	}
 }
 

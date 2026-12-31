@@ -110,6 +110,9 @@ type queueFlags struct {
 	// token caches the forge token, resolved once by forgeToken.
 	token         string
 	tokenResolved bool
+	// explicit names the flags set on the command line (noteExplicit), so a
+	// forge-specific option can tell a set flag from its default.
+	explicit map[string]bool
 }
 
 func (q *queueFlags) register(fs *flag.FlagSet) {
@@ -268,12 +271,32 @@ func (q *queueFlags) options(dry bool) forges.Options {
 // non-nil slice as "exclude nothing" (github.Config), so a value the operator
 // set must never collapse back to nil, which split does for values with no
 // non-empty parts ("" or ","). The flag's default is the default prefix
-// list, so an unset flag still passes the defaults through.
+// list, so an unset flag still passes the defaults through. The flag is
+// GitHub only: another forge gets nil, the field's zero value, so the
+// default does not trip the forges.Open validation, unless the operator set
+// the flag explicitly, in which case it is forwarded and Open names the
+// mismatch instead of silently dropping the list.
 func (q *queueFlags) excludeBranches() []string {
+	if forges.Normalize(q.forgeName) != forges.GitHub && !q.explicit["exclude-branches"] {
+		return nil
+	}
 	if prefixes := split(q.exclude); prefixes != nil {
 		return prefixes
 	}
 	return []string{}
+}
+
+// noteExplicit records the flags the operator set on the command line, so a
+// forge-specific option with a non-zero default (today -exclude-branches)
+// can tell a set flag from the default before forges.Open rejects the
+// combination.
+func (q *queueFlags) noteExplicit(fs *flag.FlagSet) {
+	fs.Visit(func(f *flag.Flag) {
+		if q.explicit == nil {
+			q.explicit = map[string]bool{}
+		}
+		q.explicit[f.Name] = true
+	})
 }
 
 // queueConfig applies -tier, then explicit -batch, -depth and -lanes, then the
@@ -695,6 +718,7 @@ func runQueueLive(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	qf.noteExplicit(fs)
 	if err := qf.resolveLabels(fs); err != nil {
 		fmt.Fprintln(stderr, "queue run:", err)
 		return 2
@@ -812,6 +836,7 @@ func runQueueShadow(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	qf.noteExplicit(fs)
 	vs, err := parseVariants(*variants)
 	if err != nil {
 		fmt.Fprintln(stderr, "queue shadow:", err)
