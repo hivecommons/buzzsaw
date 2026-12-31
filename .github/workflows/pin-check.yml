@@ -84,6 +84,12 @@ jobs:
           # registry-1.docker.io gitea/gitea.
           split_ref() {
             local name="$1" host reg rest repo
+            # Strip the tag before reading the host: registry_host looks
+            # for a dot in the first path element, and a bare reference
+            # like alpine:3.25 carries its tag's dot there, so the whole
+            # reference would be taken for a registry host and the
+            # manifest probe would hit https://alpine:3.25/ and fail.
+            name="${name%:*}"
             host="$(registry_host "$name")"
             if [ "$host" = docker.io ]; then
               reg=registry-1.docker.io

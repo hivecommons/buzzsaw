@@ -10,4 +10,6 @@ host to 15 (the LTS line the live conformance tier tests) and the
 Actions runners to 13, each pinned to the digest its tag pointed at
 when the change was made (measured from the registries), so a moved or
 repushed tag is surfaced by the weekly drift check instead of silently
-followed.
+followed. The check's host split no longer mistakes a bare reference
+with a dotted tag, such as `alpine:3.25`, for a registry host, which
+kept the resolve step from reading the alpine pin at all.
