@@ -239,7 +239,7 @@ func TestLaneTrailKeepsDispatchSemantics(t *testing.T) {
 		}
 		for _, name := range []string{"lane-0", "lane-1"} {
 			if !lanes[name] {
-				t.Errorf("%s wrote no build event, want one per dispatched build:\n%s", name, evs)
+				t.Errorf("%s wrote no build event, want one per dispatched build:\n%+v", name, evs)
 			}
 		}
 	})
