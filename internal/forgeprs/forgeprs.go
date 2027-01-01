@@ -95,10 +95,7 @@ func New(c Config) (*Source, error) {
 	if cache == nil {
 		cache = diskcache.NopCache{}
 	}
-	cl := restclient.Client{BaseURL: strings.TrimRight(c.BaseURL, "/") + "/repos/" + c.Repo, HTTP: c.HTTP}
-	if c.Token != "" {
-		cl.HeaderName, cl.HeaderVal = "Authorization", "token "+c.Token
-	}
+	cl := restclient.RepoClient(c.BaseURL, c.Repo, c.Token, false, c.HTTP)
 	return &Source{repo: c.Repo, scope: cacheScope(c.BaseURL), api: cl, cache: cache}, nil
 }
 

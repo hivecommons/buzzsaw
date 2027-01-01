@@ -63,6 +63,16 @@ type Forge interface {
 	Comment(ctx context.Context, number int, body string) error
 }
 
+// ActionRefuser is optional: a forge that cannot serve a write at all (no
+// endpoint exists on the host) names the gap here, and apply reports that
+// error for the action instead of attempting it. Without it a refused
+// rerun-failed would surface only as the engine's generic "no failed run"
+// message, because a forge without run ids never reaches RerunFailed.
+type ActionRefuser interface {
+	// Refuse returns the reason action cannot run on this forge, or nil.
+	Refuse(action string) error
+}
+
 // RateReporter is optional: a forge that knows its remaining request budget
 // lets the engine stop before the limit is spent.
 type RateReporter interface {
