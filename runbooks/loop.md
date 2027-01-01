@@ -238,10 +238,13 @@ is silent meanwhile. The 15 minutes is an estimate that leaves room for a
   [Kill switch engaged](#kill-switch-engaged). Any other crash names its
   cause in `kubectl logs --previous`.
 - A crash loop whose stderr reads `loop: state file <path>: state file is
-  corrupt: ...` is an unparseable guard state file on a run that is not
-  supervised (no `--watch` with `--metrics-addr`): a supervised run moves
-  the file aside and starts empty instead. Move the file aside by hand
-  (`mv <path> <path>.corrupt-manual`) and restart; the guards reset as in
+  corrupt: ...` is an unparseable guard state file on an unsupervised run
+  (no `--watch` with `--metrics-addr`), or a supervised run whose
+  quarantine rename failed (followed by `loop: quarantining the corrupt
+  state file: ...`). Otherwise a supervised run moves the file aside and
+  starts empty instead. Move the file aside by hand
+  (`mv <path> <path>.corrupt-manual`) and restart (after fixing the volume
+  permission or mount error if the rename failed); the guards reset as in
   [BuzzsawLoopStateFreshStart](#buzzsawloopstatefreshstart).
 - A running pod whose log repeats `metrics listener failed; retrying` cannot
   bind `--metrics-addr`; the error on that line says why.
