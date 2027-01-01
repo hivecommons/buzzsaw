@@ -90,10 +90,11 @@ stable ID, measured evidence, a deterministic replay safety check and a rollback
 
 - `Filer` (`recommend.GitHubFiler`, wired into `buzzsaw file`): create or update
   issues on GitHub via `internal/ghrest`, deduplicating on the hidden marker
-  `<!-- buzzsaw:id=bz-... -->`.
+  `<!-- buzzsaw:id=bz-... -->` (a closed issue carrying the marker is reopened
+  when its recommendation fires again, so one recommendation keeps one issue).
 - `Verifier` (`app.Verifier`, wired into `buzzsaw verify`): re-measure after
-  merge over 20 or more heads and report the measured saving against the
-  baseline.
+  merge over 20 or more heads in both the after and baseline windows and
+  report the measured saving against the baseline.
 
 Agents may optionally consume the issues, but the replay check decides safety.
 

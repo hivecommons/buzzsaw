@@ -76,6 +76,8 @@ func TestWriteVerifyResult(t *testing.T) {
 		{"pass", recommend.Verification{ID: "bz-1", HeadsMeasured: 22, BaselinePerHead: 10, AfterPerHead: 7, MeasuredSaving: 3, MeetsAcceptance: true}, "pass"},
 		{"fail", recommend.Verification{ID: "bz-1", HeadsMeasured: 22, BaselinePerHead: 10, AfterPerHead: 9.5, MeasuredSaving: 0.5, MeetsAcceptance: false}, "fail"},
 		{"insufficient", recommend.Verification{ID: "bz-1", HeadsMeasured: 5, InsufficientData: true}, "insufficient data (5 < 20 heads)"},
+		{"insufficient baseline window", recommend.Verification{ID: "bz-1", HeadsMeasured: 25, BaselineHeads: 4, InsufficientData: true}, "insufficient data (baseline window has 4 < 20 heads)"},
+		{"notes are printed", recommend.Verification{ID: "bz-1", HeadsMeasured: 25, MeetsAcceptance: true, Notes: []string{"issue lookup failed: rate limited"}}, "note:            issue lookup failed: rate limited"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

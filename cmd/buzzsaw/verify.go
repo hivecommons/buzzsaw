@@ -6,7 +6,6 @@ import (
 	"io"
 
 	"github.com/hivecommons/buzzsaw/internal/app"
-	"github.com/hivecommons/buzzsaw/internal/measure"
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 )
 
@@ -15,10 +14,9 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var src app.Source
 	sourceFlags(fs, &src)
-	fs.IntVar(&src.MinSamples, "min-samples", measure.DefaultMinSamples, "minimum merged changes with full job timestamps before the per change CI wait/run split is reported")
 	id := fs.String("id", "", "recommendation ID to verify, for example bz-0123456789ab (required)")
-	minHeads := fs.Int("min-heads", recommend.MinVerifyHeads, "minimum post-merge heads required before reporting a verdict")
-	baseline := fs.Float64("baseline", 0, "baseline minutes per head (measured); 0 measures the baseline window before --since")
+	minHeads := fs.Int("min-heads", recommend.MinVerifyHeads, "minimum post-merge heads required in the after and baseline windows before reporting a verdict")
+	baseline := fs.Float64("baseline", 0, "baseline minutes per head (measured); 0 measures a baseline window as long as the after window, ending at --since")
 	baselineSince := fs.String("baseline-since", "", "baseline window start, YYYY-MM-DD or RFC3339")
 	baselineUntil := fs.String("baseline-until", "", "baseline window end, YYYY-MM-DD or RFC3339 (default: --since)")
 	expectedSaving := fs.Float64("expected-saving", 0, "minimum minutes saved per head to meet acceptance (default: issue estimate or >0)")
@@ -70,9 +68,14 @@ func writeVerifyResult(w io.Writer, repo string, minHeads int, v recommend.Verif
 	fmt.Fprintf(w, "  baseline:        %.2f min/head (measured)\n", v.BaselinePerHead)
 	fmt.Fprintf(w, "  after:           %.2f min/head (measured)\n", v.AfterPerHead)
 	fmt.Fprintf(w, "  saving:          %.2f min/head (measured)\n", v.MeasuredSaving)
+	for _, n := range v.Notes {
+		fmt.Fprintf(w, "  note:            %s\n", n)
+	}
 	switch {
-	case v.InsufficientData:
+	case v.InsufficientData && v.HeadsMeasured < minHeads:
 		fmt.Fprintf(w, "  acceptance:      insufficient data (%d < %d heads)\n", v.HeadsMeasured, minHeads)
+	case v.InsufficientData:
+		fmt.Fprintf(w, "  acceptance:      insufficient data (baseline window has %d < %d heads)\n", v.BaselineHeads, minHeads)
 	case v.MeetsAcceptance:
 		fmt.Fprintln(w, "  acceptance:      pass")
 	default:

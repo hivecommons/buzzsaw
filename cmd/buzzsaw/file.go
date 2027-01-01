@@ -39,6 +39,17 @@ func runFile(args []string, stdout, stderr io.Writer) int {
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "file:", err)
+		// A failed run may already have created or updated issues; print
+		// them so the partial filing is visible.
+		if len(results) > 0 {
+			if *asJSON {
+				if jerr := writeJSON(stdout, results); jerr != nil {
+					fmt.Fprintln(stderr, "file:", jerr)
+				}
+			} else {
+				writeFileResults(stdout, src.Repo, results)
+			}
+		}
 		return 1
 	}
 	if *asJSON {
@@ -60,11 +71,12 @@ func writeFileResults(w io.Writer, repo string, results []app.FileResult) {
 	fmt.Fprintf(w, "Buzzsaw file: %s (%d recommendations):\n", repo, len(results))
 	for _, r := range results {
 		action := "updated"
+		verb := "update"
 		if r.Created {
-			action = "created"
+			action, verb = "created", "create"
 		}
 		if r.DryRun {
-			action = "would " + action[:len(action)-1]
+			action = "would " + verb
 		}
 		if r.URL != "" {
 			fmt.Fprintf(w, "  %-13s  %s  [%s] %s (%s)\n", action, r.ID, r.Rule, r.Title, r.URL)

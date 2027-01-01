@@ -57,13 +57,22 @@ type Filer interface {
 
 // Verification is a post-merge re-measure result.
 type Verification struct {
-	ID               string  `json:"id"`
-	HeadsMeasured    int     `json:"heads_measured"`
-	MeasuredSaving   float64 `json:"measured_minutes_saved_per_head"`
-	BaselinePerHead  float64 `json:"baseline_minutes_per_head"`
-	AfterPerHead     float64 `json:"after_minutes_per_head"`
-	MeetsAcceptance  bool    `json:"meets_acceptance"`
-	InsufficientData bool    `json:"insufficient_data"`
+	ID            string `json:"id"`
+	HeadsMeasured int    `json:"heads_measured"`
+	// BaselineHeads is the heads in the measured baseline window; 0 when the
+	// baseline came from --baseline directly instead of a window.
+	BaselineHeads   int     `json:"baseline_heads_measured"`
+	MeasuredSaving  float64 `json:"measured_minutes_saved_per_head"`
+	BaselinePerHead float64 `json:"baseline_minutes_per_head"`
+	AfterPerHead    float64 `json:"after_minutes_per_head"`
+	MeetsAcceptance bool    `json:"meets_acceptance"`
+	// InsufficientData marks a window below the minimum heads, so no
+	// acceptance verdict is reported.
+	InsufficientData bool `json:"insufficient_data"`
+	// Notes says what the verdict rests on when it is less grounded than it
+	// looks: a failed issue lookup, an unmerged fix, or an after window that
+	// fell back to the default window instead of the merge time.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // MinVerifyHeads is the least number of post-merge heads `verify` needs.

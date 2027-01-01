@@ -25,11 +25,17 @@ type FileOptions struct {
 	Diagnose diagnose.Options
 	Filer    recommend.Filer
 	Rules    []string
-	DryRun   bool
+	// DryRun is honored by the GitHub filer File builds when Filer is nil:
+	// it reports what would be filed without writing. An injected Filer is
+	// left alone and carries its own dry-run switch; FileResult.DryRun then
+	// only echoes this option.
+	DryRun bool
 }
 
 // File runs diagnose and files each matching recommendation as a deduplicated
-// GitHub issue.
+// GitHub issue. The results of every recommendation filed before a failure
+// are returned together with that failure, so issues already created on the
+// forge stay visible to the caller.
 func File(ctx context.Context, s Source, now time.Time, opts FileOptions) ([]FileResult, error) {
 	d, err := Diagnose(ctx, s, now, opts.Diagnose)
 	if err != nil {
@@ -37,11 +43,19 @@ func File(ctx context.Context, s Source, now time.Time, opts FileOptions) ([]Fil
 	}
 	filer := opts.Filer
 	if filer == nil {
-		tok, err := ghactions.Token()
+		// The filer targets the source's API root on a GitHub-backed source
+		// (--api-url, so filing works on GitHub Enterprise) and github.com
+		// otherwise, and the token is resolved for that root, mirroring
+		// capacityForge.
+		apiURL := ""
+		if s.githubBacked() {
+			apiURL = s.forgeURL()
+		}
+		tok, err := ghactions.TokenForURL(apiURL)
 		if err != nil {
 			return nil, err
 		}
-		gf := recommend.NewGitHubFiler(s.forgeURL(), tok)
+		gf := recommend.NewGitHubFiler(apiURL, tok)
 		gf.Budget = ghactions.DefaultBudget
 		gf.DryRun = opts.DryRun
 		filer = gf

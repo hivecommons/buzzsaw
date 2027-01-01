@@ -2,11 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
@@ -15,8 +11,6 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/recommend"
 	"github.com/hivecommons/buzzsaw/internal/stats"
 )
-
-const verifyDecimals = 2
 
 // Verifier implements recommend.Verifier by measuring post-merge CI cost and
 // comparing it against a baseline window or explicit baseline.
@@ -33,54 +27,71 @@ type Verifier struct {
 
 var _ recommend.Verifier = (*Verifier)(nil)
 
-type verifyIssue struct {
-	Body        string          `json:"body"`
-	ClosedAt    *time.Time      `json:"closed_at"`
-	PullRequest json.RawMessage `json:"pull_request"`
-}
-
-func (v *Verifier) lookupIssue(ctx context.Context, repo, id string) (*verifyIssue, error) {
+// lookupIssue finds the labeled issue carrying id's marker. The token is
+// resolved for the API root the client targets (the source's --api-url on a
+// GitHub-backed source, so a GitHub Enterprise root is not handed a
+// github.com credential), mirroring capacityForge.
+func (v *Verifier) lookupIssue(ctx context.Context, repo, id string) (*recommend.LabeledIssue, error) {
 	tok := v.IssueToken
-	if tok == "" {
-		var err error
-		tok, err = ghactions.Token()
-		if err != nil {
-			return nil, err
-		}
-	}
 	baseURL := v.IssueAPIURL
-	if baseURL == "" {
+	if baseURL == "" && v.Source.githubBacked() {
 		baseURL = v.Source.forgeURL()
 	}
 	if baseURL == "" {
 		baseURL = ghrest.DefaultBaseURL
 	}
-	c := &ghrest.Client{BaseURL: baseURL, Token: tok, Budget: ghactions.DefaultBudget}
-	marker := recommend.Marker(id)
-	for page := 1; page <= issueMaxPage; page++ {
-		var is []verifyIssue
-		path := fmt.Sprintf("repos/%s/issues?labels=%s&state=all&sort=updated&per_page=%d&page=%d",
-			repo, url.QueryEscape(issueLabel), issuePerPage, page)
-		if _, err := c.Do(ctx, http.MethodGet, path, nil, &is); err != nil {
+	if tok == "" {
+		var err error
+		tok, err = ghactions.TokenForURL(baseURL)
+		if err != nil {
 			return nil, err
 		}
-		for _, item := range is {
-			if item.PullRequest != nil {
-				continue
-			}
-			if foundID, ok := recommend.ExtractID(item.Body); (ok && foundID == id) || strings.Contains(item.Body, marker) {
-				return &item, nil
+	}
+	c := &ghrest.Client{BaseURL: baseURL, Token: tok, Budget: ghactions.DefaultBudget}
+	return recommend.FindIssue(ctx, c, repo, id)
+}
+
+// defaultWindowNote says the after window is the source default rather than
+// the window since the merge, so a verdict over it reads as ungrounded.
+const defaultWindowNote = "the after window falls back to the default window, not the window since the merge"
+
+// seedFromIssue seeds a missing --since and expected saving from the labeled
+// issue a lookup returned. The lookup is best effort: every outcome that
+// leaves the since window unset or the expected saving unknown reports
+// itself in notes, so a verdict never looks more grounded than the window it
+// was measured over.
+func seedFromIssue(since string, expectedSaving float64, iss *recommend.LabeledIssue, lookupErr error) (string, float64, []string) {
+	var notes []string
+	switch {
+	case lookupErr != nil:
+		notes = append(notes, "issue lookup failed: "+lookupErr.Error())
+	case iss == nil:
+		notes = append(notes, "no labeled issue carries the marker for this recommendation")
+	default:
+		if since == "" {
+			if iss.ClosedAt != nil {
+				since = iss.ClosedAt.UTC().Format(time.RFC3339)
+			} else {
+				notes = append(notes, "the labeled issue is still open, so the fix has not merged")
 			}
 		}
-		if len(is) < issuePerPage {
-			break
+		if expectedSaving <= 0 {
+			if est, ok := recommend.ExtractEstimatedSaving(iss.Body); ok {
+				expectedSaving = est
+			}
 		}
 	}
-	return nil, nil
+	if since == "" {
+		notes = append(notes, defaultWindowNote)
+	}
+	return since, expectedSaving, notes
 }
 
 // Verify re-measures runner minutes per head after a fix landed and compares
-// against the baseline.
+// against the baseline. A verdict needs the minimum heads in both windows:
+// an after window below it is thin, and a baseline window below it leaves
+// MinutesPerHead unmeasured, so both report insufficient data instead of a
+// pass or fail.
 func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (recommend.Verification, error) {
 	if id == "" {
 		return recommend.Verification{}, fmt.Errorf("verify: recommendation --id is required")
@@ -96,18 +107,11 @@ func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (r
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	var notes []string
 	expectedSaving := v.ExpectedSaving
 	if src.Adapter == nil && src.githubBacked() && (src.Since == "" || expectedSaving <= 0) {
-		if iss, err := v.lookupIssue(ctx, src.Repo, id); err == nil && iss != nil {
-			if src.Since == "" && iss.ClosedAt != nil {
-				src.Since = iss.ClosedAt.UTC().Format(time.RFC3339)
-			}
-			if expectedSaving <= 0 {
-				if est, ok := recommend.ExtractEstimatedSaving(iss.Body); ok {
-					expectedSaving = est
-				}
-			}
-		}
+		iss, lookupErr := v.lookupIssue(ctx, src.Repo, id)
+		src.Since, expectedSaving, notes = seedFromIssue(src.Since, expectedSaving, iss, lookupErr)
 	}
 	ad, afterRuns, afterSince, afterUntil, err := src.Fetch(ctx, now)
 	if err != nil {
@@ -117,11 +121,13 @@ func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (r
 	if err != nil {
 		return recommend.Verification{}, err
 	}
-	afterPerHead := stats.Round(afterRep.MinutesPerHead, verifyDecimals)
+	afterPerHead := stats.Round(afterRep.MinutesPerHead, roundDecimals)
 
 	var baselinePerHead float64
+	baselineHeads := 0
+	insufficient := afterRep.Heads < minHeads
 	if v.Baseline > 0 {
-		baselinePerHead = stats.Round(v.Baseline, verifyDecimals)
+		baselinePerHead = stats.Round(v.Baseline, roundDecimals)
 	} else {
 		baseSince, baseUntil, err := v.baselineWindow(afterSince, afterUntil)
 		if err != nil {
@@ -134,11 +140,15 @@ func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (r
 		if err != nil {
 			return recommend.Verification{}, err
 		}
-		baselinePerHead = stats.Round(baseRep.MinutesPerHead, verifyDecimals)
+		baselinePerHead = stats.Round(baseRep.MinutesPerHead, roundDecimals)
+		baselineHeads = baseRep.Heads
+		// A measured baseline below the minimum heads leaves MinutesPerHead
+		// ungrounded (an empty window reports 0), so it withholds the
+		// verdict like a thin after window; an explicit --baseline carries
+		// no heads and is not gated.
+		insufficient = insufficient || baselineHeads < minHeads
 	}
-
-	insufficient := afterRep.Heads < minHeads
-	saving := stats.Round(baselinePerHead-afterPerHead, verifyDecimals)
+	saving := stats.Round(baselinePerHead-afterPerHead, roundDecimals)
 	var meets bool
 	if !insufficient {
 		if expectedSaving > 0 {
@@ -150,11 +160,13 @@ func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (r
 	return recommend.Verification{
 		ID:               id,
 		HeadsMeasured:    afterRep.Heads,
+		BaselineHeads:    baselineHeads,
 		MeasuredSaving:   saving,
 		BaselinePerHead:  baselinePerHead,
 		AfterPerHead:     afterPerHead,
 		MeetsAcceptance:  meets,
 		InsufficientData: insufficient,
+		Notes:            notes,
 	}, nil
 }
 
