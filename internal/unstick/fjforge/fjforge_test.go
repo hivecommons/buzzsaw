@@ -39,8 +39,8 @@ func pullBy(n int, title, base, headRepo, login string) string {
 	}
 	return fmt.Sprintf(`{"number":%d,"title":%q,"html_url":"https://h/o/r/pulls/%d",`+
 		`"updated_at":"2026-12-01T00:00:00Z","user":{"login":%q},"labels":[{"name":"queue"}],`+
-		`"head":{"sha":"aaa%d",%s},"base":{"ref":%q,"repo":{"full_name":"o/r"}}}`,
-		n, title, n, login, n, head, base)
+		`"head":{"sha":"aaa%d","ref":"feature-%d",%s},"base":{"ref":%q,"repo":{"full_name":"o/r"}}}`,
+		n, title, n, login, n, n, head, base)
 }
 
 // compare answers the host's compare of base...sha: nothing left to merge for
@@ -63,12 +63,13 @@ func TestListOpenPRs(t *testing.T) {
 	list := "[" + strings.Join([]string{
 		pull(1, "Fix", "main", "o/r"),
 		pull(2, "On another base", "dev", "o/r"),
-		pull(3, "buzzsaw: Merge #9 into queue batch", "main", "o/r"),
+		strings.Replace(pull(3, "A misleading title is irrelevant", "main", "o/r"), `"ref":"feature-3"`, `"ref":"buzzsaw/scratch/abc-merge"`, 1),
 		pull(4, "WIP: not ready", "main", "o/r"),
 		pull(5, "Draft: also held", "main", "o/r"),
 		pull(6, "From a fork", "main", "x/r"),
 		pull(7, "Deleted head repository", "main", ""),
 		pull(8, "Landed in a queue batch, still open", "main", "o/r"),
+		strings.Replace(pull(9, "buzzsaw: lookalike title", "main", "x/r"), `"ref":"feature-9"`, `"ref":"buzzsaw/scratch/abc-merge"`, 1),
 	}, ",") + "]"
 	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if compare(w, r, "aaa8") {
@@ -88,7 +89,7 @@ func TestListOpenPRs(t *testing.T) {
 		number int
 		draft  bool
 		fork   bool
-	}{{1, false, false}, {4, true, false}, {5, true, false}, {6, false, true}, {7, false, true}}
+	}{{1, false, false}, {4, true, false}, {5, true, false}, {6, false, true}, {7, false, true}, {9, false, true}}
 	if len(got) != len(want) {
 		t.Fatalf("listed %d pull requests (%+v), want %d", len(got), got, len(want))
 	}
@@ -158,8 +159,8 @@ func runPages[T any](t *testing.T, maxPages int, item string, list func(f *Forge
 }
 
 // Forgejo computes mergeability asynchronously and serves one bit where
-// GitHub serves mergeable_state, so null is asked for once more and the bit
-// is mapped to clean, dirty or unknown.
+// GitHub serves mergeable_state, so null is asked for once more. A mergeable
+// pull request whose merge base no longer matches the base tip is behind.
 func TestPRDetail(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -169,6 +170,9 @@ func TestPRDetail(t *testing.T) {
 	}{
 		{"mergeable", []string{`{"number":1,"mergeable":true}`}, "clean", 1},
 		{"conflict", []string{`{"number":1,"mergeable":false}`}, "dirty", 1},
+		{"behind", []string{`{"number":1,"mergeable":true,"merge_base":"old","base":{"sha":"new"}}`}, "behind", 1},
+		{"dirty wins over behind", []string{`{"number":1,"mergeable":false,"merge_base":"old","base":{"sha":"new"}}`}, "dirty", 1},
+		{"older host omits ancestry", []string{`{"number":1,"mergeable":true}`}, "clean", 1},
 		{"computing then mergeable", []string{`{"number":1,"mergeable":null}`, `{"number":1,"mergeable":true}`}, "clean", 2},
 		{"never settles", []string{`{"number":1,"mergeable":null}`}, "unknown", 2},
 	}
@@ -216,6 +220,18 @@ func TestChecks(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("checks = %+v, want %+v", got, want)
+	}
+}
+
+func TestChecksEscapesSHA(t *testing.T) {
+	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.EscapedPath(); got != "/repos/o/r/commits/a%2F..%2Fb/status" {
+			t.Errorf("escaped path = %q", got)
+		}
+		io.WriteString(w, `{"statuses":[]}`)
+	})
+	if _, err := f.Checks(context.Background(), "a/../b"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -274,21 +290,25 @@ func TestFilesFollowPages(t *testing.T) {
 		func(f *Forge) ([]string, error) { return f.Files(context.Background(), 1) })
 }
 
-// A merge must carry the head that was classified. The v1 merge call takes
-// no expected head, so the adapter re-reads the pull request and refuses a
-// moved head itself.
+// A merge must carry the head and base that were classified. The v1 merge
+// call takes no expected head, so the adapter re-reads the pull request and
+// refuses a moved head or base itself.
 func TestMergePinsHead(t *testing.T) {
 	var head string
+	var base string
+	var mergeBase string
 	var merges int
 	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			merges++
 			return
 		}
-		fmt.Fprintf(w, `{"number":7,"head":{"sha":%q}}`, head)
+		fmt.Fprintf(w, `{"number":7,"mergeable":true,"head":{"sha":%q},"merge_base":%q,"base":{"sha":%q}}`, head, mergeBase, base)
 	})
 	ctx := context.Background()
 	head = "abc"
+	base = "base2"
+	mergeBase = "base2"
 	if err := f.Merge(ctx, 7, "abc", "squash"); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +322,15 @@ func TestMergePinsHead(t *testing.T) {
 	}
 	if merges != 1 {
 		t.Errorf("a moved head still merged: %d merges", merges)
+	}
+	head = "abc"
+	base = "base3"
+	err = f.Merge(ctx, 7, "abc", "squash")
+	if err == nil || !strings.Contains(err.Error(), "behind") {
+		t.Errorf("err = %v, want a moved base to refuse the merge", err)
+	}
+	if merges != 1 {
+		t.Errorf("a behind pull request still merged: %d merges", merges)
 	}
 }
 
@@ -382,6 +411,14 @@ func TestUnsupportedWrites(t *testing.T) {
 		if !strings.Contains(err.Error(), "no endpoint") {
 			t.Errorf("%s: err = %v, want it to name the missing endpoint", name, err)
 		}
+	}
+	for _, action := range []string{unstick.ActUpdateBranch, unstick.ActRerunFailed} {
+		if err := f.Refuse(action); err == nil {
+			t.Errorf("%s was not refused before execution", action)
+		}
+	}
+	if err := f.Refuse(unstick.ActMerge); err != nil {
+		t.Errorf("merge was refused: %v", err)
 	}
 	if requests != 0 {
 		t.Errorf("%d requests reached the server", requests)

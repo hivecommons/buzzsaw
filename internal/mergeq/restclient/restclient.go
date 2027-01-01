@@ -77,6 +77,19 @@ type Client struct {
 	OnResponse func(*http.Response)
 }
 
+// RepoClient builds a client for one repository on a v1-style forge.
+func RepoClient(apiRoot, repo, token string, dryRun bool, hc *http.Client) Client {
+	cl := Client{
+		BaseURL: strings.TrimRight(apiRoot, "/") + "/repos/" + repo,
+		DryRun:  dryRun,
+		HTTP:    hc,
+	}
+	if token != "" {
+		cl.HeaderName, cl.HeaderVal = "Authorization", "token "+token
+	}
+	return cl
+}
+
 // Do sends one request under BaseURL and decodes a JSON response into out.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) (int, error) {
 	if c.DryRun && method != http.MethodGet {

@@ -71,15 +71,16 @@ records the list):
   class appears in reports with its rerun recommendation; applying it errors
   with the gap named.
 - the merge guard: the v1 merge call takes no expected head, so the adapter
-  re-reads the pull request and refuses itself when the head moved, one call
-  before the merge. A push between that read and the merge call itself can
-  still slip through, where GitHub's API refuses it server side.
+  re-reads the pull request and refuses itself when the head moved or the
+  merge base no longer matches the base tip, one call before the merge. A
+  push between that read and the merge call itself can still slip through,
+  where GitHub's API refuses it server side.
 - mergeability is one bit, not GitHub's `mergeable_state`: mergeable reads
   as `clean`, a conflict as `dirty`, an answer that never settles as
-  `unknown` (held for a human). The states between, behind, unstable and
-  blocked, do not exist here, so a refusal that only shows at merge time
-  (branch protection, required up-to-date branches) stays invisible until
-  then.
+  `unknown` (held for a human), and a mergeable pull request whose merge
+  base is behind the current base tip reads `behind`. Unstable and blocked
+  do not exist here, so a refusal that only appears through branch
+  protection stays invisible until merge time.
 
 `serve`'s `/v1/unstick` and `/v1/loop` endpoints still read the GitHub forge:
 they take no forge parameter yet, and that HTTP surface follows once one is

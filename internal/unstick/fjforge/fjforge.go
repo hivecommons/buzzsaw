@@ -71,9 +71,10 @@ func Open(repo, apiURL string, readOnly bool) (*Forge, error) {
 }
 
 var (
-	_ unstick.Forge        = (*Forge)(nil)
-	_ bzloop.Host          = (*Forge)(nil)
-	_ unstick.RateReporter = (*Forge)(nil)
+	_ unstick.Forge         = (*Forge)(nil)
+	_ bzloop.Host           = (*Forge)(nil)
+	_ unstick.RateReporter  = (*Forge)(nil)
+	_ unstick.ActionRefuser = (*Forge)(nil)
 )
 
 // rester is one REST call under /repos/OWNER/REPO sharing the queue adapter's
@@ -104,6 +105,7 @@ type prJSON struct {
 	Draft     bool      `json:"draft"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Mergeable *bool     `json:"mergeable"`
+	MergeBase string    `json:"merge_base"`
 	User      struct {
 		Login string `json:"login"`
 	} `json:"user"`
@@ -112,12 +114,14 @@ type prJSON struct {
 	} `json:"labels"`
 	Head struct {
 		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
 		Repo *struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo *struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
@@ -157,6 +161,26 @@ func (p prJSON) pr() unstick.PR {
 	return out
 }
 
+func (p prJSON) mergeState() string {
+	switch {
+	case p.Mergeable == nil:
+		return "unknown"
+	case !*p.Mergeable:
+		return "dirty"
+	case p.MergeBase != "" && p.Base.SHA != "" && p.MergeBase != p.Base.SHA:
+		return "behind"
+	default:
+		return "clean"
+	}
+}
+
+func isScratch(p prJSON) bool {
+	return p.Head.Repo != nil &&
+		p.Base.Repo != nil &&
+		p.Head.Repo.FullName == p.Base.Repo.FullName &&
+		forgejo.IsScratchBranch(p.Head.Ref)
+}
+
 // paged reads every page of one listing endpoint. The v1 API pages every
 // list the same way, with limit and page query parameters. A listing that
 // fills every page up to maxPages stops there.
@@ -190,7 +214,7 @@ func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, err
 		// The v1 listing has no base filter, and the queue's scratch pull
 		// requests are open pull requests like any other, so both are
 		// sorted out here, the way the queue's own listing does.
-		if p.Base.Ref != base || strings.HasPrefix(p.Title, forgejo.ScratchTitle) {
+		if p.Base.Ref != base || isScratch(p) {
 			continue
 		}
 		// The host does not mark a member pull request merged when the
@@ -215,10 +239,10 @@ func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, err
 // computes that asynchronously, so a null answer is retried once. Where GitHub
 // serves a mergeable_state, this API serves one bit, so the adapter maps it:
 // mergeable is clean, a conflict is dirty, an answer that never settles is
-// unknown (which the rules hold for a human). The states between, behind,
-// unstable and blocked, do not exist here: a refusal that only shows at merge
-// time, such as branch protection or required up-to-date branches, stays
-// invisible until then (buzzsaw#607 records the gap).
+// unknown (which the rules hold for a human). A mergeable branch whose merge
+// base no longer equals the base tip reads behind. Unstable and blocked do not
+// exist here, so a refusal from those host checks stays invisible until merge
+// time (buzzsaw#607 records the gap).
 func (f *Forge) PRDetail(ctx context.Context, number int) (unstick.PR, error) {
 	var p prJSON
 	for try := 0; try < 2; try++ {
@@ -230,14 +254,7 @@ func (f *Forge) PRDetail(ctx context.Context, number int) (unstick.PR, error) {
 		}
 	}
 	out := p.pr()
-	switch {
-	case p.Mergeable == nil:
-		out.MergeableState = "unknown"
-	case *p.Mergeable:
-		out.MergeableState = "clean"
-	default:
-		out.MergeableState = "dirty"
-	}
+	out.MergeableState = p.mergeState()
 	return out, nil
 }
 
@@ -285,7 +302,7 @@ func (f *Forge) statusPage(ctx context.Context, sha string, page int) ([]statusJ
 	}
 	q := url.Values{"limit": {strconv.Itoa(perPage)}}
 	q.Set("page", strconv.Itoa(page))
-	if _, err := f.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+	if _, err := f.Request(ctx, http.MethodGet, "/commits/"+url.PathEscape(sha)+"/status?"+q.Encode(), nil, &cs); err != nil {
 		return nil, false, err
 	}
 	return cs.Statuses, len(cs.Statuses) == perPage, nil
@@ -349,6 +366,16 @@ var ErrUpdateBranch = errors.New("forgejo: the v1 API has no endpoint to update 
 // moment the host grows one (buzzsaw#607 records the gap).
 var ErrRerunFailed = errors.New("forgejo: the v1 API has no endpoint to re-run an Actions run, so rerun-failed is not served on this forge")
 
+func (f *Forge) Refuse(action string) error {
+	switch action {
+	case unstick.ActUpdateBranch:
+		return ErrUpdateBranch
+	case unstick.ActRerunFailed:
+		return ErrRerunFailed
+	}
+	return nil
+}
+
 // UpdateBranch refuses: see ErrUpdateBranch.
 func (f *Forge) UpdateBranch(ctx context.Context, number int, expectedHead string) error {
 	return ErrUpdateBranch
@@ -359,11 +386,12 @@ func (f *Forge) RerunFailed(ctx context.Context, runID int64) error {
 	return ErrRerunFailed
 }
 
-// Merge lands the pull request only if its head is still expectedHead. The
-// v1 merge call carries no expected head the way GitHub's does, so the guard
-// is a fresh read of the pull request immediately before it: a push between
-// that read and the merge call itself can still slip through, and buzzsaw#607
-// records that gap. Apply re-reads and re-classifies before this too.
+// Merge lands the pull request only if its head and base are still the state
+// that was classified. The v1 merge call carries no expected head the way
+// GitHub's does, so the guard is a fresh read immediately before it: a push
+// between that read and the merge call itself can still slip through, and
+// buzzsaw#607 records that gap. Apply re-reads and re-classifies before this
+// too.
 func (f *Forge) Merge(ctx context.Context, number int, expectedHead, method string) error {
 	var p prJSON
 	if _, err := f.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
@@ -371,6 +399,10 @@ func (f *Forge) Merge(ctx context.Context, number int, expectedHead, method stri
 	}
 	if p.Head.SHA != expectedHead {
 		return errors.New("forgejo: head moved since the recommendation, re-run unstick")
+	}
+	state := p.mergeState()
+	if state != "clean" {
+		return fmt.Errorf("forgejo: pull request is %s at merge time, re-run unstick", state)
 	}
 	_, err := f.Request(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]string{"Do": method}, nil)
 	return err
