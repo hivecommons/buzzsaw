@@ -51,8 +51,10 @@ Later).
 The 5M tier's peak (1,712 merges per hour) is limited by the forge host,
 not by queue logic. The chosen path is to fix the cause in Forgejo: its pull
 request creation holds the per-repository issue index lock across git work.
-The steps (rebase the drafted patch, post it upstream, re-run the paired
-testbed on a patched forge) are in
+The drafted patch is rebased onto the current `forgejo` branch
+([`docs/forgejo-issue-index-lock.patch`](docs/forgejo-issue-index-lock.patch)).
+The remaining steps (finish the unit-test run on the fixed patch, post it
+upstream, re-run the paired testbed on a patched forge) are in
 [`docs/forgejo-tuning.md`](docs/forgejo-tuning.md#upstream-issue-draft-decided-not-yet-posted)
 and tracked in [#604](https://github.com/hivecommons/buzzsaw/issues/604).
 Posting needs a Codeberg account, so a maintainer does that step.
@@ -62,9 +64,6 @@ Posting needs a Codeberg account, so a maintainer does that step.
 
 No order between these, and none has a release target.
 
-- `buzzsaw file` and `buzzsaw verify`: file recommendations as issues, then
-  re-measure the saving after merge. Both are described in
-  [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
 - `unstick` and `loop` on Gitea and GitLab. Forgejo ships both
   ([#607](https://github.com/hivecommons/buzzsaw/issues/607): Forgejo is the
   first non-GitHub forge for them, and what its v1 API cannot serve,

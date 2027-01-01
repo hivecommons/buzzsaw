@@ -1,0 +1,5 @@
+Buzzsaw file: o/r (4 recommendations):
+  created       bz-0123456789ab  [docs-only-skip] [buzzsaw] Skip CI on docs-only changes (https://example.test/o/r/issues/1)
+  updated       bz-123456789abc  [cancelled-waste] [buzzsaw] Cancel superseded runs (https://example.test/o/r/issues/2)
+  would create  bz-23456789abcd  [cache-deps] [buzzsaw] Cache dependencies
+  would update  bz-3456789abcde  [path-filters] [buzzsaw] Add path filters (https://example.test/o/r/issues/3)
