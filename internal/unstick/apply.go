@@ -92,6 +92,12 @@ func applyOne(ctx context.Context, f Forge, cfg Config, base BaseRef, rec Recomm
 		res.Status, res.Detail = StatusSkipped, err.Error()
 		return res
 	}
+	if r, ok := f.(ActionRefuser); ok {
+		if err := r.Refuse(a.Action); err != nil {
+			res.Status, res.Detail = StatusError, err.Error()
+			return res
+		}
+	}
 	head := rec.Evidence.HeadSHA
 	var err error
 	switch a.Action {

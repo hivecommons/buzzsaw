@@ -128,10 +128,7 @@ func New(c Config) *Forge {
 		c.RetryPause = retryPause
 	}
 	c.Labels = c.Labels.WithDefaults()
-	cl := restclient.Client{BaseURL: strings.TrimRight(c.BaseURL, "/") + "/repos/" + c.Repo, DryRun: c.DryRun, HTTP: c.HTTP}
-	if c.Token != "" {
-		cl.HeaderName, cl.HeaderVal = "Authorization", "token "+c.Token
-	}
+	cl := restclient.RepoClient(c.BaseURL, c.Repo, c.Token, c.DryRun, c.HTTP)
 	rate := forge.NewRateTracker("X-RateLimit-Remaining", "X-RateLimit-Reset")
 	cl.OnResponse = rate.Note
 	return &Forge{c: c, api: cl, rate: rate}
@@ -166,6 +163,11 @@ func (f *Forge) send(ctx context.Context, method, path string, in any) error {
 	_, err := f.Request(ctx, method, path, in, nil)
 	return err
 }
+
+// IsScratchBranch reports whether branch is one of the scratch branches the
+// queue pushes for its own pull requests, so other readers of the pull
+// request list (the unstick adapter) can skip them by branch, not by title.
+func IsScratchBranch(branch string) bool { return strings.HasPrefix(branch, scratchPrefix) }
 
 func (f *Forge) BaseTip(ctx context.Context, base string) (string, error) {
 	var b struct {
@@ -613,7 +615,7 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			Statuses []statusJSON `json:"statuses"`
 		}
 		q := url.Values{"limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-		if _, err := f.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, "/commits/"+url.PathEscape(sha)+"/status?"+q.Encode(), nil, &cs); err != nil {
 			return forge.Status{}, err
 		}
 		all = append(all, cs.Statuses...)
@@ -689,7 +691,7 @@ func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 	var cmp struct {
 		TotalCommits int `json:"total_commits"`
 	}
-	if err := f.get(ctx, "/compare/"+forge.RefPath(base)+"..."+sha, &cmp); err != nil {
+	if err := f.get(ctx, "/compare/"+forge.RefPath(base)+"..."+url.PathEscape(sha), &cmp); err != nil {
 		return false, err
 	}
 	return cmp.TotalCommits == 0, nil

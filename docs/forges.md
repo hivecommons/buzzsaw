@@ -9,7 +9,7 @@ The merge queue talks to a git host only through `forge.Forge` (see `docs/design
 | `gitea` | Gitea | yes | no | not yet | not yet | `GITEA_TOKEN` |
 | `gitlab` | gitlab.com, self-managed GitLab | yes | no | not yet | not yet | `GITLAB_TOKEN` |
 
-Override the token variable with `--token-env`. Self-hosted instances: pass `--api-url` or set `BUZZSAW_FORGE_URL` (the flag wins).
+Override the token variable with `--token-env`, a flag of the queue commands and of `measure`, `diagnose` and `serve` (on their `--pr-source`); `unstick` and `loop` take no `--token-env` and read the forge's default variable only. Self-hosted instances: pass `--api-url` or set `BUZZSAW_FORGE_URL` (the flag wins).
 
 The capability columns are code, not prose: one table in the forge registry (`internal/mergeq/forges/forges.go`) records which commands each forge serves, and every forge list a user sees derives from it, so the flag surface cannot drift from the behavior again. The `--forge` help of `queue`, `unstick` and `loop`, the `-forge` synopsis in `buzzsaw queue`'s usage, the `--pr-source` help of `measure`, `diagnose` and `serve`, the `unstick` and `loop` rejections and the `--pr-source` validation all read that table. `queue shadow` is the one queue mode whose GitHub-only check still lives beside its adapter (`githubAdapter`), because it reads GitHub-specific PR history rather than the forge contract. Per-forge queue options are validated the same way: `forges.Open` rejects a flag set for a forge that ignores it (`-exclude-branches`, `-allow-forks` and `-app-id` are GitHub only; `-list-cache` and `-git-merge` are Forgejo/Gitea only), naming the flag and the forges that honor it, so a manifest carried from one forge to another fails loudly instead of running with a silently dropped setting. An unset flag keeps the forge default everywhere.
 
@@ -71,15 +71,17 @@ records the list):
   class appears in reports with its rerun recommendation; applying it errors
   with the gap named.
 - the merge guard: the v1 merge call takes no expected head, so the adapter
-  re-reads the pull request and refuses itself when the head moved, one call
-  before the merge. A push between that read and the merge call itself can
-  still slip through, where GitHub's API refuses it server side.
+  re-reads the pull request and refuses itself when the head moved or the
+  merge base no longer matches the base tip, one call before the merge. A
+  push between that read and the merge call itself can still slip through,
+  where GitHub's API refuses it server side.
 - mergeability is one bit, not GitHub's `mergeable_state`: mergeable reads
   as `clean`, a conflict as `dirty`, an answer that never settles as
-  `unknown` (held for a human). The states between, behind, unstable and
-  blocked, do not exist here, so a refusal that only shows at merge time
-  (branch protection, required up-to-date branches) stays invisible until
-  then.
+  `unknown` (held for a human), and a mergeable pull request whose merge
+  base is behind the current base tip reads `behind` (a host that omits
+  either ancestry field, the merge base or the base tip, reads `clean`).
+  Unstable and blocked do not exist here, so a refusal that only appears
+  through branch protection stays invisible until merge time.
 
 `serve`'s `/v1/unstick` and `/v1/loop` endpoints still read the GitHub forge:
 they take no forge parameter yet, and that HTTP surface follows once one is
