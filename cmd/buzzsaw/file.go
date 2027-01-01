@@ -47,7 +47,7 @@ func runFile(args []string, stdout, stderr io.Writer) int {
 					fmt.Fprintln(stderr, "file:", jerr)
 				}
 			} else {
-				writeFileResults(stdout, src.Repo, results)
+				app.WriteFileResults(stdout, src.Repo, results)
 			}
 		}
 		return 1
@@ -59,29 +59,6 @@ func runFile(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	writeFileResults(stdout, src.Repo, results)
+	app.WriteFileResults(stdout, src.Repo, results)
 	return 0
-}
-
-func writeFileResults(w io.Writer, repo string, results []app.FileResult) {
-	if len(results) == 0 {
-		fmt.Fprintf(w, "Buzzsaw file: %s: no recommendations matched.\n", repo)
-		return
-	}
-	fmt.Fprintf(w, "Buzzsaw file: %s (%d recommendations):\n", repo, len(results))
-	for _, r := range results {
-		action := "updated"
-		verb := "update"
-		if r.Created {
-			action, verb = "created", "create"
-		}
-		if r.DryRun {
-			action = "would " + verb
-		}
-		if r.URL != "" {
-			fmt.Fprintf(w, "  %-13s  %s  [%s] %s (%s)\n", action, r.ID, r.Rule, r.Title, r.URL)
-		} else {
-			fmt.Fprintf(w, "  %-13s  %s  [%s] %s\n", action, r.ID, r.Rule, r.Title)
-		}
-	}
 }

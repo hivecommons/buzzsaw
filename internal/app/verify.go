@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -51,6 +52,9 @@ func (v *Verifier) lookupIssue(ctx context.Context, repo, id string) (*recommend
 	return recommend.FindIssue(ctx, c, repo, id)
 }
 
+// notPlannedReason is GitHub's state_reason for an issue closed as wontfix.
+const notPlannedReason = "not_planned"
+
 // defaultWindowNote says the after window is the source default rather than
 // the window since the merge, so a verdict over it reads as ungrounded.
 const defaultWindowNote = "the after window falls back to the default window, not the window since the merge"
@@ -69,9 +73,14 @@ func seedFromIssue(since string, expectedSaving float64, iss *recommend.LabeledI
 		notes = append(notes, "no labeled issue carries the marker for this recommendation")
 	default:
 		if since == "" {
-			if iss.ClosedAt != nil {
+			switch {
+			case iss.ClosedAt != nil && iss.StateReason == notPlannedReason:
+				// A wontfix close is not a merge, so its time is no
+				// after-window start.
+				notes = append(notes, "the labeled issue was closed as not planned, so the fix has not merged")
+			case iss.ClosedAt != nil:
 				since = iss.ClosedAt.UTC().Format(time.RFC3339)
-			} else {
+			default:
 				notes = append(notes, "the labeled issue is still open, so the fix has not merged")
 			}
 		}
@@ -94,7 +103,7 @@ func seedFromIssue(since string, expectedSaving float64, iss *recommend.LabeledI
 // pass or fail.
 func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (recommend.Verification, error) {
 	if id == "" {
-		return recommend.Verification{}, fmt.Errorf("verify: recommendation --id is required")
+		return recommend.Verification{}, errors.New("recommendation --id is required")
 	}
 	if minHeads <= 0 {
 		minHeads = recommend.MinVerifyHeads

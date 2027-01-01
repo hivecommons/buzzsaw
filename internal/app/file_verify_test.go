@@ -265,6 +265,18 @@ func TestSeedFromIssue(t *testing.T) {
 			wantNotes:    []string{"the labeled issue is still open, so the fix has not merged", defaultWindowNote},
 		},
 		{
+			name:         "an issue closed as not planned leaves the default window, noted",
+			iss:          &recommend.LabeledIssue{Body: bodyWithSaving, State: "closed", StateReason: "not_planned", ClosedAt: &closed},
+			wantExpected: 4.5,
+			wantNotes:    []string{"the labeled issue was closed as not planned, so the fix has not merged", defaultWindowNote},
+		},
+		{
+			name:         "an issue closed as completed seeds the merge time",
+			iss:          &recommend.LabeledIssue{Body: bodyWithSaving, State: "closed", StateReason: "completed", ClosedAt: &closed},
+			wantSince:    closed.Format(time.RFC3339),
+			wantExpected: 4.5,
+		},
+		{
 			name:      "a failed lookup is noted, not fatal",
 			lookupErr: fmt.Errorf("rate limited"),
 			wantNotes: []string{"issue lookup failed: rate limited", defaultWindowNote},

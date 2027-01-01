@@ -50,10 +50,13 @@ type ghIssue struct {
 
 // LabeledIssue is one BaseLabel-labeled issue found by FindIssue.
 type LabeledIssue struct {
-	Number      int             `json:"number"`
-	URL         string          `json:"html_url"`
-	Body        string          `json:"body"`
-	State       string          `json:"state"`
+	Number int    `json:"number"`
+	URL    string `json:"html_url"`
+	Body   string `json:"body"`
+	State  string `json:"state"`
+	// StateReason is GitHub's close reason: completed, not_planned or
+	// reopened; empty on forges that do not report one.
+	StateReason string          `json:"state_reason"`
 	ClosedAt    *time.Time      `json:"closed_at"`
 	PullRequest json.RawMessage `json:"pull_request"`
 }

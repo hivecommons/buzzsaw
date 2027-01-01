@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Issue is a rendered issue. Nothing is created in v0.1.
+// Issue is a rendered issue; `buzzsaw file` creates or updates it through a Filer.
 type Issue struct {
 	ID     string   `json:"id"`
 	Title  string   `json:"title"`

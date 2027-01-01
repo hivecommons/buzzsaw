@@ -105,7 +105,7 @@ close approach as `recommend.Filer` against GitHub REST. It runs under
 `buzzsaw serve --capacity-file-issues` and is documented in
 `docs/capacity-detection.md`. The GitHub REST contract has one owner,
 `internal/ghrest`: the merge queue forge, the capacity filer, the
-workflow-dispatch trigger and the `ghactions` read path behind `measure`,
-`diagnose` and `serve` all send through it (request headers, API version,
-error shape, retries, rate-limit waits, API root, rate-budget reporting), and
-`recommend.Filer` should build on it rather than adding another client.
+workflow-dispatch trigger, the `ghactions` read path behind `measure`,
+`diagnose` and `serve`, and the `recommend.GitHubFiler` behind `buzzsaw file`
+and `buzzsaw verify` all send through it (request headers, API version, error
+shape, retries, rate-limit waits, API root, rate-budget reporting).
