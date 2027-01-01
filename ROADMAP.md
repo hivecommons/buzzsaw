@@ -42,6 +42,18 @@ flags, so the HTTP endpoints serve a Tekton source. Run and job numbers,
 merged PRs and the panel all work off Tekton now; what is still GitHub only
 on a Tekton source is `unstick` and `loop` (see Later).
 
+## Next: the forge path to the 5M tier
+
+The 5M tier's peak (1,712 merges per hour) is limited by the forge host,
+not by queue logic. The chosen path is to fix the cause in Forgejo: its pull
+request creation holds the per-repository issue index lock across git work.
+The steps (rebase the drafted patch, post it upstream, re-run the paired
+testbed on a patched forge) are in
+[`docs/forgejo-tuning.md`](docs/forgejo-tuning.md#upstream-issue-draft-decided-not-yet-posted)
+and tracked in [#604](https://github.com/hivecommons/buzzsaw/issues/604).
+Posting needs a Codeberg account, so a maintainer does that step.
+`-list-cache` and `-git-merge` stay off by default as interim mitigations.
+
 ## Later
 
 No order between these, and none has a release target.
@@ -55,7 +67,9 @@ No order between these, and none has a release target.
 - A queue adapter for a plain git remote, see
   [`docs/design-merge-queue.md`](docs/design-merge-queue.md).
 - Evidence for the 1M and 5M tiers with real CI. Today they rest on testbed runs
-  with emulated CI, which did not sustain either rate, and on simulation.
+  with emulated CI, which did not sustain either rate, and on simulation. For
+  the 5M tier the patched-forge rerun above is the next piece of that
+  evidence.
 
 ## Changing this page
 

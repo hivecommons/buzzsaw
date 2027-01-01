@@ -51,11 +51,68 @@ Paired run against `-list-cache 2s` (stock Forgejo 11.0.16, same shape, 3 seeds,
 
 Mean landed 575 to 638 (+11%), landed/hr during load 308 to 353 (+15%), PR creations down about 60% and scratch PRs down about 87%, API errors 0 (vs 32/1/11). Gains in landed are modest and not uniform (seed 71 is flat to slightly lower: 636 vs 626), because merging and CI wall time still limit landing; the clear win is creation latency and forge load. The earlier `-list-cache` baseline of 532/601/568 is consistent with this control. Bad PRs landed: 0 in every run.
 
-## Upstream issue draft (not posted)
+## Upstream issue draft (decided, not yet posted)
+
+Decision ([#604](https://github.com/hivecommons/buzzsaw/issues/604)): the
+forge path to the 5M tier is the upstream fix. The lock is the root cause,
+the draft and patch below already exist, and a fix in Forgejo serves every
+Forgejo deployment, not only Buzzsaw's. `-list-cache` and `-git-merge` stay
+documented interim mitigations with their off-by-default defaults; they are
+not the tracked answer for the tier.
+
+Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
+(branch `forgejo`, 2026-12-31):
+
+- The lock is still there. `services/pull/pull.go` `NewPullRequest` still
+  calls `issues_model.NewPullRequest` (which takes the index with
+  `db.GetNextResourceIndex`) and then `PushToBaseRepo` or `UpdateRef` and
+  `GetCompareInfo` inside the same `db.WithTx`.
+- No upstream issue covers it (searched for `NewPullRequest`,
+  `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
+- `docs/forgejo-issue-index-lock.patch` was written against 11.0.16 and no
+  longer applies (`git apply --check` fails on `services/pull/pull.go`):
+  the function now runs `testPatch` and `GetDivergingCommits` before the
+  transaction and `GetCompareInfo` no longer takes the repository path. It
+  must be rebased before it is posted.
+
+Steps, in order:
+
+1. Rebase the patch onto the current `forgejo` branch, build it, and run
+   Forgejo's own pull request tests. Replace
+   `docs/forgejo-issue-index-lock.patch` with the rebased version.
+2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
+   offered as a pull request or attached, and record the issue link in this
+   section. This needs a Codeberg account; the hive has none, so a
+   maintainer posts it.
+3. Re-run the paired testbed on a patched forge (see "Paired rerun on a
+   patched forge" below) and record the result here, whatever it shows.
 
 Title: `NewPullRequest` holds the per-repo issue index lock during git push and compare.
 
 `services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` before the transaction and do the push and compare before it, removing the ref on failure. Trade-off: failed creations leave a gap in the index numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
+
+### Paired rerun on a patched forge (planned, not run)
+
+The only patched-forge runs so far (the round 2 rows in Results) used
+emulated CI and `-list-cache` alone: creation latency fell 3 to 5x but landed
+did not rise. The patch has never run with `-git-merge` or with real CI, the
+combination that came closest to the peak (1,433 to 1,570 per hour, see
+below). The rerun closes that gap:
+
+- Variants, run at the same time on the same cluster: stock forge and
+  patched forge, both with `-list-cache 2s -git-merge`, both on the same
+  Forgejo line the rebased patch targets.
+- Shape: the "Real CI at the 5M rate" setup below (rate 1712, 20 lanes,
+  B6 D5, 3% bad, real Forgejo Actions runners), seeds 70, 71 and 72, then
+  once more with `-ci-wall 720s` and a load window long enough to measure a
+  sustained peak rather than a drain.
+- Read: landed per hour during load and steady, good unlanded at end, bad
+  PRs landed, forge POST /pulls p90, and the top `pg_stat_statements` entry.
+- Pass: the patched forge lands more than the stock forge in all three
+  seeds, by more than the 15 percent noise floor. Only then does a row go
+  into `reference-architecture.md`. If it does not, record that the forge
+  limit after the patch is merges, not creates, and name the next limit from
+  the profile.
 
 ## Real CI at the 5M rate (measured, real CI, 1 seed)
 
