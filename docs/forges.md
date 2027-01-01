@@ -78,9 +78,10 @@ records the list):
 - mergeability is one bit, not GitHub's `mergeable_state`: mergeable reads
   as `clean`, a conflict as `dirty`, an answer that never settles as
   `unknown` (held for a human), and a mergeable pull request whose merge
-  base is behind the current base tip reads `behind`. Unstable and blocked
-  do not exist here, so a refusal that only appears through branch
-  protection stays invisible until merge time.
+  base is behind the current base tip reads `behind` (a host that omits
+  either ancestry field, the merge base or the base tip, reads `clean`).
+  Unstable and blocked do not exist here, so a refusal that only appears
+  through branch protection stays invisible until merge time.
 
 `serve`'s `/v1/unstick` and `/v1/loop` endpoints still read the GitHub forge:
 they take no forge parameter yet, and that HTTP surface follows once one is

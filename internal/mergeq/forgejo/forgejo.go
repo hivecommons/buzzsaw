@@ -615,7 +615,7 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			Statuses []statusJSON `json:"statuses"`
 		}
 		q := url.Values{"limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-		if _, err := f.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, "/commits/"+url.PathEscape(sha)+"/status?"+q.Encode(), nil, &cs); err != nil {
 			return forge.Status{}, err
 		}
 		all = append(all, cs.Statuses...)
@@ -691,7 +691,7 @@ func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 	var cmp struct {
 		TotalCommits int `json:"total_commits"`
 	}
-	if err := f.get(ctx, "/compare/"+forge.RefPath(base)+"..."+sha, &cmp); err != nil {
+	if err := f.get(ctx, "/compare/"+forge.RefPath(base)+"..."+url.PathEscape(sha), &cmp); err != nil {
 		return false, err
 	}
 	return cmp.TotalCommits == 0, nil
