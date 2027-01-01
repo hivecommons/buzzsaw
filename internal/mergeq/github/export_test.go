@@ -1,5 +1,7 @@
 package github
 
-// PerPage exposes the listing page size to the tests, so a host mock can
-// serve a listing whose first page is full.
-const PerPage = perPage
+// Listing limits are exposed to tests that must fill or stop at a page.
+const (
+	PerPage  = perPage
+	MaxPages = maxPages
+)
