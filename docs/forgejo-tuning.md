@@ -61,7 +61,7 @@ documented interim mitigations with their off-by-default defaults; they are
 not the tracked answer for the tier.
 
 Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
-(branch `forgejo`, 2026-12-31):
+(branch `forgejo`, 2026-12-31, still the branch tip on 2027-01-01):
 
 - The lock is still there. `services/pull/pull.go` `NewPullRequest` still
   calls `issues_model.NewPullRequest` (which takes the index with
@@ -77,26 +77,54 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
   transaction holds the row lock), so a bare call outside any transaction
   could hand the same index to two concurrent creations on databases
   without the single-statement fast path; the short transaction keeps the
-  increment atomic and still releases the lock before the git work. The
-  rebased patch applies cleanly (`git apply --check`), `go build` and
-  `go vet` pass on `services/pull` and `models/issues`, and both packages'
-  test binaries compile with
-  `go test -c -tags "sqlite sqlite_unlock_notify"` (the earlier 11.0.16
-  patch no longer applied: the function now runs `testPatch` and
-  `GetDivergingCommits` before the transaction and `GetCompareInfo` no
-  longer takes the repository path). The unit tests themselves were not
-  run: Forgejo's test engine needs cgo sqlite, and no C toolchain was
-  available where the rebase was done. Run them before posting, or let
-  Forgejo's CI run them on the pull request.
+  increment atomic and still releases the lock before the git work. On the
+  fixed patch `git apply --check` passes, `go build` and `go vet` pass on
+  `services/pull` and `models/issues`, and both packages' test binaries
+  compile with `go test -c -tags "sqlite sqlite_unlock_notify"` (the
+  earlier 11.0.16 patch no longer applied: the function now runs
+  `testPatch` and `GetDivergingCommits` before the transaction and
+  `GetCompareInfo` no longer takes the repository path). The unit and
+  integration runs recorded under "Rebase" below predate the fix; the
+  fixed patch still needs its test run before posting, or Forgejo's CI on
+  the pull request.
+
+Rebase (measured, 2027-01-01, against `5a4225a9` with Go 1.27): the patch
+now moves the index allocation, the issue and pull request wiring,
+`PushToBaseRepo`/`UpdateRef` and `GetCompareInfo` above `db.WithTx`, and
+`models/issues` `NewPullRequest` reuses `issue.Index` when it is already
+set, so the allocation is not repeated inside the transaction. A failure
+after the pre-transaction push is cleaned up by the existing
+`RemoveReference` on the transaction error path. Verified on that version,
+before the allocation-atomicity fix: `git apply --check` clean, `go
+build` and `go vet` on `services/pull` and `models/issues`, `go test` on
+both packages, and integration tests on sqlite for the API and web
+creation flows (`TestAPICreatePullSuccess`,
+`TestAPICreatePullSameRepoSuccess`, `TestAPICreatePullRequiresBranchBase`,
+`TestAPICreatePullWithFieldsSuccess`, `TestAPICreatePullWithFieldsFailure`,
+`TestPullCreate`, `TestPullCreateRequiresBranchBase`,
+`TestPullCreateWithPullTemplate`, `TestPullCreatePrFromBaseToFork` and
+`TestPullCreatePrFromForkToFork`), all passing. The agit flow (`TestGit`)
+could not be exercised in that environment: its push subtests fail there
+with `cannot find hook 'proc-receive'` on the stock tree too, with the
+same set of failing subtests with and without the patch (the sandbox runs
+git 2.39.5 without git-lfs, below what Forgejo's own `make git-check`
+requires), so the agit path (`UpdateRef`) is covered only by build, vet
+and unit tests, not by an integration run. The index-gap trade-off (failed
+creations leave a gap in the numbering) is unchanged from the 11.0.16
+version. The review of #613 then found the bare pre-transaction
+allocation was not atomic, so the patch in this repository now wraps it
+in its own short `db.WithTx`; the tests above have not been re-run on
+that change.
 
 Steps, in order:
 
-1. Done (2027-01-01), except the test run: the rebased patch (including
-   the allocation-atomicity fix above) replaces
-   `docs/forgejo-issue-index-lock.patch`; see the status bullet above for
-   what was verified. The unit tests still need a cgo toolchain, so run
-   them before posting (`go test -tags "sqlite sqlite_unlock_notify"
-   ./services/pull/... ./models/issues/...`).
+1. Done (2027-01-01), except re-running the tests on the fixed patch: the
+   rebase is done and was built and tested as described above, and the
+   review fix (allocation in its own short `db.WithTx`) is applied. The
+   unit tests need a cgo toolchain, so run them on the fixed patch before
+   posting (`go test -tags "sqlite sqlite_unlock_notify"
+   ./services/pull/... ./models/issues/...`) or let Forgejo's CI run them
+   on the pull request.
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a

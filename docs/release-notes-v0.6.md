@@ -78,7 +78,11 @@ runbooks.
   the causes (token scope, forge outage) and says no restart is needed;
   the event log's failed `comment` events and `queue report`'s "Comments
   lost" column name the PRs that landed without a notice.
-- The per-lane queue now counts recovered tick panics in `buzzsaw_queue_tick_panics_total{lane}`. Before, a panic that unwound past the tick health record was counted nowhere, so an intermittent panic left every queue metric and alert green. `tick_errors_total` keeps its meaning and does not count panics.
+- The per-lane queue now counts recovered tick panics in
+  `buzzsaw_queue_tick_panics_total{lane}`. Before, a panic that unwound past
+  the tick health record was counted nowhere, so an intermittent panic left
+  every queue metric and alert green. `tick_errors_total` keeps its meaning
+  and does not count panics.
 - The loop alert group now pages when the loop stops acting on PRs it cannot
   read: the new `BuzzsawLoopUnreadPRs` warning fires on
   `buzzsaw_loop_unread_prs > 0` held for 30 minutes, with a
@@ -219,13 +223,13 @@ runbooks.
 
 ## Changed
 
-- - The `BUZZSAW_CAPACITY_*` knobs now go through the same environment reader
-    as the other `BUZZSAW_*` tunables, so a rejected value logs the shared
-    `ignoring invalid NAME="value", keeping default D` warning (once per value,
-    the first time it is read) instead of the capacity-only wording. Accepted
-    values are unchanged. The unstick and loop kill switches share one
-    implementation of their existing rule: any value but `0` or `false`
-    engages them.
+- The `BUZZSAW_CAPACITY_*` knobs now go through the same environment reader
+  as the other `BUZZSAW_*` tunables, so a rejected value logs the shared
+  `ignoring invalid NAME="value", keeping default D` warning (once per value,
+  the first time it is read) instead of the capacity-only wording. Accepted
+  values are unchanged. The unstick and loop kill switches share one
+  implementation of their existing rule: any value but `0` or `false`
+  engages them.
 - CI now enforces the coverage policy that `codecov.yml` described but no
   workflow ever ran: the test job measures total statement coverage from its
   `coverage.out` profile and fails a pull request whose total drops below the
@@ -294,12 +298,12 @@ runbooks.
   disk cache limits are still read from `BUZZSAW_DIR_CACHE_MAX` and
   `BUZZSAW_DIR_CACHE_BYTES`, and `Queue.SinceLastTickSuccess` is unchanged.
   Behavior is unchanged.
-- - The `BUZZSAW_UNSTICK_*` and `BUZZSAW_LOOP_*` knobs now read through the
-    shared `envknob` reader, so rejected values log the standard
-    `ignoring invalid NAME="value", keeping default D` warning once per value
-    instead of unstick's private warning format. `BUZZSAW_UNSTICK_ACK_OWNER`
-    also trims surrounding whitespace via `envknob.String`. Accepted values are
-    unchanged.
+- The `BUZZSAW_UNSTICK_*` and `BUZZSAW_LOOP_*` knobs now read through the
+  shared `envknob` reader, so rejected values log the standard
+  `ignoring invalid NAME="value", keeping default D` warning once per value
+  instead of unstick's private warning format. `BUZZSAW_UNSTICK_ACK_OWNER`
+  also trims surrounding whitespace via `envknob.String`. Accepted values
+  are unchanged.
 
 ## Fixed
 
@@ -389,7 +393,10 @@ runbooks.
   `BUZZSAW_HISTORY_RETENTION` (default 7d) are removed, since every point in
   them has expired. `/metrics` reports the stores held in memory as
   `buzzsaw_history_stores`.
-- - The capacity detector now logs one warning at startup for each `BUZZSAW_CAPACITY_*` variable whose value it discards (naming the variable, the rejected value and the default kept), and `docs/capacity-detection.md` documents the fallback.
+- The capacity detector now logs one warning at startup for each
+  `BUZZSAW_CAPACITY_*` variable whose value it discards (naming the variable,
+  the rejected value and the default kept), and `docs/capacity-detection.md`
+  documents the fallback.
 - `Simulate` in `internal/mergeq/review` now picks the next readiness review
   with one linear pass over the waiting pool instead of rebuilding a candidate
   list and fully sorting it on every pick. The selection order is unchanged
@@ -425,7 +432,10 @@ runbooks.
   cause reaches `/v1/panel`; enough samples with a failed live read, an
   idle queue and a queue over the threshold are still judged as before.
   Closes hivecommons/buzzsaw#531.
-- - The panel `capacity` state is now `unknown` whenever the detector declines to judge for lack of data (fewer than `BUZZSAW_CAPACITY_MIN_SAMPLES` recent samples while the queue is not fully idle, or a failed live queue read), instead of `ok`, matching `docs/capacity-detection.md`.
+- The panel `capacity` state is now `unknown` whenever the detector declines
+  to judge for lack of data (fewer than `BUZZSAW_CAPACITY_MIN_SAMPLES` recent
+  samples while the queue is not fully idle, or a failed live queue read),
+  instead of `ok`, matching `docs/capacity-detection.md`.
 - The `tekton-live` CI job now runs its kind node image and the test recipe's
   `busybox` step image pinned by digest, and the weekly `pin-check` watch
   re-resolves both, reading `test/live/tekton.yaml` alongside the workflow
