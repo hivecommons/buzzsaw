@@ -28,8 +28,8 @@
 # BuzzsawLoopMetricsAbsent, which fires for exactly that.
 # Image tags are published by the ci workflow's publish-image job as
 # sha-<short>, only after build, lint and tests pass.
-# For first-round readiness, set the image to a build containing the #470
-# fix before applying (deploy/README.md). The sha-7cccb60 pin predates it.
+# The v0.6.0 pin carries the PR #470 first-round readiness fix
+# (deploy/README.md), so /healthz can be trusted from the first round.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -109,7 +109,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-7cccb60
+          image: ghcr.io/hivecommons/buzzsaw:v0.6.0
           args: ["loop", "--repo", "OWNER/REPO", "--profile", "hive", "--ack-owner", "hive",
                  "--apply", "--watch", "--cache-dir", "/state",
                  "--metrics-addr", "0.0.0.0:9103", "--events", "/state/events.jsonl"]

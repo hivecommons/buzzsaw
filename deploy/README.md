@@ -44,15 +44,15 @@ later tags. With `-forge forgejo`, `gitea` or `gitlab` it came later:
 Do not run the loop on `v0.5.1`, `sha-9c5e8c0` or anything earlier: there a
 supervised `loop --watch` exits when nothing is planned or a round fails, so
 the Deployment restarts over and over and `BuzzsawLoopStale` cannot fire. The
-manifests pin `sha-7cccb60`, which keeps watching.
+manifests pin `v0.6.0`, which keeps watching.
 
 **First-reconcile readiness requires an image built with
 [PR #470](https://github.com/hivecommons/buzzsaw/pull/470).**
-The current `sha-7cccb60` pin can return 200 on `/healthz` before any
-reconcile succeeds. Before applying either manifest, use the upgrade
-procedure below to pin the published merge build or a later release.
-If you roll back to an older image, check the logs for a successful
-reconcile before relying on the rollout result.
+`v0.6.0` is the first release that carries it, and the manifests pin it, so
+a rollout's ready state can be trusted from the first reconcile.
+`sha-7cccb60` and every earlier tag can return 200 on `/healthz` before any
+reconcile succeeds, so if you roll back to one of them, check the logs for a
+successful reconcile before relying on the rollout result.
 
 ## Upgrade
 
@@ -63,7 +63,7 @@ reconcile before relying on the rollout result.
    the manifests' args, or the pod crash-loops:
 
    ```yaml
-   image: ghcr.io/hivecommons/buzzsaw:sha-7cccb60
+   image: ghcr.io/hivecommons/buzzsaw:v0.6.0
    ```
 
 2. Commit the pin bump. The pin's git history is also how you find the
@@ -163,9 +163,10 @@ bytes.
    If the previous tag is one named above as reading only the first page of
    checks, stop the queue ([Stop or pause the queue](#stop-or-pause-the-queue))
    instead of rolling it back, and do not use `rollout undo` on
-   `deploy/buzzsaw-queue`. If it is one named above as unfit for the loop
-   (right after the `sha-7cccb60` bump, it is), skip to step 3. Otherwise set
-   the pin back to that tag, commit, and re-apply:
+   `deploy/buzzsaw-queue`. If it is one named above as unfit for the loop or
+   as predating the first-reconcile readiness fix (right after the `v0.6.0`
+   bump, the previous pin `sha-7cccb60` is the latter), skip to step 3.
+   Otherwise set the pin back to that tag, commit, and re-apply:
 
    ```sh
    kubectl -n <hive-namespace> apply -f deploy/buzzsaw-serve.yaml
@@ -176,12 +177,13 @@ bytes.
    kubectl -n <hive-namespace> rollout status deploy/buzzsaw-loop
    ```
 
-3. If the previous tag is unfit for the loop, do not commit it or apply the
-   manifests. `TestDeployManifestsPinOneImage` rejects `sha-9c5e8c0`, `v0.5.1`
-   and any mix of pins, and applying `deploy/buzzsaw-loop.yaml` also sets the
-   loop back to one replica. Leave the pins in git as they are and change only
-   the other running Deployments (leave out the queue if step 2 says to stop
-   it):
+3. If the previous tag is unfit for the loop or predates the first-reconcile
+   readiness fix, do not commit it or apply the manifests.
+   `TestDeployManifestsPinOneImage` rejects `sha-9c5e8c0`, `v0.5.1`,
+   `sha-7cccb60` and any mix of pins, and applying `deploy/buzzsaw-loop.yaml`
+   also sets the loop back to one replica. Leave the pins in git as they are
+   and change only the other running Deployments (leave out the queue if
+   step 2 says to stop it):
 
    ```sh
    kubectl -n <hive-namespace> set image deploy/buzzsaw buzzsaw=ghcr.io/hivecommons/buzzsaw:<previous-tag>
@@ -204,11 +206,11 @@ The queue carries the same caveat as roll-back step 2: if its previous
 revision runs one of the tags named above as reading only the first page of
 checks, stop the queue ([Stop or pause the queue](#stop-or-pause-the-queue))
 instead of undoing its rollout. The loop has one too: if its previous
-revision runs a tag named above as unfit for the loop (right after the
-`sha-7cccb60` bump it does), do not `rollout undo deploy/buzzsaw-loop`; scale
-it to zero instead. Follow the undo with the pin revert, so the manifest in
-git remains the record of what is running, except in the roll-back step 3
-case, where git keeps the newer pin.
+revision runs a tag named above as unfit for the loop, do not
+`rollout undo deploy/buzzsaw-loop`; scale it to zero instead. Follow the
+undo with the pin revert, so the manifest in git remains the record of
+what is running, except in the roll-back step 3 case, where git keeps the
+newer pin.
 
 ## The merge queue Deployment
 

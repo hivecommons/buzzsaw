@@ -29,6 +29,7 @@ func TestDeployManifestsPinOneImage(t *testing.T) {
 	// would otherwise bring back.
 	const partialReads = "its queue reads only the first page of a commit's checks and can land a red batch"
 	const loopExits = "its supervised loop exits on an idle repository or a failed round, so BuzzsawLoopStale cannot fire"
+	const falseReady = "its readiness probe can return 200 before the first reconcile succeeds, so a rollout looks ready while nothing has reconciled"
 	knownBad := map[string]string{
 		"sha-105b2f2": partialReads,
 		"v0.3.0":      partialReads,
@@ -36,6 +37,7 @@ func TestDeployManifestsPinOneImage(t *testing.T) {
 		"v0.5.0":      partialReads,
 		"v0.5.1":      loopExits,
 		"sha-9c5e8c0": loopExits,
+		"sha-7cccb60": falseReady,
 	}
 	serve := pin(servePath)
 	if len(serve) != 1 {
