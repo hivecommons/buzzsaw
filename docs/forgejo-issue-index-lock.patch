@@ -1,8 +1,8 @@
 diff --git a/models/issues/pull.go b/models/issues/pull.go
-index c469614..74655c0 100644
+index 8349524..119a9bd 100644
 --- a/models/issues/pull.go
 +++ b/models/issues/pull.go
-@@ -560,9 +560,12 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *Iss
+@@ -584,9 +584,12 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *Iss
  	}
  	defer committer.Close()
  
@@ -19,17 +19,17 @@ index c469614..74655c0 100644
  
  	issue.Index = idx
 diff --git a/services/pull/pull.go b/services/pull/pull.go
-index ee9c690..36c4a4d 100644
+index 0579e50..afae634 100644
 --- a/services/pull/pull.go
 +++ b/services/pull/pull.go
-@@ -76,6 +76,37 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
- 	defer baseGitRepo.Close()
+@@ -78,6 +78,36 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+ 	assigneeCommentMap := make(map[int64]*issues_model.Comment)
  
- 	var reviewNotifers []*issue_service.ReviewRequestNotifier
+ 	var reviewNotifiers []*issue_service.ReviewRequestNotifier
 +
-+	// Allocate the index and push the PR ref before the transaction. The index row
-+	// stays locked until commit, so a push and compare inside it serialise every
-+	// pull request creation in the repository.
++	// Allocate the index and push the pull request ref before the transaction.
++	// The index row stays locked until commit, so a push and compare inside it
++	// serialise every pull request creation in the repository.
 +	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
 +	if err != nil {
 +		return fmt.Errorf("generate pull request index failed: %w", err)
@@ -48,8 +48,7 @@ index ee9c690..36c4a4d 100644
 +		return err
 +	}
 +
-+	compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
-+		git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
++	compareInfo, err := baseGitRepo.GetCompareInfo(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
 +	if err != nil {
 +		if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
 +			log.Error("RemoveReference: %v", err1)
@@ -60,7 +59,7 @@ index ee9c690..36c4a4d 100644
  	if err := db.WithTx(ctx, func(ctx context.Context) error {
  		if err := issues_model.NewPullRequest(ctx, repo, issue, labelIDs, uuids, pr); err != nil {
  			return err
-@@ -89,23 +120,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+@@ -91,22 +121,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
  			assigneeCommentMap[assigneeID] = comment
  		}
  
@@ -76,8 +75,7 @@ index ee9c690..36c4a4d 100644
 -			return err
 -		}
 -
--		compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
--			git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
+-		compareInfo, err := baseGitRepo.GetCompareInfo(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
 -		if err != nil {
 -			return err
 -		}

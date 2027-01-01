@@ -69,17 +69,29 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
   `GetCompareInfo` inside the same `db.WithTx`.
 - No upstream issue covers it (searched for `NewPullRequest`,
   `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
-- `docs/forgejo-issue-index-lock.patch` was written against 11.0.16 and no
-  longer applies (`git apply --check` fails on `services/pull/pull.go`):
-  the function now runs `testPatch` and `GetDivergingCommits` before the
-  transaction and `GetCompareInfo` no longer takes the repository path. It
-  must be rebased before it is posted.
+- `docs/forgejo-issue-index-lock.patch` is rebased onto `5a4225a9`
+  (2027-01-01): `git apply --check` passes, `go build` and `go vet` pass on
+  `services/pull` and `models/issues`, and both packages' test binaries
+  compile (the earlier 11.0.16 patch no longer applied: the function now
+  runs `testPatch` and `GetDivergingCommits` before the transaction and
+  `GetCompareInfo` no longer takes the repository path; the rebased patch
+  keeps the same change, moving the index allocation, the ref push and the
+  compare before the transaction). The unit tests themselves were not run:
+  Forgejo's test engine needs cgo sqlite, and no C toolchain was available
+  where the rebase was done. Run them before posting, or let Forgejo's CI
+  run them on the pull request.
 
 Steps, in order:
 
-1. Rebase the patch onto the current `forgejo` branch, build it, and run
-   Forgejo's own pull request tests. Replace
-   `docs/forgejo-issue-index-lock.patch` with the rebased version.
+1. Done (2027-01-01), except the test run: the patch is rebased onto the
+   current `forgejo` branch and replaces
+   `docs/forgejo-issue-index-lock.patch`. It applies cleanly at `5a4225a9`;
+   `go build` and `go vet` pass on `services/pull` and `models/issues`, and
+   their test binaries compile with
+   `go test -c -tags "sqlite sqlite_unlock_notify"`. The unit tests need a
+   cgo toolchain that environment lacked, so run them before posting
+   (`go test -tags "sqlite sqlite_unlock_notify" ./services/pull/...
+   ./models/issues/...`).
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a
