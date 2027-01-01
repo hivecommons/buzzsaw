@@ -189,8 +189,18 @@ jobs:
           cache: false
       - name: Validate the deploy manifests against Kubernetes schemas
         # Pinned tool version; the dependabot github-actions ecosystem does
-        # not see go run module pins, so bump this by hand.
-        run: go run github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7 -strict -summary deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml deploy/buzzsaw-loop.yaml
+        # not see go run module pins, so bump this by hand. The default
+        # schema source has no schema for the PrometheusRule CRD in
+        # deploy/buzzsaw-alerts.yaml, so a second location reads it from
+        # the datreeio CRDs catalog, pinned to a commit; bump that by hand
+        # too.
+        env:
+          CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/30883252474b5f2f5eba6a187d7bdc40da0678da/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+        run: >-
+          go run github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7 -strict -summary
+          -schema-location default
+          -schema-location "$CRD_SCHEMAS"
+          deploy/buzzsaw-serve.yaml deploy/buzzsaw-queue.yaml deploy/buzzsaw-loop.yaml deploy/buzzsaw-alerts.yaml
       - name: Check the pinned image tag resolves in ghcr
         run: |
           set -euo pipefail
