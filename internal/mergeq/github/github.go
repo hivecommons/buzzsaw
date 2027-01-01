@@ -573,10 +573,10 @@ func (g *Forge) MergedSince(ctx context.Context, base string, since time.Time) (
 			}
 		}
 		if older || len(prs) < perPage {
-			break
+			return out, nil
 		}
 	}
-	return out, nil
+	return nil, fmt.Errorf("github: merged listing filled all %d pages", maxPages)
 }
 
 // HeadGreen reports whether every named check (a commit status context or a

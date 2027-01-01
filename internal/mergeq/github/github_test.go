@@ -396,6 +396,193 @@ func TestDryRunRefusesWrites(t *testing.T) {
 	}
 }
 
+func TestPRInfo(t *testing.T) {
+	created := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	merged := time.Date(2026, 12, 3, 10, 30, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		status   int
+		mergedAt *time.Time
+		want     github.PRInfo
+		wantErr  bool
+	}{
+		{
+			name:     "merged",
+			status:   http.StatusOK,
+			mergedAt: &merged,
+			want: github.PRInfo{
+				Number: 17, State: "closed", Merged: true, HeadSHA: "abc123",
+				CreatedAt: created, MergedAt: merged,
+			},
+		},
+		{
+			name:   "closed without merge",
+			status: http.StatusOK,
+			want: github.PRInfo{
+				Number: 17, State: "closed", HeadSHA: "abc123", CreatedAt: created,
+			},
+		},
+		{name: "request error", status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != repoPath+"/pulls/17" {
+					t.Errorf("request = %s %s, want GET %s/pulls/17", r.Method, r.URL.Path, repoPath)
+				}
+				w.WriteHeader(tc.status)
+				if tc.status != http.StatusOK {
+					_ = json.NewEncoder(w).Encode(map[string]string{"message": "read failed"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number": 17, "state": "closed", "created_at": created,
+					"merged_at": tc.mergedAt, "head": map[string]string{"sha": "abc123"},
+				})
+			}))
+			defer srv.Close()
+
+			got, err := github.New(github.Config{
+				BaseURL: srv.URL + "/api/v3",
+				Repo:    "o/r",
+			}).PRInfo(context.Background(), 17)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want request error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("PRInfo = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMergedSince(t *testing.T) {
+	since := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	updated := since.Add(time.Hour)
+	older := since.Add(-time.Second)
+	mergedAt := since
+	laterMerge := since.Add(time.Minute)
+	pr := func(number int, updatedAt time.Time, mergedAt *time.Time) map[string]any {
+		return map[string]any{
+			"number": number, "state": "closed", "created_at": since.Add(-24 * time.Hour),
+			"updated_at": updatedAt, "merged_at": mergedAt,
+			"head": map[string]string{"sha": fmt.Sprintf("sha-%d", number)},
+		}
+	}
+	fullPage := func(items ...map[string]any) []map[string]any {
+		page := make([]map[string]any, github.PerPage)
+		for i := range page {
+			page[i] = pr(1000+i, updated, nil)
+		}
+		copy(page, items)
+		return page
+	}
+	twoPages := func(second map[string]any) map[int][]map[string]any {
+		return map[int][]map[string]any{
+			1: fullPage(pr(1, updated, &mergedAt), second),
+			2: {pr(201, updated, &laterMerge)},
+		}
+	}
+	info := func(number int, mergedAt time.Time) github.PRInfo {
+		return github.PRInfo{
+			Number: number, State: "closed", Merged: true,
+			HeadSHA: fmt.Sprintf("sha-%d", number), CreatedAt: since.Add(-24 * time.Hour),
+			MergedAt: mergedAt,
+		}
+	}
+	cases := []struct {
+		name       string
+		pages      map[int][]map[string]any
+		statusPage int
+		endless    bool
+		want       []github.PRInfo
+		wantCalls  int
+		wantErr    bool
+	}{
+		{
+			name:      "two pages filter unmerged and merges before since",
+			pages:     twoPages(pr(2, updated, &older)),
+			want:      []github.PRInfo{info(1, mergedAt), info(201, laterMerge)},
+			wantCalls: 2,
+		},
+		{
+			name:      "older update stops pagination",
+			pages:     twoPages(pr(2, older, &laterMerge)),
+			want:      []github.PRInfo{info(1, mergedAt)},
+			wantCalls: 1,
+		},
+		{
+			name:       "request error",
+			statusPage: 1,
+			wantCalls:  1,
+			wantErr:    true,
+		},
+		{
+			name:      "page cap is not a complete listing",
+			endless:   true,
+			wantCalls: github.MaxPages,
+			wantErr:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				page, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err != nil {
+					t.Errorf("page query: %v", err)
+				}
+				for key, want := range map[string]string{
+					"state": "closed", "base": "main", "sort": "updated",
+					"direction": "desc", "per_page": strconv.Itoa(github.PerPage),
+				} {
+					if got := r.URL.Query().Get(key); got != want {
+						t.Errorf("%s query = %q, want %q", key, got, want)
+					}
+				}
+				if page == tc.statusPage {
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]string{"message": "list failed"})
+					return
+				}
+				if tc.endless {
+					_ = json.NewEncoder(w).Encode(fullPage())
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.pages[page])
+			}))
+			defer srv.Close()
+
+			got, err := github.New(github.Config{
+				BaseURL: srv.URL + "/api/v3",
+				Repo:    "o/r",
+			}).MergedSince(context.Background(), "main", since)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want listing error")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("MergedSince = %+v, want %+v", got, tc.want)
+				}
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("requests = %d, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func TestHeadGreenNamedChecks(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if regexp.MustCompile(`/status$`).MatchString(r.URL.Path) {
