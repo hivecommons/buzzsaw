@@ -19,18 +19,29 @@ index 8349524..119a9bd 100644
  
  	issue.Index = idx
 diff --git a/services/pull/pull.go b/services/pull/pull.go
-index 0579e50..afae634 100644
+index 0579e50..b932812 100644
 --- a/services/pull/pull.go
 +++ b/services/pull/pull.go
-@@ -78,6 +78,36 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+@@ -78,6 +78,47 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
  	assigneeCommentMap := make(map[int64]*issues_model.Comment)
  
  	var reviewNotifiers []*issue_service.ReviewRequestNotifier
 +
 +	// Allocate the index and push the pull request ref before the transaction.
-+	// The index row stays locked until commit, so a push and compare inside it
-+	// serialise every pull request creation in the repository.
-+	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
++	// Before this change both ran inside the transaction below, so the index
++	// row stayed locked until commit and the push and compare inside it
++	// serialised every pull request creation in the repository.
++	// GetNextResourceIndex still needs a transaction of its own: its generic
++	// path is an UPDATE followed by a separate SELECT, atomic only while one
++	// transaction holds the row lock across both statements. The short
++	// transaction below keeps the increment atomic and releases the lock
++	// before the git work starts.
++	var idx int64
++	err = db.WithTx(ctx, func(ctx context.Context) error {
++		var err error
++		idx, err = db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
++		return err
++	})
 +	if err != nil {
 +		return fmt.Errorf("generate pull request index failed: %w", err)
 +	}
@@ -59,7 +70,7 @@ index 0579e50..afae634 100644
  	if err := db.WithTx(ctx, func(ctx context.Context) error {
  		if err := issues_model.NewPullRequest(ctx, repo, issue, labelIDs, uuids, pr); err != nil {
  			return err
-@@ -91,22 +121,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
+@@ -91,22 +132,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
  			assigneeCommentMap[assigneeID] = comment
  		}
  

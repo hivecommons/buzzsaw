@@ -70,28 +70,33 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
 - No upstream issue covers it (searched for `NewPullRequest`,
   `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
 - `docs/forgejo-issue-index-lock.patch` is rebased onto `5a4225a9`
-  (2027-01-01): `git apply --check` passes, `go build` and `go vet` pass on
-  `services/pull` and `models/issues`, and both packages' test binaries
-  compile (the earlier 11.0.16 patch no longer applied: the function now
-  runs `testPatch` and `GetDivergingCommits` before the transaction and
-  `GetCompareInfo` no longer takes the repository path; the rebased patch
-  keeps the same change, moving the index allocation, the ref push and the
-  compare before the transaction). The unit tests themselves were not run:
-  Forgejo's test engine needs cgo sqlite, and no C toolchain was available
-  where the rebase was done. Run them before posting, or let Forgejo's CI
-  run them on the pull request.
+  (2027-01-01) and carries the fix from the review of #613: the
+  `db.GetNextResourceIndex` allocation now runs in its own short
+  `db.WithTx`. The function's contract requires a transaction (its generic
+  path is an UPDATE followed by a separate SELECT, atomic only while one
+  transaction holds the row lock), so a bare call outside any transaction
+  could hand the same index to two concurrent creations on databases
+  without the single-statement fast path; the short transaction keeps the
+  increment atomic and still releases the lock before the git work. The
+  rebased patch applies cleanly (`git apply --check`), `go build` and
+  `go vet` pass on `services/pull` and `models/issues`, and both packages'
+  test binaries compile with
+  `go test -c -tags "sqlite sqlite_unlock_notify"` (the earlier 11.0.16
+  patch no longer applied: the function now runs `testPatch` and
+  `GetDivergingCommits` before the transaction and `GetCompareInfo` no
+  longer takes the repository path). The unit tests themselves were not
+  run: Forgejo's test engine needs cgo sqlite, and no C toolchain was
+  available where the rebase was done. Run them before posting, or let
+  Forgejo's CI run them on the pull request.
 
 Steps, in order:
 
-1. Done (2027-01-01), except the test run: the patch is rebased onto the
-   current `forgejo` branch and replaces
-   `docs/forgejo-issue-index-lock.patch`. It applies cleanly at `5a4225a9`;
-   `go build` and `go vet` pass on `services/pull` and `models/issues`, and
-   their test binaries compile with
-   `go test -c -tags "sqlite sqlite_unlock_notify"`. The unit tests need a
-   cgo toolchain that environment lacked, so run them before posting
-   (`go test -tags "sqlite sqlite_unlock_notify" ./services/pull/...
-   ./models/issues/...`).
+1. Done (2027-01-01), except the test run: the rebased patch (including
+   the allocation-atomicity fix above) replaces
+   `docs/forgejo-issue-index-lock.patch`; see the status bullet above for
+   what was verified. The unit tests still need a cgo toolchain, so run
+   them before posting (`go test -tags "sqlite sqlite_unlock_notify"
+   ./services/pull/... ./models/issues/...`).
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a
@@ -101,7 +106,7 @@ Steps, in order:
 
 Title: `NewPullRequest` holds the per-repo issue index lock during git push and compare.
 
-`services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` before the transaction and do the push and compare before it, removing the ref on failure. Trade-off: failed creations leave a gap in the index numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
+`services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` in its own short transaction before the main transaction, and do the push and compare before the main transaction, removing the ref on failure. Keeping the allocation in a transaction of its own matters: its generic path is an UPDATE followed by a separate SELECT, atomic only while one transaction holds the row lock, so a bare call outside any transaction could hand the same index to two concurrent creations on databases without the single-statement fast path. Trade-off: the index commits before the pull request rows are created, so a failure after the allocation (push, compare or the main transaction) burns that index and leaves a gap in the numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
 
 ### Paired rerun on a patched forge (planned, not run)
 
