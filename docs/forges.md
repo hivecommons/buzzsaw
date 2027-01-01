@@ -5,7 +5,7 @@ The merge queue talks to a git host only through `forge.Forge` (see `docs/design
 | `--forge` | Host | Queue (`queue run`) | `queue shadow` | `unstick` | `loop` | Default token env |
 |---|---|---|---|---|---|---|
 | `github` (default) | github.com, GitHub Enterprise Server | yes | yes | yes | yes | `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token` (queue), `GH_TOKEN` or `gh auth token` (unstick, loop) |
-| `forgejo` | Forgejo, Codeberg | yes | no | not yet | not yet | `FORGEJO_TOKEN` |
+| `forgejo` | Forgejo, Codeberg | yes | no | yes | yes | `FORGEJO_TOKEN` |
 | `gitea` | Gitea | yes | no | not yet | not yet | `GITEA_TOKEN` |
 | `gitlab` | gitlab.com, self-managed GitLab | yes | no | not yet | not yet | `GITLAB_TOKEN` |
 
@@ -13,7 +13,7 @@ Override the token variable with `--token-env`. Self-hosted instances: pass `--a
 
 The capability columns are code, not prose: one table in the forge registry (`internal/mergeq/forges/forges.go`) records which commands each forge serves, and every forge list a user sees derives from it, so the flag surface cannot drift from the behavior again. The `--forge` help of `queue`, `unstick` and `loop`, the `-forge` synopsis in `buzzsaw queue`'s usage, the `--pr-source` help of `measure`, `diagnose` and `serve`, the `unstick` and `loop` rejections and the `--pr-source` validation all read that table. `queue shadow` is the one queue mode whose GitHub-only check still lives beside its adapter (`githubAdapter`), because it reads GitHub-specific PR history rather than the forge contract. Per-forge queue options are validated the same way: `forges.Open` rejects a flag set for a forge that ignores it (`-exclude-branches`, `-allow-forks` and `-app-id` are GitHub only; `-list-cache` and `-git-merge` are Forgejo/Gitea only), naming the flag and the forges that honor it, so a manifest carried from one forge to another fails loudly instead of running with a silently dropped setting. An unset flag keeps the forge default everywhere.
 
-On GitHub every command resolves its token through one shared contract (`internal/ghtoken`): the named environment variables in order, then `gh auth token`, with `GITHUB_TOKEN` and `GH_HOST` removed from the environment passed to `gh` so `gh` reports its stored credentials for the host the command calls and not a credential its environment re-selects. The fallback always names that host (`gh auth token --hostname <host>`, the host of `--api-url`, default github.com), so a `GH_HOST` pointing at another instance cannot hand the command a credential for a host it never calls. The queue commands (`queue run`, `queue shadow`, `queue report`) read `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, so a queue inside GitHub Actions keeps the workflow token and the README quickstart's `export GH_TOKEN=$(gh auth token)` also covers the queue. An explicit `--token-env` is read on its own, with no fallback. `unstick` and `loop` pin the fallback to the host of their `--api-url`, so a GitHub Enterprise base URL gets that instance's credential; `serve` does the same for capacity issue filing on a GitHub-backed source, which also calls the `--api-url` root instead of `api.github.com`. `unstick`, `loop`, `measure`, `diagnose` and `serve` read `GH_TOKEN`, then `gh auth token`, and do not read `GITHUB_TOKEN` (`serve` checks `BUZZSAW_CAPACITY_TOKEN` first for issue filing, see [capacity-detection.md](capacity-detection.md)). When a queue command finds no token it logs a warning at startup before it calls the API unauthenticated (60 requests an hour, and private repositories answer 404); under GitHub App auth no warning is logged, because the adapter mints its own tokens.
+On GitHub every command resolves its token through one shared contract (`internal/ghtoken`): the named environment variables in order, then `gh auth token`, with `GITHUB_TOKEN` and `GH_HOST` removed from the environment passed to `gh` so `gh` reports its stored credentials for the host the command calls and not a credential its environment re-selects. The fallback always names that host (`gh auth token --hostname <host>`, the host of `--api-url`, default github.com), so a `GH_HOST` pointing at another instance cannot hand the command a credential for a host it never calls. The queue commands (`queue run`, `queue shadow`, `queue report`) read `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, so a queue inside GitHub Actions keeps the workflow token and the README quickstart's `export GH_TOKEN=$(gh auth token)` also covers the queue. An explicit `--token-env` is read on its own, with no fallback. `unstick` and `loop` pin the fallback to the host of their `--api-url`, so a GitHub Enterprise base URL gets that instance's credential; `serve` does the same for capacity issue filing on a GitHub-backed source, which also calls the `--api-url` root instead of `api.github.com`. `unstick`, `loop`, `measure`, `diagnose` and `serve` read `GH_TOKEN`, then `gh auth token`, and do not read `GITHUB_TOKEN` (`serve` checks `BUZZSAW_CAPACITY_TOKEN` first for issue filing, see [capacity-detection.md](capacity-detection.md)). With `--forge forgejo`, `unstick` and `loop` read `FORGEJO_TOKEN` instead, the same variable the queue reads for that forge, and refuse to run without it. When a queue command finds no token it logs a warning at startup before it calls the API unauthenticated (60 requests an hour, and private repositories answer 404); under GitHub App auth no warning is logged, because the adapter mints its own tokens.
 
 One exception: on the `tekton` adapter, `measure`, `diagnose` and `serve` read PR state from the forge that hosts the repository, selected with `--pr-source` (default `github`, which keeps the `GH_TOKEN` resolution above). With `--pr-source forgejo` or `gitea` they read `FORGEJO_TOKEN` or `GITEA_TOKEN` (`--token-env` overrides it, `--api-url` or `BUZZSAW_FORGE_URL` names the host) and need no GitHub token at all.
 
@@ -32,6 +32,56 @@ Neither host can merge two commits or move a ref through its API, so the adapter
 - the base is advanced with the `fast-forward-only` style, which the host refuses when the base moved. The host also refuses for other reasons (branch protection, required approvals), so after a refusal the adapter checks whether the base tip is still an ancestor of the batch: only if it is not does it report `ErrBaseMoved` and the queue rebuild; otherwise the refusal is reported as an error on every tick and the green batch is kept.
 
 CI status is the combined commit status of the batch tip, so CI must report commit statuses (Forgejo/Gitea Actions and most external CI do). Gitea and Forgejo compute mergeability asynchronously, so a refused merge is retried for several seconds before it is called a conflict. The token needs write access to the repository (branches, pull requests, issues).
+
+### Unstick and loop on Forgejo
+
+```
+buzzsaw unstick --forge forgejo --api-url https://git.example.com/api/v1 \
+  --repo owner/name --base main
+buzzsaw loop --forge forgejo --api-url https://git.example.com/api/v1 \
+  --repo owner/name --base main
+```
+
+Both commands classify and act through the same v1 API with `FORGEJO_TOKEN`
+(the `--forge` help and validation list Forgejo since the capability table in
+`internal/mergeq/forges/forges.go` grants it). What works: the whole
+classification (open pull requests, one pull request's detail, the CI signals
+of a commit, its changed files), paced merges, comments and the loop's label
+writes, which is everything `buzzsaw loop` routes through the queue admit
+step. A `WIP:` or `Draft:` title counts as a draft, the same hold the queue
+applies, so unstick never merges a work-in-progress that the queue would
+hold. What the v1 API cannot serve is refused with the gap named, not
+approximated ([#607](https://github.com/hivecommons/buzzsaw/issues/607)
+records the list):
+
+- `update-branch`: no endpoint updates a pull request branch from its base.
+  Building one on the queue's scratch pull requests would write a merge
+  commit onto the author's branch through a pull request they never opened,
+  so the action errors instead. The `stale-branch` class therefore still
+  appears in reports, but its action cannot run on this forge.
+- `rerun-failed`: no endpoint re-runs an Actions run. The run id is still
+  read from each status's target URL and carried in the evidence, so the
+  moment the host grows the endpoint it can be wired in. The `infra-stale`
+  class appears in reports with its rerun recommendation; applying it errors
+  with the gap named.
+- the merge guard: the v1 merge call takes no expected head, so the adapter
+  re-reads the pull request and refuses itself when the head moved, one call
+  before the merge. A push between that read and the merge call itself can
+  still slip through, where GitHub's API refuses it server side.
+- mergeability is one bit, not GitHub's `mergeable_state`: mergeable reads
+  as `clean`, a conflict as `dirty`, an answer that never settles as
+  `unknown` (held for a human). The states between, behind, unstable and
+  blocked, do not exist here, so a refusal that only shows at merge time
+  (branch protection, required up-to-date branches) stays invisible until
+  then.
+
+`serve`'s `/v1/unstick` and `/v1/loop` endpoints still read the GitHub forge:
+they take no forge parameter yet, and that HTTP surface follows once one is
+designed (also tracked in #607).
+
+Gitea shares this v1 API, so it follows the same adapter pattern once the
+forge-neutral interface has proved out on Forgejo; GitLab needs a PR source
+first. Neither is enabled yet, and the flag validation says so.
 
 ## GitLab
 
@@ -78,4 +128,4 @@ What is not covered: gitlab.com itself (needs a credentialed account and a dispo
 
 ## Limits
 
-`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` are GitHub only; other forges are rejected at flag validation with the gap named, and the merge queue still serves them. The loop needs a forge adapter that can label PRs, and only the GitHub adapter implements that. The same holds for serve's `/v1/unstick` and `/v1/loop` endpoints, which read the GitHub forge even when serve measures a Tekton source whose PR state comes from another forge.
+`queue shadow` reads GitHub-specific PR history and is GitHub only. `unstick` and `loop` serve GitHub and Forgejo; Gitea and GitLab are rejected at flag validation with the gap named, and the merge queue still serves them. The loop needs a forge adapter that can label PRs; the GitHub and Forgejo adapters implement that. On Forgejo, the two actions the v1 API has no endpoint for, `update-branch` and `rerun-failed`, are refused with the gap named rather than approximated (see [Unstick and loop on Forgejo](#unstick-and-loop-on-forgejo) above, and [#607](https://github.com/hivecommons/buzzsaw/issues/607) for the full list, including the one-bit mergeability verdict and the merge call without an expected head). Serve's `/v1/unstick` and `/v1/loop` endpoints still read the GitHub forge even when serve measures a Tekton source whose PR state comes from another forge: they take no forge parameter yet, and that HTTP surface follows once one is designed.

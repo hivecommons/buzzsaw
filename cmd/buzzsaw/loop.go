@@ -31,7 +31,7 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
 	rulesFile := fs.String("rules", "", "rules YAML file (replaces --profile)")
-	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3)")
+	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo: https://host/api/v1, required)")
 	batch := fs.Int("batch", 0, "max actions per interval (default "+unstick.BatchEnv+" or 6)")
 	interval := fs.Duration("interval", 0, "pause between batches (default "+unstick.IntervalEnv+" or 9m)")
 	budget := fs.Int("budget", 0, "max API calls per run (default "+unstick.BudgetEnv+" or 600)")
@@ -277,7 +277,8 @@ func runLoop(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// openLoopHost picks the loop adapter. Only GitHub has one so far, as for unstick.
+// openLoopHost picks the loop adapter. GitHub and Forgejo have one; the error
+// covers a forge registered as capable whose adapter cannot label PRs.
 func openLoopHost(name, repo, apiURL string, readOnly bool) (bzloop.Host, error) {
 	f, err := openUnstickForge(name, repo, apiURL, readOnly)
 	if err != nil {

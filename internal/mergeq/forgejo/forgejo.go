@@ -151,6 +151,15 @@ func (f *Forge) do(ctx context.Context, method, path string, in, out any) (int, 
 	return f.api.Do(ctx, method, path, in, out)
 }
 
+// Request is one REST call under /repos/OWNER/REPO, sharing the adapter's
+// auth, dry-run guard and rate tracking. It exists for the adapters built on
+// this package's client (unstick's Forgejo adapter, mirroring how the GitHub
+// unstick adapter reuses the queue's GitHub adapter). It returns the HTTP
+// status.
+func (f *Forge) Request(ctx context.Context, method, path string, in, out any) (int, error) {
+	return f.do(ctx, method, path, in, out)
+}
+
 func (f *Forge) get(ctx context.Context, path string, out any) error {
 	_, err := f.do(ctx, http.MethodGet, path, nil, out)
 	return err
@@ -234,7 +243,7 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 	}
 	var out []forge.PR
 	for _, p := range prs {
-		if p.Base.Ref != base || strings.HasPrefix(p.Title, scratchTitle) {
+		if p.Base.Ref != base || strings.HasPrefix(p.Title, ScratchTitle) {
 			continue
 		}
 		names := make([]string, len(p.Labels))
@@ -255,7 +264,11 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 	return out, nil
 }
 
-const scratchTitle = "buzzsaw: "
+// ScratchTitle is the title prefix of the queue's scratch pull requests, so
+// the adapters built on this package keep them out of their own listings
+// (unstick's Forgejo adapter does, so queue traffic never shows up as a stuck
+// pull request).
+const ScratchTitle = "buzzsaw: "
 
 func (f *Forge) createBranch(ctx context.Context, name, from string) error {
 	_, err := f.do(ctx, http.MethodPost, "/branches", map[string]string{"new_branch_name": name, "old_ref_name": from}, nil)
@@ -278,7 +291,7 @@ func (f *Forge) createBranch(ctx context.Context, name, from string) error {
 // landed), so the failed lookup alone never counts as "already contained".
 func (f *Forge) openScratchPR(ctx context.Context, target, scratch, sha, title string) (int, error) {
 	var raw json.RawMessage
-	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": scratchTitle + title}, &raw)
+	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": ScratchTitle + title}, &raw)
 	switch restclient.Status(err) {
 	case 0:
 		if err != nil {

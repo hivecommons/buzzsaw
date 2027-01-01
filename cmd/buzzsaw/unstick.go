@@ -11,6 +11,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/ghactions"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
+	"github.com/hivecommons/buzzsaw/internal/unstick/fjforge"
 	"github.com/hivecommons/buzzsaw/internal/unstick/ghforge"
 )
 
@@ -29,7 +30,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
 	rulesFile := fs.String("rules", "", "rules YAML file (replaces --profile)")
-	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3)")
+	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo: https://host/api/v1, required)")
 	batch := fs.Int("batch", 0, "max PR actions per interval (default "+unstick.BatchEnv+" or 6)")
 	interval := fs.Duration("interval", 0, "pause between batches (default "+unstick.IntervalEnv+" or 9m)")
 	budget := fs.Int("budget", 0, "max API calls per run (default "+unstick.BudgetEnv+" or 600)")
@@ -147,8 +148,11 @@ func writeUnstick(w io.Writer, format string, rep unstick.Report) error {
 // forges.CheckFlag; the error here covers a forge registered as capable with
 // no adapter wired in.
 func openUnstickForge(name, repo, apiURL string, readOnly bool) (unstick.Forge, error) {
-	if forges.Normalize(name) != forges.GitHub {
-		return nil, fmt.Errorf("--forge %s has no PR triage adapter", name)
+	switch forges.Normalize(name) {
+	case forges.GitHub:
+		return ghforge.Open(repo, apiURL, readOnly)
+	case forges.Forgejo:
+		return fjforge.Open(repo, apiURL, readOnly)
 	}
-	return ghforge.Open(repo, apiURL, readOnly)
+	return nil, fmt.Errorf("--forge %s has no PR triage adapter", name)
 }
