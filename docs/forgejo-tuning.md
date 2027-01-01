@@ -61,7 +61,7 @@ documented interim mitigations with their off-by-default defaults; they are
 not the tracked answer for the tier.
 
 Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
-(branch `forgejo`, 2026-12-31):
+(branch `forgejo`, 2026-12-31, still the branch tip on 2027-01-01):
 
 - The lock is still there. `services/pull/pull.go` `NewPullRequest` still
   calls `issues_model.NewPullRequest` (which takes the index with
@@ -69,27 +69,44 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
   `GetCompareInfo` inside the same `db.WithTx`.
 - No upstream issue covers it (searched for `NewPullRequest`,
   `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
-- `docs/forgejo-issue-index-lock.patch` is now rebased onto `5a4225a9`
-  (the 11.0.16 version no longer applied: the function now runs `testPatch`
-  and `GetDivergingCommits` before the transaction and `GetCompareInfo` no
-  longer takes the repository path). The rebased patch applies cleanly
-  (`git apply --check`), and `go build` and `go vet` pass on
-  `./models/issues/` and `./services/pull/`. The behaviour is unchanged
-  from the 11.0.16 version: the index is taken and the ref pushed and
-  compared before `db.WithTx`, the ref is removed if the compare or the
-  transaction fails, and `issues_model.NewPullRequest` reuses a preset
-  `issue.Index` (every other caller passes 0, so they behave as before).
-  Forgejo's own `models/issues` and `services/pull` tests were not run: they
-  need cgo for sqlite, and the build host had no C compiler. Run them with
-  `go test -tags 'sqlite sqlite_unlock_notify'` before or as part of the
-  upstream pull request.
+- `docs/forgejo-issue-index-lock.patch` is rebased onto `5a4225a9`
+  (measured): it applies with `git apply --check`, the touched packages
+  build and pass `go vet`, and Forgejo's own pull request tests pass on a
+  tree carrying it (details under "Rebase" below). The rebase accounts for
+  the drift since 11.0.16: `testPatch` and `GetDivergingCommits` already
+  run before the transaction, `GetCompareInfo` no longer takes the
+  repository path, and the post-transaction cleanup already removes the
+  pushed ref when the transaction fails.
+
+Rebase (measured, 2027-01-01, against `5a4225a9` with Go 1.27): the patch
+now moves the index allocation, the issue and pull request wiring,
+`PushToBaseRepo`/`UpdateRef` and `GetCompareInfo` above `db.WithTx`, and
+`models/issues` `NewPullRequest` reuses `issue.Index` when it is already
+set, so the allocation is not repeated inside the transaction. A failure
+after the pre-transaction push is cleaned up by the existing
+`RemoveReference` on the transaction error path. Verified: `git apply
+--check` clean, `go build` and `go vet` on `services/pull` and
+`models/issues`, `go test` on both packages, and integration tests on
+sqlite for the API and web creation flows (`TestAPICreatePullSuccess`,
+`TestAPICreatePullSameRepoSuccess`, `TestAPICreatePullRequiresBranchBase`,
+`TestAPICreatePullWithFieldsSuccess`, `TestAPICreatePullWithFieldsFailure`,
+`TestPullCreate`, `TestPullCreateRequiresBranchBase`,
+`TestPullCreateWithPullTemplate`, `TestPullCreatePrFromBaseToFork` and
+`TestPullCreatePrFromForkToFork`), all passing. The agit flow (`TestGit`)
+could not be exercised in that environment: its push subtests fail there
+with `cannot find hook 'proc-receive'` on the stock tree too, with the
+same set of failing subtests with and without the patch (the sandbox runs
+git 2.39.5 without git-lfs, below what Forgejo's own `make git-check`
+requires), so the agit path (`UpdateRef`) is covered only by build, vet
+and unit tests, not by an integration run. The index-gap trade-off (failed
+creations leave a gap in the numbering) is unchanged from the 11.0.16
+version.
 
 Steps, in order:
 
-1. Rebase the patch onto the current `forgejo` branch, build it, and run
-   Forgejo's own pull request tests. Replace
-   `docs/forgejo-issue-index-lock.patch` with the rebased version. Done
-   except the tests (see above).
+1. Done (2027-01-01): the patch is rebased onto the current `forgejo`
+   branch, built and tested as described above, and
+   `docs/forgejo-issue-index-lock.patch` holds the rebased version.
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a

@@ -19,17 +19,17 @@ index 8349524..119a9bd 100644
  
  	issue.Index = idx
 diff --git a/services/pull/pull.go b/services/pull/pull.go
-index 0579e50..d7aec83 100644
+index 0579e50..ce0d278 100644
 --- a/services/pull/pull.go
 +++ b/services/pull/pull.go
-@@ -77,6 +77,36 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
- 
+@@ -78,6 +78,36 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
  	assigneeCommentMap := make(map[int64]*issues_model.Comment)
  
-+	// Allocate the index and push the pull request ref before the transaction.
-+	// The issue_index row stays locked until the transaction commits, so a push
-+	// and compare inside it serialise every pull request creation in the
-+	// repository on git time. A failed creation leaves a gap in the numbering.
+ 	var reviewNotifiers []*issue_service.ReviewRequestNotifier
++
++	// Allocate the index and push the PR ref before the transaction. The index row
++	// stays locked until commit, so a push and compare inside it serialise every
++	// pull request creation in the repository.
 +	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
 +	if err != nil {
 +		return fmt.Errorf("generate pull request index failed: %w", err)
@@ -56,9 +56,9 @@ index 0579e50..d7aec83 100644
 +		return err
 +	}
 +
- 	var reviewNotifiers []*issue_service.ReviewRequestNotifier
  	if err := db.WithTx(ctx, func(ctx context.Context) error {
  		if err := issues_model.NewPullRequest(ctx, repo, issue, labelIDs, uuids, pr); err != nil {
+ 			return err
 @@ -91,22 +121,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
  			assigneeCommentMap[assigneeID] = comment
  		}
