@@ -15,6 +15,8 @@ Usage:
 
 Commands:
   diagnose  rank minute sinks, find waste, recommend fixes
+  file      file diagnose recommendations as deduplicated GitHub issues
+  verify    re-measure CI cost after a recommendation fix merges
   measure   measure CI cost and latency for a repository
   loop      close the loop between unstick and the merge queue (dry run by default)
   queue     run, shadow or report on the forge-neutral merge queue
@@ -38,6 +40,10 @@ func run(args []string) int {
 	switch args[0] {
 	case "diagnose":
 		return runDiagnose(args[1:], os.Stdout, os.Stderr)
+	case "file":
+		return runFile(args[1:], os.Stdout, os.Stderr)
+	case "verify":
+		return runVerify(args[1:], os.Stdout, os.Stderr)
 	case "loop":
 		return runLoop(args[1:], os.Stdout, os.Stderr)
 	case "queue":

@@ -60,9 +60,6 @@ Posting needs a Codeberg account, so a maintainer does that step.
 
 No order between these, and none has a release target.
 
-- `buzzsaw file` and `buzzsaw verify`: file recommendations as issues, then
-  re-measure the saving after merge. Both are described in
-  [`docs/design-adapter-boundary.md`](docs/design-adapter-boundary.md).
 - `unstick` and `loop` on Forgejo, Gitea and GitLab, which have the queue only.
 - A PR source on GitLab (Forgejo and Gitea ship one; GitLab's merge request
   API is a separate shape).

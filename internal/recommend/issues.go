@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Issue is a rendered issue. Nothing is created in v0.1.
+// Issue is a rendered issue; `buzzsaw file` creates or updates it through a Filer.
 type Issue struct {
 	ID     string   `json:"id"`
 	Title  string   `json:"title"`
@@ -18,12 +18,15 @@ type Issue struct {
 // MarkerPrefix opens the hidden dedupe marker embedded in every issue body.
 const MarkerPrefix = "<!-- buzzsaw:id="
 
-var markerRe = regexp.MustCompile(`<!-- buzzsaw:id=(bz-[0-9a-f]+) -->`)
+var (
+	markerRe    = regexp.MustCompile(`<!-- buzzsaw:id=(bz-[0-9a-f]+) -->`)
+	estSavingRe = regexp.MustCompile(`Estimated saving: \*\*([0-9]+(?:\.[0-9]+)?) min per head\*\*`)
+)
 
 // Marker is the hidden HTML comment carrying the recommendation ID.
 func Marker(id string) string { return MarkerPrefix + id + " -->" }
 
-// ExtractID finds the ID in an issue body, for dedupe by a future `file` command.
+// ExtractID finds the ID in an issue body, for dedupe by `buzzsaw file`.
 func ExtractID(body string) (string, bool) {
 	m := markerRe.FindStringSubmatch(body)
 	if m == nil {
@@ -32,29 +35,51 @@ func ExtractID(body string) (string, bool) {
 	return m[1], true
 }
 
+// ExtractEstimatedSaving parses the estimated saving per head from a rendered issue body.
+func ExtractEstimatedSaving(body string) (float64, bool) {
+	m := estSavingRe.FindStringSubmatch(body)
+	if m == nil {
+		return 0, false
+	}
+	var v float64
+	if _, err := fmt.Sscanf(m[1], "%f", &v); err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // Filer creates or updates issues, deduplicating on the ID marker.
-// No command implements it yet; the planned command is `buzzsaw file`, with no
-// release target. For the shipped filing path, see IssueForge in internal/capacity.
+// Implemented by GitHubFiler for `buzzsaw file`. For the capacity-detection
+// filing path, see IssueForge in internal/capacity.
 type Filer interface {
 	File(ctx context.Context, repo string, is Issue) (url string, created bool, err error)
 }
 
 // Verification is a post-merge re-measure result.
 type Verification struct {
-	ID               string  `json:"id"`
-	HeadsMeasured    int     `json:"heads_measured"`
-	MeasuredSaving   float64 `json:"measured_minutes_saved_per_head"`
-	BaselinePerHead  float64 `json:"baseline_minutes_per_head"`
-	AfterPerHead     float64 `json:"after_minutes_per_head"`
-	MeetsAcceptance  bool    `json:"meets_acceptance"`
-	InsufficientData bool    `json:"insufficient_data"`
+	ID            string `json:"id"`
+	HeadsMeasured int    `json:"heads_measured"`
+	// BaselineHeads is the heads in the measured baseline window; 0 when the
+	// baseline came from --baseline directly instead of a window.
+	BaselineHeads   int     `json:"baseline_heads_measured"`
+	MeasuredSaving  float64 `json:"measured_minutes_saved_per_head"`
+	BaselinePerHead float64 `json:"baseline_minutes_per_head"`
+	AfterPerHead    float64 `json:"after_minutes_per_head"`
+	MeetsAcceptance bool    `json:"meets_acceptance"`
+	// InsufficientData marks a window below the minimum heads, so no
+	// acceptance verdict is reported.
+	InsufficientData bool `json:"insufficient_data"`
+	// Notes says what the verdict rests on when it is less grounded than it
+	// looks: a failed issue lookup, an unmerged fix, or an after window that
+	// fell back to the default window instead of the merge time.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // MinVerifyHeads is the least number of post-merge heads `verify` needs.
 const MinVerifyHeads = 20
 
-// Verifier re-measures after a change merged. No command implements it yet; the
-// planned command is `buzzsaw verify`, with no release target.
+// Verifier re-measures after a change merged. Implemented in internal/app for
+// `buzzsaw verify`.
 type Verifier interface {
 	Verify(ctx context.Context, repo, id string, minHeads int) (Verification, error)
 }
