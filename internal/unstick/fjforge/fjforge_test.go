@@ -28,14 +28,35 @@ func serve(t *testing.T, h http.HandlerFunc) *Forge {
 // pull builds one v1 pull response. headRepo "o/r" is the same repository,
 // anything else a fork, and "" a deleted head repository.
 func pull(n int, title, base, headRepo string) string {
+	return pullBy(n, title, base, headRepo, "dev")
+}
+
+// pullBy is pull with the author's login.
+func pullBy(n int, title, base, headRepo, login string) string {
 	head := fmt.Sprintf(`"repo":{"full_name":%q}`, headRepo)
 	if headRepo == "" {
 		head = `"repo":null`
 	}
 	return fmt.Sprintf(`{"number":%d,"title":%q,"html_url":"https://h/o/r/pulls/%d",`+
-		`"updated_at":"2026-12-01T00:00:00Z","user":{"login":"dev"},"labels":[{"name":"queue"}],`+
+		`"updated_at":"2026-12-01T00:00:00Z","user":{"login":%q},"labels":[{"name":"queue"}],`+
 		`"head":{"sha":"aaa%d",%s},"base":{"ref":%q,"repo":{"full_name":"o/r"}}}`,
-		n, title, n, n, head, base)
+		n, title, n, login, n, head, base)
+}
+
+// compare answers the host's compare of base...sha: nothing left to merge for
+// a head in landed, one commit ahead otherwise. It reports whether r was one.
+func compare(w http.ResponseWriter, r *http.Request, landed ...string) bool {
+	if !strings.HasPrefix(r.URL.Path, "/repos/o/r/compare/") {
+		return false
+	}
+	n := 1
+	for _, sha := range landed {
+		if strings.HasSuffix(r.URL.Path, "..."+sha) {
+			n = 0
+		}
+	}
+	fmt.Fprintf(w, `{"total_commits":%d}`, n)
+	return true
 }
 
 func TestListOpenPRs(t *testing.T) {
@@ -47,16 +68,21 @@ func TestListOpenPRs(t *testing.T) {
 		pull(5, "Draft: also held", "main", "o/r"),
 		pull(6, "From a fork", "main", "x/r"),
 		pull(7, "Deleted head repository", "main", ""),
+		pull(8, "Landed in a queue batch, still open", "main", "o/r"),
 	}, ",") + "]"
 	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if compare(w, r, "aaa8") {
+			return
+		}
 		io.WriteString(w, list)
 	})
 	got, err := f.ListOpenPRs(context.Background(), "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The other-base pull request and the queue's scratch pull request stay
-	// out; a WIP or Draft title counts as a draft, the queue's hold; a head
+	// The other-base pull request, the queue's scratch pull request and a
+	// pull request whose head already landed on the base (the host leaves a
+	// batch member open) stay out; a WIP or Draft title counts as a draft, the queue's hold; a head
 	// on another repository, or a deleted one, is a fork.
 	want := []struct {
 		number int
@@ -106,6 +132,9 @@ func runPages[T any](t *testing.T, maxPages int, item string, list func(f *Forge
 		t.Run(tc.name, func(t *testing.T) {
 			pages := 0
 			f := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if compare(w, r) {
+					return
+				}
 				pages++
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				n := 1
@@ -460,5 +489,39 @@ func TestReadErrorsSurface(t *testing.T) {
 	}
 	if err := f.AddLabel(ctx, 1, "queue"); err == nil {
 		t.Error("a failed label listing must surface")
+	}
+}
+
+// TestBotAuthor pins that a "[bot]" login classifies as a bot, so the
+// profiles' bot rule matches on Forgejo the way it does on GitHub.
+func TestBotAuthor(t *testing.T) {
+	list := "[" + pullBy(1, "Bump deps", "main", "o/r", "renovate[bot]") + "," + pull(2, "Fix", "main", "o/r") + "]"
+	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if compare(w, r) {
+			return
+		}
+		io.WriteString(w, list)
+	})
+	got, err := f.ListOpenPRs(context.Background(), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[0].Bot || got[1].Bot {
+		t.Fatalf("bot flags = %+v, want the [bot] login only", got)
+	}
+}
+
+// TestListLandedCompareError pins that a failed compare fails the listing
+// rather than reporting a pull request that may already have landed.
+func TestListLandedCompareError(t *testing.T) {
+	f := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/o/r/compare/") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, "["+pull(1, "Fix", "main", "o/r")+"]")
+	})
+	if _, err := f.ListOpenPRs(context.Background(), "main"); err == nil {
+		t.Fatal("listing succeeded on a failed compare")
 	}
 }

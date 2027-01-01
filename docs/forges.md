@@ -50,7 +50,13 @@ of a commit, its changed files), paced merges, comments and the loop's label
 writes, which is everything `buzzsaw loop` routes through the queue admit
 step. A `WIP:` or `Draft:` title counts as a draft, the same hold the queue
 applies, so unstick never merges a work-in-progress that the queue would
-hold. What the v1 API cannot serve is refused with the gap named, not
+hold. A `[bot]` login classifies as a bot, so the profiles' bot rule matches
+here as on GitHub (the v1 user object carries no account type). The host
+leaves a queue batch member open after the batch lands, so the listing asks
+the same compare the queue's own listing does, one call per pull request on
+the base, and drops a pull request whose head is already on the base. The API
+root comes from `--api-url` or, when the flag is unset, `BUZZSAW_FORGE_URL`.
+What the v1 API cannot serve is refused with the gap named, not
 approximated ([#607](https://github.com/hivecommons/buzzsaw/issues/607)
 records the list):
 

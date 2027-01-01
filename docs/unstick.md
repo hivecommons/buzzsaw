@@ -144,7 +144,7 @@ default_failure: {class: real-failure, action: skip, reason: "%s failed"}
 | `BUZZSAW_UNSTICK_DISABLE`, `BUZZSAW_UNSTICK_KILL_FILE` | unset | kill switch |
 | `BUZZSAW_UNSTICK_ACK_OWNER` | unset | default for `--ack-owner`: the governor whose ownership of the repository you acknowledge before `--apply` |
 
-Cost per PR is about 3 calls (PR detail, check runs, combined status; on Forgejo 2, one detail call and one combined status), less when PR-only rules decide early (fork, bot, hold) or the commit's checks are all green and cached. A commit with a failed or pending check is read again every round, because a re-run replaces the result on the same SHA. Budget exhaustion marks the remaining PRs `unknown` rather than guessing.
+Cost per PR is about 3 calls (PR detail, check runs, combined status; on Forgejo 2, one detail call and one combined status, plus one compare call per open pull request in the listing to drop queue members that already landed), less when PR-only rules decide early (fork, bot, hold) or the commit's checks are all green and cached. A commit with a failed or pending check is read again every round, because a re-run replaces the result on the same SHA. Budget exhaustion marks the remaining PRs `unknown` rather than guessing.
 
 ## Other forges
 

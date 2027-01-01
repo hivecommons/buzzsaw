@@ -30,7 +30,7 @@ func runUnstick(args []string, stdout, stderr io.Writer) int {
 	base := fs.String("base", "main", "base branch whose open PRs are examined")
 	profile := fs.String("profile", "default", "embedded rules profile: "+fmt.Sprint(unstick.ProfileNames()))
 	rulesFile := fs.String("rules", "", "rules YAML file (replaces --profile)")
-	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo: https://host/api/v1, required)")
+	apiURL := fs.String("api-url", "", "API base URL (GitHub Enterprise: https://host/api/v3; Forgejo: https://host/api/v1, required there, or env "+forges.URLEnv+")")
 	batch := fs.Int("batch", 0, "max PR actions per interval (default "+unstick.BatchEnv+" or 6)")
 	interval := fs.Duration("interval", 0, "pause between batches (default "+unstick.IntervalEnv+" or 9m)")
 	budget := fs.Int("budget", 0, "max API calls per run (default "+unstick.BudgetEnv+" or 600)")

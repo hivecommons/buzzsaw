@@ -54,10 +54,12 @@ type Forge struct {
 func New(g *forgejo.Forge) *Forge { return &Forge{Forge: g} }
 
 // Open builds an adapter with a token from FORGEJO_TOKEN for the API root
-// apiURL (for example https://git.example.com/api/v1). A readOnly adapter
+// apiURL (for example https://git.example.com/api/v1), or BUZZSAW_FORGE_URL
+// when apiURL is empty, the same resolution the queue uses. A readOnly adapter
 // refuses every write at the transport, so a bug in the classifier or planner
 // cannot change anything.
 func Open(repo, apiURL string, readOnly bool) (*Forge, error) {
+	apiURL = forges.ResolveURL(apiURL)
 	if apiURL == "" {
 		return nil, fmt.Errorf("forgejo needs an API base URL (-api-url or %s), for example https://host/api/v1", forges.URLEnv)
 	}
@@ -139,9 +141,15 @@ func isWIP(title string) bool {
 	return false
 }
 
+// isBot reports an automated author. The v1 user object has no account type
+// the way GitHub's does, so the login suffix the GitHub adapter also honors is
+// the portable signal: a "[bot]" login classifies as a bot here too, and the
+// profiles' bot rule matches on Forgejo the way it does on GitHub.
+func isBot(login string) bool { return strings.HasSuffix(login, "[bot]") }
+
 func (p prJSON) pr() unstick.PR {
 	out := unstick.PR{Number: p.Number, Title: p.Title, URL: p.HTMLURL, Author: p.User.Login, HeadSHA: p.Head.SHA,
-		Draft: p.Draft || isWIP(p.Title), Updated: p.UpdatedAt}
+		Bot: isBot(p.User.Login), Draft: p.Draft || isWIP(p.Title), Updated: p.UpdatedAt}
 	for _, l := range p.Labels {
 		out.Labels = append(out.Labels, l.Name)
 	}
@@ -183,6 +191,19 @@ func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, err
 		// requests are open pull requests like any other, so both are
 		// sorted out here, the way the queue's own listing does.
 		if p.Base.Ref != base || strings.HasPrefix(p.Title, forgejo.ScratchTitle) {
+			continue
+		}
+		// The host does not mark a member pull request merged when the
+		// queue lands a batch containing its head, so a landed pull request
+		// stays open. Without this compare it would stay in every report,
+		// the loop would route it to the queue forever, and a merge on it
+		// would error every round. The queue's own listing drops it the same
+		// way (one compare call per pull request on the base).
+		landed, err := f.Landed(ctx, base, p.Head.SHA)
+		if err != nil {
+			return nil, err
+		}
+		if landed {
 			continue
 		}
 		out = append(out, p.pr())
@@ -349,7 +370,7 @@ func (f *Forge) Merge(ctx context.Context, number int, expectedHead, method stri
 		return err
 	}
 	if p.Head.SHA != expectedHead {
-		return errors.New("head moved since the recommendation, re-run unstick")
+		return errors.New("forgejo: head moved since the recommendation, re-run unstick")
 	}
 	_, err := f.Request(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]string{"Do": method}, nil)
 	return err

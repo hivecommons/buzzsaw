@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hivecommons/buzzsaw/internal/mergeq/forges"
 	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
@@ -41,7 +42,9 @@ func TestForgeFlagListsOnlyHonoredForges(t *testing.T) {
 
 // TestUnstickRunsOnForgejo wires the CLI's --forge forgejo path against a
 // fake v1 API: the run must classify through the Forgejo adapter, not stop
-// at the adapter choice, and the report must name the forge.
+// at the adapter choice, and the report must name the forge. The API root
+// comes from --api-url or, with the flag unset, from BUZZSAW_FORGE_URL, the
+// variable the adapter's own error names.
 func TestUnstickRunsOnForgejo(t *testing.T) {
 	t.Setenv("FORGEJO_TOKEN", "tok")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +57,8 @@ func TestUnstickRunsOnForgejo(t *testing.T) {
 				`"head":{"sha":"head1","repo":{"full_name":"o/r"}},"base":{"ref":"main","repo":{"full_name":"o/r"}}}]`)
 		case r.URL.Path == "/repos/o/r/pulls/1":
 			io.WriteString(w, `{"number":1,"title":"Fix","head":{"sha":"head1","repo":{"full_name":"o/r"}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"mergeable":true}`)
+		case r.URL.Path == "/repos/o/r/compare/main...head1":
+			io.WriteString(w, `{"total_commits":1}`)
 		case strings.HasSuffix(r.URL.Path, "/status"):
 			io.WriteString(w, `{"statuses":[{"context":"ci","status":"success"}]}`)
 		default:
@@ -62,10 +67,22 @@ func TestUnstickRunsOnForgejo(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	stdout, stderr := newSyncBuffer(), newSyncBuffer()
-	code := runUnstick([]string{"--forge", "forgejo", "--repo", "o/r", "--api-url", srv.URL, "--no-cache"}, stdout, stderr)
-	if code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"api-url flag", []string{"--api-url", srv.URL}, ""},
+		{"BUZZSAW_FORGE_URL", nil, srv.URL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(forges.URLEnv, tc.env)
+			stdout, stderr := newSyncBuffer(), newSyncBuffer()
+			args := append([]string{"--forge", "forgejo", "--repo", "o/r", "--no-cache"}, tc.args...)
+			if code := runUnstick(args, stdout, stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			testutil.WantContains(t, stdout.String(), `"forge": "forgejo"`, `"class": "merge-ready"`)
+		})
 	}
-	testutil.WantContains(t, stdout.String(), `"forge": "forgejo"`, `"class": "merge-ready"`)
 }

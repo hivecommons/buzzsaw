@@ -695,6 +695,14 @@ func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 	return cmp.TotalCommits == 0, nil
 }
 
+// Landed reports whether sha is already contained in base. The host does not
+// mark a member pull request merged when the queue lands a batch containing
+// its head, so the adapters built on this package (unstick's Forgejo adapter)
+// ask the same compare ListQueued does.
+func (f *Forge) Landed(ctx context.Context, base, sha string) (bool, error) {
+	return f.merged(ctx, base, sha)
+}
+
 // ListRefs returns branch names that start with prefix. The v1 API has no
 // prefix filter, so every page of branches is read and filtered here.
 func (f *Forge) ListRefs(ctx context.Context, prefix string) ([]string, error) {
