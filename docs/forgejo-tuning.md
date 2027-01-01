@@ -70,13 +70,23 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
 - No upstream issue covers it (searched for `NewPullRequest`,
   `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
 - `docs/forgejo-issue-index-lock.patch` is rebased onto `5a4225a9`
-  (measured): it applies with `git apply --check`, the touched packages
-  build and pass `go vet`, and Forgejo's own pull request tests pass on a
-  tree carrying it (details under "Rebase" below). The rebase accounts for
-  the drift since 11.0.16: `testPatch` and `GetDivergingCommits` already
-  run before the transaction, `GetCompareInfo` no longer takes the
-  repository path, and the post-transaction cleanup already removes the
-  pushed ref when the transaction fails.
+  (2027-01-01) and carries the fix from the review of #613: the
+  `db.GetNextResourceIndex` allocation now runs in its own short
+  `db.WithTx`. The function's contract requires a transaction (its generic
+  path is an UPDATE followed by a separate SELECT, atomic only while one
+  transaction holds the row lock), so a bare call outside any transaction
+  could hand the same index to two concurrent creations on databases
+  without the single-statement fast path; the short transaction keeps the
+  increment atomic and still releases the lock before the git work. On the
+  fixed patch `git apply --check` passes, `go build` and `go vet` pass on
+  `services/pull` and `models/issues`, and both packages' test binaries
+  compile with `go test -c -tags "sqlite sqlite_unlock_notify"` (the
+  earlier 11.0.16 patch no longer applied: the function now runs
+  `testPatch` and `GetDivergingCommits` before the transaction and
+  `GetCompareInfo` no longer takes the repository path). The unit and
+  integration runs recorded under "Rebase" below predate the fix; the
+  fixed patch still needs its test run before posting, or Forgejo's CI on
+  the pull request.
 
 Rebase (measured, 2027-01-01, against `5a4225a9` with Go 1.27): the patch
 now moves the index allocation, the issue and pull request wiring,
@@ -84,10 +94,11 @@ now moves the index allocation, the issue and pull request wiring,
 `models/issues` `NewPullRequest` reuses `issue.Index` when it is already
 set, so the allocation is not repeated inside the transaction. A failure
 after the pre-transaction push is cleaned up by the existing
-`RemoveReference` on the transaction error path. Verified: `git apply
---check` clean, `go build` and `go vet` on `services/pull` and
-`models/issues`, `go test` on both packages, and integration tests on
-sqlite for the API and web creation flows (`TestAPICreatePullSuccess`,
+`RemoveReference` on the transaction error path. Verified on that version,
+before the allocation-atomicity fix: `git apply --check` clean, `go
+build` and `go vet` on `services/pull` and `models/issues`, `go test` on
+both packages, and integration tests on sqlite for the API and web
+creation flows (`TestAPICreatePullSuccess`,
 `TestAPICreatePullSameRepoSuccess`, `TestAPICreatePullRequiresBranchBase`,
 `TestAPICreatePullWithFieldsSuccess`, `TestAPICreatePullWithFieldsFailure`,
 `TestPullCreate`, `TestPullCreateRequiresBranchBase`,
@@ -100,13 +111,20 @@ git 2.39.5 without git-lfs, below what Forgejo's own `make git-check`
 requires), so the agit path (`UpdateRef`) is covered only by build, vet
 and unit tests, not by an integration run. The index-gap trade-off (failed
 creations leave a gap in the numbering) is unchanged from the 11.0.16
-version.
+version. The review of #613 then found the bare pre-transaction
+allocation was not atomic, so the patch in this repository now wraps it
+in its own short `db.WithTx`; the tests above have not been re-run on
+that change.
 
 Steps, in order:
 
-1. Done (2027-01-01): the patch is rebased onto the current `forgejo`
-   branch, built and tested as described above, and
-   `docs/forgejo-issue-index-lock.patch` holds the rebased version.
+1. Done (2027-01-01), except re-running the tests on the fixed patch: the
+   rebase is done and was built and tested as described above, and the
+   review fix (allocation in its own short `db.WithTx`) is applied. The
+   unit tests need a cgo toolchain, so run them on the fixed patch before
+   posting (`go test -tags "sqlite sqlite_unlock_notify"
+   ./services/pull/... ./models/issues/...`) or let Forgejo's CI run them
+   on the pull request.
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a
@@ -116,7 +134,7 @@ Steps, in order:
 
 Title: `NewPullRequest` holds the per-repo issue index lock during git push and compare.
 
-`services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` before the transaction and do the push and compare before it, removing the ref on failure. Trade-off: failed creations leave a gap in the index numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
+`services/pull/pull.go` `NewPullRequest` allocates the issue index inside the transaction and then runs `PushToBaseRepo` and `GetCompareInfo` before commit, so concurrent PR creation in one repository serialises on git time. Measured on 11.0.16 with 20 concurrent creators: `INSERT INTO issue_index ... ON CONFLICT` mean 8-14 s late in a run. Proposed change (`docs/forgejo-issue-index-lock.patch`): allocate the index with `db.GetNextResourceIndex` in its own short transaction before the main transaction, and do the push and compare before the main transaction, removing the ref on failure. Keeping the allocation in a transaction of its own matters: its generic path is an UPDATE followed by a separate SELECT, atomic only while one transaction holds the row lock, so a bare call outside any transaction could hand the same index to two concurrent creations on databases without the single-statement fast path. Trade-off: the index commits before the pull request rows are created, so a failure after the allocation (push, compare or the main transaction) burns that index and leaves a gap in the numbering (estimate, not vetted upstream). Second issue: `GET /repos/.../pulls` is N+1 in `ToAPIPullRequest` (permission, repo, review count, reviewers, branch commit per PR) and has no base-branch filter (estimate from profile; 55% of CPU with 20 pollers).
 
 ### Paired rerun on a patched forge (planned, not run)
 
