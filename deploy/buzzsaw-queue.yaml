@@ -40,8 +40,8 @@
 # (commented alternative in the volumes block) and accept the tradeoff: every
 # pod deletion wipes the audit trail the queue report and incident reviews
 # read. Image tags and the upgrade, verify and rollback loop are documented
-# in deploy/README.md. For first-tick readiness, set the image to a build
-# containing the #470 fix before applying. The sha-7cccb60 pin predates it.
+# in deploy/README.md. The v0.6.0 pin carries the PR #470 first-tick
+# readiness fix, so /healthz can be trusted from the first reconcile.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -113,7 +113,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: buzzsaw
-          image: ghcr.io/hivecommons/buzzsaw:sha-7cccb60
+          image: ghcr.io/hivecommons/buzzsaw:v0.6.0
           args:
             - queue
             - run
