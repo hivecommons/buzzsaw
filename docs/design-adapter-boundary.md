@@ -86,13 +86,14 @@ unknown name or a non-GitHub PR source without its API root refuses to start.
 
 Recommendations are the contract (`docs/recommendation-schema.json`). Each has a
 stable ID, measured evidence, a deterministic replay safety check and a rollback.
-`internal/recommend` defines two interfaces that no command implements yet:
+`internal/recommend` defines two interfaces implemented for the CLI:
 
-- `Filer`: create or update issues, deduplicating on the hidden marker
-  `<!-- buzzsaw:id=bz-... -->`. The planned command is `buzzsaw file`; no release
-  target is set.
-- `Verifier`: re-measure after merge over 20 or more heads and report the measured
-  saving. The planned command is `buzzsaw verify`; no release target is set.
+- `Filer` (`recommend.GitHubFiler`, wired into `buzzsaw file`): create or update
+  issues on GitHub via `internal/ghrest`, deduplicating on the hidden marker
+  `<!-- buzzsaw:id=bz-... -->`.
+- `Verifier` (`app.Verifier`, wired into `buzzsaw verify`): re-measure after
+  merge over 20 or more heads and report the measured saving against the
+  baseline.
 
 Agents may optionally consume the issues, but the replay check decides safety.
 

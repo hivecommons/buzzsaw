@@ -16,6 +16,8 @@ export GH_TOKEN=$(gh auth token)   # or rely on `gh auth token` automatically
 
 bin/buzzsaw measure  --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --branch main
 bin/buzzsaw diagnose --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16
+bin/buzzsaw file     --repo OWNER/REPO --since 2026-12-14 --until 2026-12-16 --dry-run
+bin/buzzsaw verify   --repo OWNER/REPO --id bz-0123456789ab --since 2026-12-20
 bin/buzzsaw measure  --repo OWNER/REPO --adapter tekton --kubeconfig ~/.kube/config --namespace tekton
 bin/buzzsaw size     --merges-per-year 250000
 bin/buzzsaw serve    --addr 127.0.0.1:8088
