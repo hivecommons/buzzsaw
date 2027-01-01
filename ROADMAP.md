@@ -39,8 +39,12 @@ comes from the forge that hosts the repository, so a Tekton deployment on
 Forgejo or Gitea (`--pr-source forgejo|gitea`) reports merged PRs and
 changed files without a GitHub token, and `serve` takes the same backend
 flags, so the HTTP endpoints serve a Tekton source. Run and job numbers,
-merged PRs and the panel all work off Tekton now; what is still GitHub only
-on a Tekton source is `unstick` and `loop` (see Later).
+merged PRs and the panel all work off Tekton now; `unstick` and `loop` on a
+Tekton source run against a Forgejo host since
+[#607](https://github.com/hivecommons/buzzsaw/issues/607) (`--forge
+forgejo`, reading the commit statuses the CI reports back through the status
+contract in `docs/ci-triggers.md`); on Gitea and GitLab they follow (see
+Later).
 
 ## Next: the forge path to the 5M tier
 
@@ -60,7 +64,15 @@ Posting needs a Codeberg account, so a maintainer does that step.
 
 No order between these, and none has a release target.
 
-- `unstick` and `loop` on Forgejo, Gitea and GitLab, which have the queue only.
+- `unstick` and `loop` on Gitea and GitLab. Forgejo ships both
+  ([#607](https://github.com/hivecommons/buzzsaw/issues/607): Forgejo is the
+  first non-GitHub forge for them, and what its v1 API cannot serve,
+  `update-branch` and `rerun-failed`, is scoped there rather than
+  approximated). Gitea shares the v1 API and follows the same adapter
+  pattern once the forge-neutral interface has proved out on Forgejo; GitLab
+  needs a PR source first. Serve's `/v1/unstick` and `/v1/loop` endpoints,
+  which still read the GitHub forge, take a forge parameter in the same
+  step.
 - A PR source on GitLab (Forgejo and Gitea ship one; GitLab's merge request
   API is a separate shape).
 - A queue adapter for a plain git remote, see

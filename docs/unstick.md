@@ -15,7 +15,9 @@ buzzsaw unstick --repo OWNER/REPO --profile hive --apply --ack-owner hive       
 buzzsaw unstick --repo OWNER/REPO --profile hive --apply --ack-owner hive --loop   # one batch per interval until done
 ```
 
-Read-only is the default and is enforced at the transport: the GitHub adapter is built so that any non-GET request is refused. `--apply` builds a writable adapter and is the only way to write. `GET /v1/unstick` can never apply.
+Read-only is the default and is enforced at the transport: the GitHub and Forgejo adapters are built so that any non-GET request is refused. `--apply` builds a writable adapter and is the only way to write. `GET /v1/unstick` can never apply.
+
+`unstick` also runs on Forgejo: `--forge forgejo --api-url https://host/api/v1` with `FORGEJO_TOKEN` (see [docs/forges.md](forges.md#unstick-and-loop-on-forgejo) for what that API serves and what it cannot, notably `update-branch` and `rerun-failed`, which are refused with the gap named).
 
 ## The loop
 
@@ -90,7 +92,7 @@ Profiles without `ownership` (the `default` profile and any `--rules FILE` that 
 Opt-in, allowlisted, one batch per invocation (the pacing contract; `--loop` repeats every interval, at most 100 rounds):
 
 - Only actions in the profile's `apply.allowed_actions` run (shipped profiles: `update-branch`, `rerun-failed`, `merge`). `fix-title`, `comment` and `skip` are never executed; they are for humans and agents.
-- `merge` re-reads the PR and its checks immediately before merging. It proceeds only if the head SHA is unchanged and the PR still classifies `merge-ready`, and passes the head SHA to the merge API so a push in between is refused by GitHub.
+- `merge` re-reads the PR and its checks immediately before merging. It proceeds only if the head SHA is unchanged and the PR still classifies `merge-ready`, and passes the head SHA to the merge API so a push in between is refused by GitHub. On Forgejo the merge API takes no expected head, so the adapter re-reads the PR head itself one call before the merge and refuses when it moved; a push in that last call's window is still possible ([#607](https://github.com/hivecommons/buzzsaw/issues/607) records the gap).
 - Checks in `ignore_checks` (Hive: `tide`, probot DCO, `mobile-shots`) do not block a merge and are not classified.
 - **Kill switch**: set `BUZZSAW_UNSTICK_DISABLE=1` or create the file named by `BUZZSAW_UNSTICK_KILL_FILE`. It is checked before the run and before every action.
 - **Ownership**: when the profile names a governor, `--apply` needs `--ack-owner NAME` (see [Ownership](#ownership)); otherwise the run stays report-only.
@@ -142,12 +144,12 @@ default_failure: {class: real-failure, action: skip, reason: "%s failed"}
 | `BUZZSAW_UNSTICK_DISABLE`, `BUZZSAW_UNSTICK_KILL_FILE` | unset | kill switch |
 | `BUZZSAW_UNSTICK_ACK_OWNER` | unset | default for `--ack-owner`: the governor whose ownership of the repository you acknowledge before `--apply` |
 
-Cost per PR is about 3 calls (PR detail, check runs, combined status), less when PR-only rules decide early (fork, bot, hold) or the commit's checks are all green and cached. A commit with a failed or pending check is read again every round, because a re-run replaces the result on the same SHA. Budget exhaustion marks the remaining PRs `unknown` rather than guessing.
+Cost per PR is about 3 calls (PR detail, check runs, combined status; on Forgejo 2, one detail call and one combined status, plus one compare call per open pull request in the listing to drop queue members that already landed), less when PR-only rules decide early (fork, bot, hold) or the commit's checks are all green and cached. A commit with a failed or pending check is read again every round, because a re-run replaces the result on the same SHA. Budget exhaustion marks the remaining PRs `unknown` rather than guessing.
 
 ## Other forges
 
-The classifier and executor use the `unstick.Forge` interface (list open PRs, PR detail, checks, files, update-branch, rerun, merge, comment), not GitHub types. The GitHub adapter (`internal/unstick/ghforge`) is first; implement the interface for Forgejo, Gitea or GitLab, add the forge's `unstick` capability to the registry table in `internal/mergeq/forges/forges.go` (the `--forge` help and validation derive from it), and add a rules profile.
+The classifier and executor use the `unstick.Forge` interface (list open PRs, PR detail, checks, files, update-branch, rerun, merge, comment), not GitHub types. The GitHub adapter (`internal/unstick/ghforge`) is first and the Forgejo adapter (`internal/unstick/fjforge`, `--forge forgejo`) is second: what that API serves and what it cannot is in [docs/forges.md](forges.md#unstick-and-loop-on-forgejo). For the next forge, implement the interface, add the forge's `unstick` capability to the registry table in `internal/mergeq/forges/forges.go` (the `--forge` help and validation derive from it), and add a rules profile. Gitea shares Forgejo's v1 API and follows the same adapter pattern; GitLab needs a PR source first ([#607](https://github.com/hivecommons/buzzsaw/issues/607) tracks both).
 
 ## Tested and not tested
 
-Tested with mocked fixtures drawn from the Hive drain log: classification of each situation, base comparison, corroboration, pacing, budget, rate floor, cache reuse, apply guards (allowlist, kill switch, re-validation), rules validation, the GitHub adapter against a fake HTTP server, and the HTTP endpoint. **Not** tested against a live repository, and the GitHub `update-branch` and `rerun-failed-jobs` calls have not been exercised for real. Try it dry-run first and compare with your own judgment before using `--apply`.
+Tested with mocked fixtures drawn from the Hive drain log: classification of each situation, base comparison, corroboration, pacing, budget, rate floor, cache reuse, apply guards (allowlist, kill switch, re-validation), rules validation, the GitHub and Forgejo adapters against a fake HTTP server, and the HTTP endpoint. **Not** tested against a live repository, and the GitHub `update-branch` and `rerun-failed-jobs` calls have not been exercised for real. The Forgejo adapter's merge and label writes follow the queue adapter's proven call shapes, but no Forgejo unstick run has been made against a live repository either. Try it dry-run first and compare with your own judgment before using `--apply`.

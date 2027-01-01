@@ -14,6 +14,7 @@ import (
 	"github.com/hivecommons/buzzsaw/internal/mergeq/citrigger"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/fake"
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forge"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 const (
@@ -51,11 +52,7 @@ func run(t *testing.T, q *mergeq.Queue, c *clock, d time.Duration) {
 // wanted sample.
 func wantExposition(t *testing.T, got string, wants ...string) {
 	t.Helper()
-	for _, want := range wants {
-		if !strings.Contains(got, want) {
-			t.Errorf("exposition missing %q:\n%s", want, got)
-		}
-	}
+	testutil.WantContains(t, got, wants...)
 }
 
 func addQueued(f *fake.Forge, n int, files map[string]string, prio int) {

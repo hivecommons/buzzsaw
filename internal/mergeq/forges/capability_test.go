@@ -10,8 +10,8 @@ import (
 func TestSupporting(t *testing.T) {
 	for c, want := range map[Capability]string{
 		CapQueue:    "github, forgejo, gitea, gitlab",
-		CapUnstick:  "github",
-		CapLoop:     "github",
+		CapUnstick:  "github, forgejo",
+		CapLoop:     "github, forgejo",
 		CapPRSource: "github, forgejo, gitea",
 	} {
 		if got := strings.Join(Supporting(c), ", "); got != want {
@@ -42,10 +42,12 @@ func TestCheckFlag(t *testing.T) {
 	}{
 		{"", CapUnstick, ""},
 		{"GitHub", CapLoop, ""},
+		{"Forgejo", CapUnstick, ""},
+		{"forgejo", CapLoop, ""},
 		{"gitlab", CapQueue, ""},
-		{"gitlab", CapUnstick, "--forge gitlab is not supported by unstick yet (supported: github); the merge queue supports it"},
-		{"Gitea", CapLoop, "--forge Gitea is not supported by loop yet (supported: github); the merge queue supports it"},
-		{"bitbucket", CapLoop, `unknown --forge "bitbucket" (want one of github)`},
+		{"gitlab", CapUnstick, "--forge gitlab is not supported by unstick yet (supported: github, forgejo); the merge queue supports it"},
+		{"Gitea", CapLoop, "--forge Gitea is not supported by loop yet (supported: github, forgejo); the merge queue supports it"},
+		{"bitbucket", CapLoop, `unknown --forge "bitbucket" (want one of github, forgejo)`},
 	}
 	for _, tc := range cases {
 		got := ""

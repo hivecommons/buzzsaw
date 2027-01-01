@@ -49,11 +49,18 @@ bin/buzzsaw loop     --repo OWNER/REPO --profile hive     # unstick and queue fe
 | `--forge` | Host | Queue | Unstick | Loop |
 |---|---|---|---|---|
 | `github` (default) | github.com, GitHub Enterprise | yes | yes | yes |
-| `forgejo` | Forgejo, Codeberg | yes | not yet | not yet |
+| `forgejo` | Forgejo, Codeberg | yes | yes | yes |
 | `gitea` | Gitea | yes | not yet | not yet |
 | `gitlab` | GitLab | yes | not yet | not yet |
 
 Self-hosted: `--api-url` or `BUZZSAW_FORGE_URL`. See `docs/forges.md`.
+
+`unstick` and `loop` on Forgejo classify and act through the v1 API with
+`FORGEJO_TOKEN`. Two actions that API has no endpoint for, `update-branch`
+and `rerun-failed`, are refused with the gap named rather than approximated;
+what the Forgejo API cannot serve, and what Gitea and GitLab need to follow
+the same pattern, is scoped in `docs/forges.md` and
+[#607](https://github.com/hivecommons/buzzsaw/issues/607).
 
 ## Tiers
 

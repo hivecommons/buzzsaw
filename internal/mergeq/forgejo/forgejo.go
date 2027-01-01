@@ -147,17 +147,23 @@ var _ forge.RateReporter = (*Forge)(nil)
 
 func (f *Forge) Kind() string { return f.c.Kind }
 
-func (f *Forge) do(ctx context.Context, method, path string, in, out any) (int, error) {
+// Request is one REST call under /repos/OWNER/REPO, sharing the adapter's
+// auth, dry-run guard and rate tracking. It is the adapter's single REST
+// entry, the queue's own calls included, and it exists for the adapters
+// built on this package's client (unstick's Forgejo adapter, mirroring how
+// the GitHub unstick adapter reuses the queue's GitHub adapter). It returns
+// the HTTP status.
+func (f *Forge) Request(ctx context.Context, method, path string, in, out any) (int, error) {
 	return f.api.Do(ctx, method, path, in, out)
 }
 
 func (f *Forge) get(ctx context.Context, path string, out any) error {
-	_, err := f.do(ctx, http.MethodGet, path, nil, out)
+	_, err := f.Request(ctx, http.MethodGet, path, nil, out)
 	return err
 }
 
 func (f *Forge) send(ctx context.Context, method, path string, in any) error {
-	_, err := f.do(ctx, method, path, in, nil)
+	_, err := f.Request(ctx, method, path, in, nil)
 	return err
 }
 
@@ -211,7 +217,7 @@ func (f *Forge) openPulls(ctx context.Context) ([]pullJSON, error) {
 	for page := 1; page <= maxPages; page++ {
 		var prs []pullJSON
 		q := url.Values{"state": {"open"}, "limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-		if _, err := f.do(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
 			f.snap = nil
 			return nil, err
 		}
@@ -234,7 +240,7 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 	}
 	var out []forge.PR
 	for _, p := range prs {
-		if p.Base.Ref != base || strings.HasPrefix(p.Title, scratchTitle) {
+		if p.Base.Ref != base || strings.HasPrefix(p.Title, ScratchTitle) {
 			continue
 		}
 		names := make([]string, len(p.Labels))
@@ -255,10 +261,14 @@ func (f *Forge) ListQueued(ctx context.Context, base string) ([]forge.PR, error)
 	return out, nil
 }
 
-const scratchTitle = "buzzsaw: "
+// ScratchTitle is the title prefix of the queue's scratch pull requests, so
+// the adapters built on this package keep them out of their own listings
+// (unstick's Forgejo adapter does, so queue traffic never shows up as a stuck
+// pull request).
+const ScratchTitle = "buzzsaw: "
 
 func (f *Forge) createBranch(ctx context.Context, name, from string) error {
-	_, err := f.do(ctx, http.MethodPost, "/branches", map[string]string{"new_branch_name": name, "old_ref_name": from}, nil)
+	_, err := f.Request(ctx, http.MethodPost, "/branches", map[string]string{"new_branch_name": name, "old_ref_name": from}, nil)
 	return err
 }
 
@@ -278,7 +288,7 @@ func (f *Forge) createBranch(ctx context.Context, name, from string) error {
 // landed), so the failed lookup alone never counts as "already contained".
 func (f *Forge) openScratchPR(ctx context.Context, target, scratch, sha, title string) (int, error) {
 	var raw json.RawMessage
-	_, err := f.do(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": scratchTitle + title}, &raw)
+	_, err := f.Request(ctx, http.MethodPost, "/pulls", map[string]string{"head": scratch, "base": target, "title": ScratchTitle + title}, &raw)
 	switch restclient.Status(err) {
 	case 0:
 		if err != nil {
@@ -331,7 +341,7 @@ func (f *Forge) findScratchPR(ctx context.Context, base, head, sha string) (int,
 		for page := 1; page <= scratchLookupPages; page++ {
 			var prs []pullJSON
 			q := url.Values{"state": {"open"}, "sort": {"recentupdate"}, "limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-			if _, err := f.do(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
+			if _, err := f.Request(ctx, http.MethodGet, "/pulls?"+q.Encode(), nil, &prs); err != nil {
 				return 0, err
 			}
 			for _, p := range prs {
@@ -456,7 +466,7 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, style, title stri
 		return http.StatusNoContent, nil
 	}
 	for attempt := 0; ; attempt++ {
-		_, err = f.do(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]any{"Do": style, "MergeTitleField": title}, nil)
+		_, err = f.Request(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]any{"Do": style, "MergeTitleField": title}, nil)
 		st := restclient.Status(err)
 		if st == http.StatusNotFound {
 			if attempt >= mergeRetries {
@@ -603,7 +613,7 @@ func (f *Forge) RefStatus(ctx context.Context, _ string, sha string) (forge.Stat
 			Statuses []statusJSON `json:"statuses"`
 		}
 		q := url.Values{"limit": {fmt.Sprint(pageSize)}, "page": {fmt.Sprint(page)}}
-		if _, err := f.do(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
 			return forge.Status{}, err
 		}
 		all = append(all, cs.Statuses...)
@@ -658,14 +668,14 @@ func divergedFastForward(err error) bool {
 }
 
 func (f *Forge) DeleteRef(ctx context.Context, name string) error {
-	_, err := f.do(ctx, http.MethodDelete, "/branches/"+forge.RefPath(name), nil, nil)
+	_, err := f.Request(ctx, http.MethodDelete, "/branches/"+forge.RefPath(name), nil, nil)
 	switch restclient.Status(err) {
 	case http.StatusNotFound, http.StatusUnprocessableEntity:
 		return nil
 	case http.StatusInternalServerError:
 		// A live host answers 500 "object does not exist" for a branch that is
 		// already gone; confirm before treating it as success.
-		if _, gerr := f.do(ctx, http.MethodGet, "/branches/"+forge.RefPath(name), nil, nil); restclient.Status(gerr) == http.StatusNotFound {
+		if _, gerr := f.Request(ctx, http.MethodGet, "/branches/"+forge.RefPath(name), nil, nil); restclient.Status(gerr) == http.StatusNotFound {
 			return nil
 		}
 	}
@@ -683,6 +693,14 @@ func (f *Forge) merged(ctx context.Context, base, sha string) (bool, error) {
 		return false, err
 	}
 	return cmp.TotalCommits == 0, nil
+}
+
+// Landed reports whether sha is already contained in base. The host does not
+// mark a member pull request merged when the queue lands a batch containing
+// its head, so the adapters built on this package (unstick's Forgejo adapter)
+// ask the same compare ListQueued does.
+func (f *Forge) Landed(ctx context.Context, base, sha string) (bool, error) {
+	return f.merged(ctx, base, sha)
 }
 
 // ListRefs returns branch names that start with prefix. The v1 API has no
@@ -713,15 +731,18 @@ func (f *Forge) Comment(ctx context.Context, number int, body string) error {
 	return f.send(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": body})
 }
 
-// labelID resolves a label name, creating it when create is set.
-func (f *Forge) labelID(ctx context.Context, name string, create bool) (int64, bool, error) {
+// LabelID resolves a label name to its id, creating the label when create is
+// set, with the failed marker's red. Labels are addressed by id on this API,
+// not by name. It is exported for the adapters built on this package (the
+// loop's Forgejo labels resolve the same way the queue's own markers do).
+func (f *Forge) LabelID(ctx context.Context, name string, create bool) (int64, bool, error) {
 	var ls []struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
 	for page := 1; page <= maxPages; page++ {
 		ls = nil
-		if _, err := f.do(ctx, http.MethodGet, fmt.Sprintf("/labels?limit=%d&page=%d", pageSize, page), nil, &ls); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, fmt.Sprintf("/labels?limit=%d&page=%d", pageSize, page), nil, &ls); err != nil {
 			return 0, false, err
 		}
 		for _, l := range ls {
@@ -739,24 +760,24 @@ func (f *Forge) labelID(ctx context.Context, name string, create bool) (int64, b
 	var l struct {
 		ID int64 `json:"id"`
 	}
-	if _, err := f.do(ctx, http.MethodPost, "/labels", map[string]string{"name": name, "color": failedColor}, &l); err != nil {
+	if _, err := f.Request(ctx, http.MethodPost, "/labels", map[string]string{"name": name, "color": failedColor}, &l); err != nil {
 		return 0, false, err
 	}
 	return l.ID, true, nil
 }
 
 func (f *Forge) Dequeue(ctx context.Context, number int, reason string) error {
-	failed, _, err := f.labelID(ctx, f.c.Labels.Failed, true)
+	failed, _, err := f.LabelID(ctx, f.c.Labels.Failed, true)
 	if err != nil {
 		return err
 	}
-	if _, err := f.do(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", number), map[string][]int64{"labels": {failed}}, nil); err != nil {
+	if _, err := f.Request(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", number), map[string][]int64{"labels": {failed}}, nil); err != nil {
 		return err
 	}
-	if id, ok, err := f.labelID(ctx, f.c.Labels.Queue, false); err != nil {
+	if id, ok, err := f.LabelID(ctx, f.c.Labels.Queue, false); err != nil {
 		return err
 	} else if ok {
-		_, err := f.do(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%d", number, id), nil, nil)
+		_, err := f.Request(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%d", number, id), nil, nil)
 		if err != nil && restclient.Status(err) != http.StatusNotFound {
 			return err
 		}

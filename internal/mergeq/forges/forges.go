@@ -49,7 +49,7 @@ var registry = []struct {
 	caps []Capability
 }{
 	{GitHub, []Capability{CapQueue, CapUnstick, CapLoop, CapPRSource}},
-	{Forgejo, []Capability{CapQueue, CapPRSource}},
+	{Forgejo, []Capability{CapQueue, CapUnstick, CapLoop, CapPRSource}},
 	{Gitea, []Capability{CapQueue, CapPRSource}},
 	{GitLab, []Capability{CapQueue}},
 }

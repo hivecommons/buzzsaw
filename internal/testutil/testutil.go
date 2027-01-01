@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -236,6 +238,24 @@ func WantWarns(t *testing.T, log *SyncBuffer, n int, wants ...string) {
 	for _, want := range wants {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("warning missing %q:\n%s", want, log)
+		}
+	}
+}
+
+// ServeHTTP starts a server answering h and closes it when the test ends.
+func ServeHTTP(t *testing.T, h http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// WantContains fails t when got is missing any of wants.
+func WantContains(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
 }
