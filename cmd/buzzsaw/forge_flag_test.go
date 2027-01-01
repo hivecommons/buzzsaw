@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 // TestForgeFlagListsOnlyHonoredForges pins that unstick and loop advertise
@@ -15,7 +17,7 @@ func TestForgeFlagListsOnlyHonoredForges(t *testing.T) {
 	for name, run := range map[string]func([]string, io.Writer, io.Writer) int{"unstick": runUnstick, "loop": runLoop} {
 		var help strings.Builder
 		run([]string{"-h"}, io.Discard, &help)
-		if !strings.Contains(help.String(), "git host: github (default), forgejo") {
+		if !strings.Contains(help.String(), "git host: github, forgejo") {
 			t.Errorf("%s help must list github and forgejo as the only git hosts:\n%s", name, help.String())
 		}
 		for forge, want := range map[string]string{
@@ -65,9 +67,5 @@ func TestUnstickRunsOnForgejo(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	for _, want := range []string{`"forge": "forgejo"`, `"class": "merge-ready"`} {
-		if !strings.Contains(stdout.String(), want) {
-			t.Errorf("output is missing %q:\n%s", want, stdout.String())
-		}
-	}
+	testutil.WantContains(t, stdout.String(), `"forge": "forgejo"`, `"class": "merge-ready"`)
 }

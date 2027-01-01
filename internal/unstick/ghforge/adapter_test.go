@@ -6,22 +6,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/github"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
 // serve returns a writable adapter for o/r backed by h.
 func serve(t *testing.T, h http.HandlerFunc) *Forge {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	return New(github.New(github.Config{BaseURL: srv.URL, Repo: "o/r"}))
+	return New(github.New(github.Config{BaseURL: testutil.ServeHTTP(t, h).URL, Repo: "o/r"}))
 }
 
 // Every head-moving or landing write must carry the head that was classified,

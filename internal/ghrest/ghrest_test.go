@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 )
 
 // fakeBudget records the budgets a client observes.
@@ -43,9 +45,7 @@ func recordingSleep(waits *[]time.Duration) func(context.Context, time.Duration)
 // newServer serves one handler and closes on test cleanup.
 func newServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	return srv
+	return testutil.ServeHTTP(t, h)
 }
 
 func TestDoSendsGitHubContract(t *testing.T) {

@@ -29,31 +29,29 @@ import (
 const (
 	// perPage is the listing page size, the server cap on Forgejo.
 	perPage = 50
-	// Listing ceilings, in pages. The open pull request list, a pull
-	// request's files and the label list stop at their cap; a repository
-	// past a thousand open pull requests or 2500 changed files is beyond
-	// one unstick run either way. A status listing that fills every page is
-	// an error instead, so a round retries rather than classifying on a
-	// partial read (the GitHub adapter errors the same way for the same
-	// reason).
+	// Listing ceilings, in pages. The open pull request list and a pull
+	// request's files stop at their cap; a repository past a thousand open
+	// pull requests or 2500 changed files is beyond one unstick run either
+	// way. A status listing that fills every page is an error instead, so a
+	// round retries rather than classifying on a partial read (the GitHub
+	// adapter errors the same way for the same reason).
 	maxPRPages    = 20
 	maxFilePages  = 50
 	maxCheckPages = 20
-	maxLabelPages = 20
 	// maxOutput caps the check output carried into evidence.
 	maxOutput = 2000
-	// labelColor is the color of a label this adapter has to create, the
-	// same red the queue gives its failed marker.
-	labelColor = "#e11d21"
 )
 
-// Forge is the Forgejo adapter for unstick and the loop.
+// Forge is the Forgejo adapter for unstick and the loop. It embeds the queue
+// adapter, so the calls the two share (the REST entry, the base tip read, PR
+// comments) are the queue adapter's own methods rather than a second copy of
+// each delegation.
 type Forge struct {
-	g *forgejo.Forge
+	*forgejo.Forge
 }
 
 // New wraps a queue adapter. Build that adapter with DryRun set for read-only use.
-func New(g *forgejo.Forge) *Forge { return &Forge{g: g} }
+func New(g *forgejo.Forge) *Forge { return &Forge{Forge: g} }
 
 // Open builds an adapter with a token from FORGEJO_TOKEN for the API root
 // apiURL (for example https://git.example.com/api/v1). A readOnly adapter
@@ -76,18 +74,22 @@ var (
 	_ unstick.RateReporter = (*Forge)(nil)
 )
 
+// rester is one REST call under /repos/OWNER/REPO sharing the queue adapter's
+// auth, dry-run guard and rate tracking: the embedded forgejo.Forge.
+type rester interface {
+	Request(ctx context.Context, method, path string, in, out any) (int, error)
+}
+
+// Kind names the forge in unstick's reports, in place of the queue adapter's
+// own Kind (the same name by default, but this adapter's contract says it).
 func (f *Forge) Kind() string { return "forgejo" }
 
 // RateRemaining reports the requests left according to the latest response.
 // A host with rate limiting disabled sends no headers, so the budget stays
 // unknown.
 func (f *Forge) RateRemaining() (int, bool) {
-	b, ok := f.g.RateBudget()
+	b, ok := f.RateBudget()
 	return b.Remaining, ok
-}
-
-func (f *Forge) BaseTip(ctx context.Context, base string) (string, error) {
-	return f.g.BaseTip(ctx, base)
 }
 
 // prJSON is the v1 pull response as far as unstick reads it. Mergeable is a
@@ -150,7 +152,7 @@ func (p prJSON) pr() unstick.PR {
 // paged reads every page of one listing endpoint. The v1 API pages every
 // list the same way, with limit and page query parameters. A listing that
 // fills every page up to maxPages stops there.
-func paged[T any](ctx context.Context, g *forgejo.Forge, path string, maxPages int, extra url.Values) ([]T, error) {
+func paged[T any](ctx context.Context, g rester, path string, maxPages int, extra url.Values) ([]T, error) {
 	q := url.Values{"limit": {strconv.Itoa(perPage)}}
 	for k, v := range extra {
 		q[k] = v
@@ -171,7 +173,7 @@ func paged[T any](ctx context.Context, g *forgejo.Forge, path string, maxPages i
 }
 
 func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, error) {
-	prs, err := paged[prJSON](ctx, f.g, "/pulls", maxPRPages, url.Values{"state": {"open"}})
+	prs, err := paged[prJSON](ctx, f, "/pulls", maxPRPages, url.Values{"state": {"open"}})
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +201,7 @@ func (f *Forge) ListOpenPRs(ctx context.Context, base string) ([]unstick.PR, err
 func (f *Forge) PRDetail(ctx context.Context, number int) (unstick.PR, error) {
 	var p prJSON
 	for try := 0; try < 2; try++ {
-		if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
+		if _, err := f.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
 			return unstick.PR{}, err
 		}
 		if p.Mergeable != nil {
@@ -262,7 +264,7 @@ func (f *Forge) statusPage(ctx context.Context, sha string, page int) ([]statusJ
 	}
 	q := url.Values{"limit": {strconv.Itoa(perPage)}}
 	q.Set("page", strconv.Itoa(page))
-	if _, err := f.g.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
+	if _, err := f.Request(ctx, http.MethodGet, "/commits/"+sha+"/status?"+q.Encode(), nil, &cs); err != nil {
 		return nil, false, err
 	}
 	return cs.Statuses, len(cs.Statuses) == perPage, nil
@@ -301,7 +303,7 @@ type fileJSON struct {
 // Files lists the paths one pull request changes, the same endpoint and page
 // shape the PR source for the Tekton adapter reads.
 func (f *Forge) Files(ctx context.Context, number int) ([]string, error) {
-	fs, err := paged[fileJSON](ctx, f.g, fmt.Sprintf("/pulls/%d/files", number), maxFilePages, nil)
+	fs, err := paged[fileJSON](ctx, f, fmt.Sprintf("/pulls/%d/files", number), maxFilePages, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +320,7 @@ func (f *Forge) Files(ctx context.Context, number int) ([]string, error) {
 // branch through a pull request they never opened, which is not buzzsaw's
 // call to make, so the action is refused by name instead of approximated
 // (buzzsaw#607 records the gap).
-var ErrUpdateBranch = errors.New("forgejo: the v1 API has no update-branch endpoint, so update-branch is not served on this forge")
+var ErrUpdateBranch = errors.New("forgejo: the v1 API has no endpoint to update a pull request branch from its base, so update-branch is not served on this forge")
 
 // ErrRerunFailed is what RerunFailed returns. The v1 API exposes no way to
 // re-run a failed Actions run. The run id is still read from each status's
@@ -343,73 +345,43 @@ func (f *Forge) RerunFailed(ctx context.Context, runID int64) error {
 // records that gap. Apply re-reads and re-classifies before this too.
 func (f *Forge) Merge(ctx context.Context, number int, expectedHead, method string) error {
 	var p prJSON
-	if _, err := f.g.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
+	if _, err := f.Request(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
 		return err
 	}
 	if p.Head.SHA != expectedHead {
 		return errors.New("head moved since the recommendation, re-run unstick")
 	}
-	_, err := f.g.Request(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]string{"Do": method}, nil)
+	_, err := f.Request(ctx, http.MethodPost, fmt.Sprintf("/pulls/%d/merge", number), map[string]string{"Do": method}, nil)
 	return err
-}
-
-func (f *Forge) Comment(ctx context.Context, number int, body string) error {
-	return f.g.Comment(ctx, number, body)
-}
-
-type labelJSON struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-}
-
-// labelID resolves a label name to its id, creating the label when create is
-// set. Labels are addressed by id on this API, not by name.
-func (f *Forge) labelID(ctx context.Context, name string, create bool) (int64, bool, error) {
-	ls, err := paged[labelJSON](ctx, f.g, "/labels", maxLabelPages, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, l := range ls {
-		if l.Name == name {
-			return l.ID, true, nil
-		}
-	}
-	if !create {
-		return 0, false, nil
-	}
-	var l labelJSON
-	if _, err := f.g.Request(ctx, http.MethodPost, "/labels", map[string]string{"name": name, "color": labelColor}, &l); err != nil {
-		return 0, false, err
-	}
-	return l.ID, true, nil
 }
 
 // AddLabel adds one label to a pull request, creating the label first when
 // the repository does not have it, the way the queue creates its failed
-// marker on first use.
+// marker on first use: the queue adapter's own LabelID does the resolve and
+// the create, so the loop's labels and the queue's markers share one path.
 func (f *Forge) AddLabel(ctx context.Context, number int, label string) error {
-	id, ok, err := f.labelID(ctx, label, true)
+	id, ok, err := f.LabelID(ctx, label, true)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return fmt.Errorf("forgejo: label %q has no id", label)
 	}
-	_, err = f.g.Request(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", number), map[string][]int64{"labels": {id}}, nil)
+	_, err = f.Request(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/labels", number), map[string][]int64{"labels": {id}}, nil)
 	return err
 }
 
 // RemoveLabel removes one label from a pull request. A label that is already
 // gone, from the pull request or from the repository, is not an error.
 func (f *Forge) RemoveLabel(ctx context.Context, number int, label string) error {
-	id, ok, err := f.labelID(ctx, label, false)
+	id, ok, err := f.LabelID(ctx, label, false)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return nil
 	}
-	status, err := f.g.Request(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%d", number, id), nil, nil)
+	status, err := f.Request(ctx, http.MethodDelete, fmt.Sprintf("/issues/%d/labels/%d", number, id), nil, nil)
 	if err != nil && status == http.StatusNotFound {
 		return nil
 	}

@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/hivecommons/buzzsaw/internal/mergeq/forgejo"
+	"github.com/hivecommons/buzzsaw/internal/testutil"
 	"github.com/hivecommons/buzzsaw/internal/unstick"
 )
 
 // serve returns a writable adapter for o/r backed by h.
 func serve(t *testing.T, h http.HandlerFunc) *Forge {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	srv := testutil.ServeHTTP(t, h)
 	return New(forgejo.New(forgejo.Config{BaseURL: srv.URL, Repo: "o/r"}))
 }
 
@@ -83,6 +83,16 @@ func TestListOpenPRs(t *testing.T) {
 // TestListFollowsPages pins that every page of the open pull request list is
 // read, and that the listing stops at its page cap instead of looping.
 func TestListFollowsPages(t *testing.T) {
+	runPages[unstick.PR](t, maxPRPages, pull(1, "Fix", "main", "o/r"),
+		func(f *Forge) ([]unstick.PR, error) { return f.ListOpenPRs(context.Background(), "main") })
+}
+
+// runPages is the shared shape of a paged-listing test: the server serves
+// item on full pages and then a one-item page, list walks the listing, and
+// the pages walked and items returned are asserted against the case. A
+// listing whose every page is full stops at maxPages instead of looping.
+func runPages[T any](t *testing.T, maxPages int, item string, list func(f *Forge) ([]T, error)) {
+	t.Helper()
 	cases := []struct {
 		name      string
 		full      int // full pages served before a one-item page
@@ -90,7 +100,7 @@ func TestListFollowsPages(t *testing.T) {
 		wantPages int
 	}{
 		{"short second page ends the list", 1, perPage + 1, 2},
-		{"list stops at its page cap", maxPRPages, perPage * maxPRPages, maxPRPages},
+		{"list stops at its page cap", maxPages, perPage * maxPages, maxPages},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,14 +112,17 @@ func TestListFollowsPages(t *testing.T) {
 				if page <= tc.full {
 					n = perPage
 				}
-				io.WriteString(w, "["+strings.TrimSuffix(strings.Repeat(pull(1, "Fix", "main", "o/r")+",", n), ",")+"]")
+				io.WriteString(w, "["+strings.TrimSuffix(strings.Repeat(item+",", n), ",")+"]")
 			})
-			prs, err := f.ListOpenPRs(context.Background(), "main")
+			items, err := list(f)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if pages != tc.wantPages || len(prs) != tc.wantItems {
-				t.Errorf("pages = %d, items = %d, want %d and %d", pages, len(prs), tc.wantPages, tc.wantItems)
+			if pages != tc.wantPages {
+				t.Errorf("pages = %d, want %d", pages, tc.wantPages)
+			}
+			if len(items) != tc.wantItems {
+				t.Errorf("items = %d, want %d", len(items), tc.wantItems)
 			}
 		})
 	}
@@ -228,36 +241,8 @@ func TestChecksReadsEveryPage(t *testing.T) {
 }
 
 func TestFilesFollowPages(t *testing.T) {
-	cases := []struct {
-		name      string
-		full      int
-		wantItems int
-		wantPages int
-	}{
-		{"short second page ends the file list", 1, perPage + 1, 2},
-		{"file list stops at its page cap", maxFilePages, perPage * maxFilePages, maxFilePages},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			pages := 0
-			f := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				pages++
-				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-				n := 1
-				if page <= tc.full {
-					n = perPage
-				}
-				io.WriteString(w, "["+strings.TrimSuffix(strings.Repeat(`{"filename":"a.go"},`, n), ",")+"]")
-			})
-			files, err := f.Files(context.Background(), 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if pages != tc.wantPages || len(files) != tc.wantItems {
-				t.Errorf("pages = %d, items = %d, want %d and %d", pages, len(files), tc.wantPages, tc.wantItems)
-			}
-		})
-	}
+	runPages[string](t, maxFilePages, `{"filename":"a.go"}`,
+		func(f *Forge) ([]string, error) { return f.Files(context.Background(), 1) })
 }
 
 // A merge must carry the head that was classified. The v1 merge call takes
@@ -297,9 +282,9 @@ func TestLabelWrites(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		calls = append(calls, r.Method+" "+r.URL.Path+" "+string(raw))
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/labels":
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/labels":
 			io.WriteString(w, `[{"id":3,"name":"queue"},{"id":4,"name":"buzzsaw/needs-author"}]`)
-		case r.Method == http.MethodPost && r.URL.Path == "/labels":
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/labels":
 			io.WriteString(w, `{"id":9,"name":"buzzsaw/loop-parked"}`)
 		}
 	})
@@ -319,15 +304,16 @@ func TestLabelWrites(t *testing.T) {
 	if err := f.RemoveLabel(ctx, 7, "buzzsaw/loop-parked"); err != nil {
 		t.Fatal(err)
 	}
+	// The queue adapter's client serves every path under /repos/o/r.
 	want := []string{
-		"GET /labels ",
-		"POST /issues/7/labels " + `{"labels":[3]}`,
-		"GET /labels ",
-		"POST /labels " + `{"color":"#e11d21","name":"buzzsaw/loop-parked"}`,
-		"POST /issues/7/labels " + `{"labels":[9]}`,
-		"GET /labels ",
-		"DELETE /issues/7/labels/4 ",
-		"GET /labels ",
+		"GET /repos/o/r/labels ",
+		"POST /repos/o/r/issues/7/labels " + `{"labels":[3]}`,
+		"GET /repos/o/r/labels ",
+		"POST /repos/o/r/labels " + `{"color":"#e11d21","name":"buzzsaw/loop-parked"}`,
+		"POST /repos/o/r/issues/7/labels " + `{"labels":[9]}`,
+		"GET /repos/o/r/labels ",
+		"DELETE /repos/o/r/issues/7/labels/4 ",
+		"GET /repos/o/r/labels ",
 	}
 	if !reflect.DeepEqual(calls, want) {
 		t.Errorf("label calls = %q, want %q", calls, want)
