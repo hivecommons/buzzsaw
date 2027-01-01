@@ -75,7 +75,9 @@ After the tagged image is published, update the image tags in
 `deploy/buzzsaw-serve.yaml`, `deploy/buzzsaw-queue.yaml`, and
 `deploy/buzzsaw-loop.yaml` in a follow-up PR. Update the image example and
 review any version-specific guidance in `deploy/README.md` at the same
-time.
+time. Add the release to the "Released:" version list in the Status section
+of `README.md` too: it names every release and its notes file, and it goes
+stale at each release.
 
 ## Notes merged after the tag
 
