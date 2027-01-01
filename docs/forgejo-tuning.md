@@ -69,17 +69,27 @@ Status, checked against `forgejo/forgejo` on Codeberg at commit `5a4225a9`
   `GetCompareInfo` inside the same `db.WithTx`.
 - No upstream issue covers it (searched for `NewPullRequest`,
   `PushToBaseRepo`, `issue index lock` and `pull request creation slow`).
-- `docs/forgejo-issue-index-lock.patch` was written against 11.0.16 and no
-  longer applies (`git apply --check` fails on `services/pull/pull.go`):
-  the function now runs `testPatch` and `GetDivergingCommits` before the
-  transaction and `GetCompareInfo` no longer takes the repository path. It
-  must be rebased before it is posted.
+- `docs/forgejo-issue-index-lock.patch` is now rebased onto `5a4225a9`
+  (the 11.0.16 version no longer applied: the function now runs `testPatch`
+  and `GetDivergingCommits` before the transaction and `GetCompareInfo` no
+  longer takes the repository path). The rebased patch applies cleanly
+  (`git apply --check`), and `go build` and `go vet` pass on
+  `./models/issues/` and `./services/pull/`. The behaviour is unchanged
+  from the 11.0.16 version: the index is taken and the ref pushed and
+  compared before `db.WithTx`, the ref is removed if the compare or the
+  transaction fails, and `issues_model.NewPullRequest` reuses a preset
+  `issue.Index` (every other caller passes 0, so they behave as before).
+  Forgejo's own `models/issues` and `services/pull` tests were not run: they
+  need cgo for sqlite, and the build host had no C compiler. Run them with
+  `go test -tags 'sqlite sqlite_unlock_notify'` before or as part of the
+  upstream pull request.
 
 Steps, in order:
 
 1. Rebase the patch onto the current `forgejo` branch, build it, and run
    Forgejo's own pull request tests. Replace
-   `docs/forgejo-issue-index-lock.patch` with the rebased version.
+   `docs/forgejo-issue-index-lock.patch` with the rebased version. Done
+   except the tests (see above).
 2. Post the issue below on Codeberg (`forgejo/forgejo`), with the patch
    offered as a pull request or attached, and record the issue link in this
    section. This needs a Codeberg account; the hive has none, so a
