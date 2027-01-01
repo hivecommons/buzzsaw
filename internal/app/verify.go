@@ -118,7 +118,7 @@ func (v *Verifier) Verify(ctx context.Context, repo, id string, minHeads int) (r
 	}
 	var notes []string
 	expectedSaving := v.ExpectedSaving
-	if src.Adapter == nil && src.githubBacked() && (src.Since == "" || expectedSaving <= 0) {
+	if src.Adapter == nil && (src.Since == "" || expectedSaving <= 0) {
 		iss, lookupErr := v.lookupIssue(ctx, src.Repo, id)
 		src.Since, expectedSaving, notes = seedFromIssue(src.Since, expectedSaving, iss, lookupErr)
 	}

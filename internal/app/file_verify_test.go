@@ -353,4 +353,181 @@ func TestVerifierLookupIssue(t *testing.T) {
 	if iss, err := vBad.lookupIssue(context.Background(), "o/r", "bz-0123456789ab"); err == nil || iss != nil {
 		t.Fatalf("lookupIssue() on a bad path = (%v, %v), want an error", iss, err)
 	}
+
+	// A non-GitHub-backed source (such as tekton with a forgejo PR source)
+	// must not send the GitHub issue lookup to the forgejo API root.
+	vTekton := Verifier{
+		IssueAPIURL: srv.URL,
+		IssueToken:  "tok",
+		Source: Source{
+			Repo:     "o/r",
+			Backend:  "tekton",
+			PRSource: "forgejo",
+			ForgeURL: "https://forgejo.example.test/api/v1",
+		},
+	}
+	if iss, err := vTekton.lookupIssue(context.Background(), "o/r", "bz-0123456789ab"); err != nil || iss == nil || iss.Number != 7 {
+		t.Fatalf("lookupIssue() on non-GitHub-backed source = (%+v, %v), want issue 7", iss, err)
+	}
+}
+
+func TestFileNilFilerDryRun(t *testing.T) {
+	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	runs := cancelledRunSet(now)
+	ad := &verifyFakeAdapter{repo: "o/r", runs: runs}
+
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/issues":
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues":
+			posts++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number":   posts,
+				"html_url": fmt.Sprintf("https://example.test/o/r/issues/%d", posts),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("GH_TOKEN", "tok")
+	src := Source{Repo: "o/r", ForgeURL: srv.URL, Adapter: ad}
+
+	dryRes, err := File(context.Background(), src, now, FileOptions{
+		Diagnose: diagnose.Options{MinSamples: 5},
+		DryRun:   true,
+	})
+	if err != nil {
+		t.Fatalf("File(DryRun=true) error = %v", err)
+	}
+	if len(dryRes) == 0 {
+		t.Fatal("File(DryRun=true) returned 0 results")
+	}
+	if posts != 0 {
+		t.Fatalf("File(DryRun=true) issued %d POSTs, want 0", posts)
+	}
+	for _, r := range dryRes {
+		if !r.DryRun {
+			t.Errorf("result %s DryRun = false, want true", r.ID)
+		}
+	}
+
+	writeRes, err := File(context.Background(), src, now, FileOptions{
+		Diagnose: diagnose.Options{MinSamples: 5},
+		DryRun:   false,
+	})
+	if err != nil {
+		t.Fatalf("File(DryRun=false) error = %v", err)
+	}
+	if posts != len(writeRes) {
+		t.Fatalf("File(DryRun=false) issued %d POSTs, want %d", posts, len(writeRes))
+	}
+	for _, r := range writeRes {
+		if r.DryRun {
+			t.Errorf("result %s DryRun = true, want false", r.ID)
+		}
+	}
+}
+
+func TestVerifierBaselineWindow(t *testing.T) {
+	afterSince := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	afterUntil := time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		since     string
+		until     string
+		wantSince time.Time
+		wantUntil time.Time
+		wantErr   bool
+	}{
+		{
+			name:      "explicit since and until",
+			since:     "2026-06-01",
+			until:     "2026-06-10",
+			wantSince: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+			wantUntil: time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:      "only since defaults until to afterSince",
+			since:     "2026-06-10T12:00:00Z",
+			wantSince: time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC),
+			wantUntil: afterSince,
+		},
+		{
+			name:      "only until defaults since to DefaultWindow before until",
+			until:     "2026-06-12",
+			wantSince: time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC),
+			wantUntil: time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:    "invalid baseline-since returns parse error",
+			since:   "not-a-date",
+			wantErr: true,
+		},
+		{
+			name:    "invalid baseline-until returns parse error",
+			until:   "not-a-date",
+			wantErr: true,
+		},
+		{
+			name:    "since equal to until returns validation error",
+			since:   "2026-06-10",
+			until:   "2026-06-10",
+			wantErr: true,
+		},
+		{
+			name:    "since after until returns validation error",
+			since:   "2026-06-12",
+			until:   "2026-06-10",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Verifier{BaselineSince: tc.since, BaselineUntil: tc.until}
+			gotSince, gotUntil, err := v.baselineWindow(afterSince, afterUntil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("baselineWindow() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("baselineWindow() error = %v", err)
+			}
+			if !gotSince.Equal(tc.wantSince) {
+				t.Errorf("gotSince = %v, want %v", gotSince, tc.wantSince)
+			}
+			if !gotUntil.Equal(tc.wantUntil) {
+				t.Errorf("gotUntil = %v, want %v", gotUntil, tc.wantUntil)
+			}
+		})
+	}
+
+	// End-to-end Verify with explicit BaselineSince and BaselineUntil.
+	now := afterUntil
+	var runs []ci.Run
+	runs = appendRuns(runs, 20, 100, "base", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), 14)
+	runs = appendRuns(runs, 20, 200, "after", afterSince, 8)
+	ad := &verifyFakeAdapter{repo: "o/r", runs: runs}
+	v := Verifier{
+		Source:         Source{Repo: "o/r", Since: "2026-06-15", Until: "2026-06-20", Adapter: ad},
+		Now:            now,
+		BaselineSince:  "2026-06-01",
+		BaselineUntil:  "2026-06-10",
+		ExpectedSaving: 5,
+	}
+	res, err := v.Verify(context.Background(), "o/r", "bz-0123456789ab", recommend.MinVerifyHeads)
+	if err != nil {
+		t.Fatalf("Verify() with explicit baseline window error = %v", err)
+	}
+	if !res.MeetsAcceptance || res.MeasuredSaving != 6 {
+		t.Fatalf("Verify() = %+v, want MeetsAcceptance=true MeasuredSaving=6", res)
+	}
 }

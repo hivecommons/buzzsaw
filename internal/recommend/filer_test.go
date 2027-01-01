@@ -177,6 +177,11 @@ func TestFindIssue(t *testing.T) {
 			wantNumber: 42,
 		},
 		{
+			name:    "stops after scanMaxPages when earlier pages are full",
+			pages:   [][]map[string]any{filler(100), filler(100), filler(100), filler(100), filler(100), {issue(601, Marker("bz-222222222222"))}},
+			wantNil: true,
+		},
+		{
 			name:       "carries the closed state and close time of a closed issue",
 			pages:      [][]map[string]any{{issue(7, Marker("bz-222222222222"), map[string]any{"state": "closed", "closed_at": closedAt})}},
 			wantNumber: 7,
