@@ -86,13 +86,15 @@ unknown name or a non-GitHub PR source without its API root refuses to start.
 
 Recommendations are the contract (`docs/recommendation-schema.json`). Each has a
 stable ID, measured evidence, a deterministic replay safety check and a rollback.
-`internal/recommend` defines two interfaces that no command implements yet:
+`internal/recommend` defines two interfaces implemented for the CLI:
 
-- `Filer`: create or update issues, deduplicating on the hidden marker
-  `<!-- buzzsaw:id=bz-... -->`. The planned command is `buzzsaw file`; no release
-  target is set.
-- `Verifier`: re-measure after merge over 20 or more heads and report the measured
-  saving. The planned command is `buzzsaw verify`; no release target is set.
+- `Filer` (`recommend.GitHubFiler`, wired into `buzzsaw file`): create or update
+  issues on GitHub via `internal/ghrest`, deduplicating on the hidden marker
+  `<!-- buzzsaw:id=bz-... -->` (a closed issue carrying the marker is reopened
+  when its recommendation fires again, so one recommendation keeps one issue).
+- `Verifier` (`app.Verifier`, wired into `buzzsaw verify`): re-measure after
+  merge over 20 or more heads in both the after and baseline windows and
+  report the measured saving against the baseline.
 
 Agents may optionally consume the issues, but the replay check decides safety.
 
@@ -103,7 +105,7 @@ close approach as `recommend.Filer` against GitHub REST. It runs under
 `buzzsaw serve --capacity-file-issues` and is documented in
 `docs/capacity-detection.md`. The GitHub REST contract has one owner,
 `internal/ghrest`: the merge queue forge, the capacity filer, the
-workflow-dispatch trigger and the `ghactions` read path behind `measure`,
-`diagnose` and `serve` all send through it (request headers, API version,
-error shape, retries, rate-limit waits, API root, rate-budget reporting), and
-`recommend.Filer` should build on it rather than adding another client.
+workflow-dispatch trigger, the `ghactions` read path behind `measure`,
+`diagnose` and `serve`, and the `recommend.GitHubFiler` behind `buzzsaw file`
+and `buzzsaw verify` all send through it (request headers, API version, error
+shape, retries, rate-limit waits, API root, rate-budget reporting).

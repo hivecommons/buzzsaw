@@ -1,0 +1,7 @@
+Buzzsaw verify: o/r (bz-0123456789ab)
+  heads measured:  5 (min 20)
+  baseline heads:  30
+  baseline:        10.00 min/head (measured)
+  after:           6.00 min/head (measured, below min heads)
+  saving:          4.00 min/head (measured, below min heads)
+  acceptance:      insufficient data (5 < 20 heads)

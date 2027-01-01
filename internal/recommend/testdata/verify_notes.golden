@@ -1,0 +1,9 @@
+Buzzsaw verify: o/r (bz-0123456789ab)
+  heads measured:  25 (min 20)
+  baseline heads:  25
+  baseline:        9.00 min/head (measured)
+  after:           6.00 min/head (measured)
+  saving:          3.00 min/head (measured)
+  note:            issue lookup failed: rate limited
+  note:            the after window falls back to the default window, not the window since the merge
+  acceptance:      pass
