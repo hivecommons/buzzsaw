@@ -43,6 +43,9 @@ type mock struct {
 	// refusesMerges makes every merge answer 405 although the merge request
 	// reads mergeable, as a refusal unrelated to the content does.
 	refusesMerges bool
+	// hiddenBranchReads is the number of branch reads for which each branch
+	// remains invisible to reads and merge request creation.
+	hiddenBranchReads map[string]int
 }
 
 // failStatusPastPageOne makes the host serve the commit's pipeline listing in
@@ -90,7 +93,13 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	num := func(re *regexp.Regexp) int { n, _ := strconv.Atoi(re.FindStringSubmatch(p)[1]); return n }
 	switch {
 	case r.Method == "GET" && branch.MatchString(p):
-		forgetest.ServeBranch(w, m.f, branch.FindStringSubmatch(p)[1])
+		name := branch.FindStringSubmatch(p)[1]
+		if m.hiddenBranchReads[name] > 0 {
+			m.hiddenBranchReads[name]--
+			out(http.StatusNotFound, map[string]string{"message": "404 Branch Not Found"})
+			return
+		}
+		forgetest.ServeBranch(w, m.f, name)
 	case r.Method == "GET" && p == apiRoot+"/repository/branches":
 		forgetest.ServeBranchList(w, m.f, "name")
 	case r.Method == "POST" && p == apiRoot+"/repository/branches":
@@ -112,6 +121,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out(200, map[string]string{"id": id})
 	case r.Method == "POST" && mrList.MatchString(p):
+		if m.hiddenBranchReads[s("source_branch")] > 0 {
+			out(http.StatusBadRequest, map[string]any{"message": map[string][]string{"source_branch": {"does not exist"}}})
+			return
+		}
 		m.nextMR++
 		m.mrs[m.nextMR] = scratchMR{source: s("source_branch"), target: s("target_branch")}
 		out(201, map[string]int{"iid": m.nextMR})
@@ -224,5 +237,34 @@ func TestScratchBranchesAreCleanedUp(t *testing.T) {
 		if strings.HasPrefix(r, "buzzsaw/scratch/") {
 			t.Fatalf("scratch ref leaked: %s", r)
 		}
+	}
+}
+
+func TestMergeScratchWaitsForBranchVisibility(t *testing.T) {
+	tests := []struct {
+		name        string
+		hiddenReads int
+	}{
+		{name: "visible immediately"},
+		{name: "visible after one read", hiddenReads: 1},
+		{name: "visible after several reads", hiddenReads: 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, gl, now := newEnv(t)
+			h := forgetest.FakeHarness(f, gl, now)
+			sha := h.AddQueuedPR(1, map[string]string{"a": "1"})
+			scratch := "buzzsaw/scratch/" + sha[:min(len(sha), 12)]
+			m.hiddenBranchReads = map[string]int{scratch: tc.hiddenReads}
+			if err := gl.FastForward(context.Background(), "main", sha); err != nil {
+				t.Fatal(err)
+			}
+			if !f.Merged(1, "main") {
+				t.Fatal("merge request did not land after the branch became visible")
+			}
+			if got := m.hiddenBranchReads[scratch]; got != 0 {
+				t.Fatalf("branch remained hidden for %d reads", got)
+			}
+		})
 	}
 }

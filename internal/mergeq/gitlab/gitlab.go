@@ -79,10 +79,12 @@ type Config struct {
 	Labels  policy.Labels
 	DryRun  bool
 	HTTP    *http.Client
-	// RetryPause overrides the wait between mergeability retries (tests).
+	// RetryPause overrides the wait between branch visibility and
+	// mergeability retries (tests).
 	RetryPause time.Duration
-	// MergeabilityWait overrides the total wait for GitLab to finish checking
-	// one scratch merge request (tests).
+	// MergeabilityWait overrides the bounded waits for a scratch branch to
+	// become visible and for GitLab to finish checking its merge request
+	// (tests).
 	MergeabilityWait time.Duration
 	// Log, when set, receives diagnostics for merge conflicts, refused-merge
 	// retries, spent mergeability poll budgets, throttle waits and failed closes.
@@ -284,6 +286,34 @@ func (f *Forge) createBranch(ctx context.Context, name, ref string) error {
 	return f.send(ctx, http.MethodPost, "/repository/branches", map[string]string{"branch": name, "ref": ref}, nil)
 }
 
+// waitForBranch polls until a newly created branch is visible. GitLab can
+// accept a branch write before a later write can use its name, so every caller
+// that creates a branch must wait before opening a merge request or committing
+// to it. The live harness uses this same helper through export_test.go.
+func waitForBranch(ctx context.Context, name string, wait, pause time.Duration, visible func() (bool, error)) error {
+	deadline := time.Now().Add(wait)
+	for {
+		ok, err := visible()
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("gitlab: branch %q not visible after %s", name, wait)
+		}
+		timer := time.NewTimer(min(pause, remaining))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 // contains reports whether sha is already an ancestor of branch.
 func (f *Forge) contains(ctx context.Context, branch, sha string) (bool, error) {
 	tip, err := f.BaseTip(ctx, branch)
@@ -332,6 +362,15 @@ func (f *Forge) mergeScratch(ctx context.Context, target, sha, title string, reb
 		return "", false, err
 	}
 	defer func() { _ = f.DeleteRef(ctx, scratch) }()
+	if err := waitForBranch(ctx, scratch, f.c.MergeabilityWait, f.c.RetryPause, func() (bool, error) {
+		err := f.get(ctx, "/repository/branches/"+url.PathEscape(scratch), nil)
+		if restclient.Status(err) == http.StatusNotFound {
+			return false, nil
+		}
+		return err == nil, err
+	}); err != nil {
+		return "", false, err
+	}
 	var mr struct {
 		IID int `json:"iid"`
 	}
