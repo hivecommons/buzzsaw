@@ -1,11 +1,13 @@
 package capacity
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/durable"
 )
 
 // Severity levels.
@@ -26,7 +28,6 @@ const (
 const (
 	stateVersion = 1
 	statePerm    = 0o644
-	stateDirPerm = 0o755
 )
 
 // IssueRef points at the filed issue.
@@ -180,26 +181,14 @@ func LoadState(path string) (State, error) {
 	return st, err
 }
 
-// SaveState writes the state file atomically through a temp file in the same directory.
+// SaveState writes the state file atomically and durably through a temp
+// file in the same directory: the temp file is synced before the rename and
+// the directory after it, so a host crash leaves either the old file or the
+// new one, not a zero-length or partial file at path.
 func SaveState(path string, st State) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, stateDirPerm); err != nil {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(st); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".capacity-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err := json.NewEncoder(f).Encode(st); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(f.Name(), statePerm); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return durable.Save(path, tmpPrefix+"*", buf.Bytes(), statePerm)
 }

@@ -8,12 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hivecommons/buzzsaw/internal/durable"
 )
 
 const (
 	stateVersion  = 1
 	stateFileMode = 0o600
-	stateDirMode  = 0o755
 
 	// PRRetention is how long the state keeps a PR that is no longer open
 	// before its guard entry is dropped.
@@ -186,50 +187,9 @@ func QuarantineState(path string, now time.Time) (string, error) {
 // either the old file or the new one, not a zero-length or partial file at
 // path.
 func (s *State) Save(path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, stateDirMode); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := writeSynced(tmp, b); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncDir(dir)
-}
-
-// writeSynced writes b to name and syncs it to storage before closing.
-func writeSynced(name string, b []byte) error {
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stateFileMode)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-// syncDir syncs dir so a rename inside it is durable.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		d.Close()
-		return err
-	}
-	return d.Close()
+	return durable.Save(path, filepath.Base(path)+".tmp-*", b, stateFileMode)
 }

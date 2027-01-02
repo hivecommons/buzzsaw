@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/durable"
 	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 )
@@ -34,7 +35,6 @@ const (
 	MaxSampleGap = 30 * time.Minute
 	fileVersion  = 1
 	filePerm     = 0o644
-	dirPerm      = 0o755
 	storeExt     = ".json"
 	tmpPrefix    = ".history-"
 )
@@ -286,31 +286,11 @@ func (s *Store) save() error {
 	if s.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), dirPerm); err != nil {
-		return err
-	}
 	b, err := json.Marshal(s.f)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), tmpPrefix+"*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), filePerm); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return os.Rename(tmp.Name(), s.path)
+	return durable.Save(s.path, tmpPrefix+"*", b, filePerm)
 }
 
 // Sweep removes the store files in dir (and temporary files a crashed save

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hivecommons/buzzsaw/internal/durable"
 	"github.com/hivecommons/buzzsaw/internal/envknob"
 	"github.com/hivecommons/buzzsaw/internal/oplog"
 	"github.com/hivecommons/buzzsaw/internal/stats"
@@ -53,7 +54,6 @@ const (
 	decimals      = 2
 	fileVersion   = 1
 	filePerm      = 0o644
-	dirPerm       = 0o755
 	fileExt       = ".json"
 	tmpPrefix     = ".repostats-"
 )
@@ -266,8 +266,9 @@ func sortSamples(xs []Sample) {
 }
 
 // save writes the store through a temporary file in the store's directory,
-// so a crash never leaves a half written one behind; a Store with an empty
-// path saves nothing. It must be called with s.mu held.
+// synced before the rename and the directory after it, so a crash never
+// leaves a half written one behind; a Store with an empty path saves
+// nothing. It must be called with s.mu held.
 func (s *Store) save() error {
 	if s.path == "" {
 		return nil
@@ -277,36 +278,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, dirPerm); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, tmpPrefix+"*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	// One cleanup path for every failure: close (best effort, the file may
-	// already be closed), remove, and hand the first error back.
-	cleanup := func(cause error) error {
-		tmp.Close()
-		os.Remove(name)
-		return cause
-	}
-	if _, err := tmp.Write(b); err != nil {
-		return cleanup(err)
-	}
-	if err := tmp.Chmod(filePerm); err != nil {
-		return cleanup(err)
-	}
-	if err := tmp.Close(); err != nil {
-		return cleanup(err)
-	}
-	if err := os.Rename(name, s.path); err != nil {
-		os.Remove(name)
-		return err
-	}
-	return nil
+	return durable.Save(s.path, tmpPrefix+"*", b, filePerm)
 }
 
 // Stats aggregates the samples inside the rolling window ending at now into
