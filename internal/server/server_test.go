@@ -378,7 +378,7 @@ func TestServeDrain(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = ln.Close() })
-			srv := &http.Server{Handler: h, ReadHeaderTimeout: readTimeout, WriteTimeout: writeTimeout}
+			srv := newHTTPServer("", h)
 			go func() { _ = srv.Serve(ln) }()
 			t.Cleanup(func() { _ = srv.Close() })
 

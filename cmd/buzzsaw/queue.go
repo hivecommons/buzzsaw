@@ -71,6 +71,14 @@ var (
 	metricsRetryMax = time.Minute
 )
 
+// metricsIdleTimeout bounds how long a keep-alive connection to the metrics
+// and healthz listener may sit idle between requests. Without it an idle
+// connection is never closed (the header timeout only starts once the next
+// request begins), so any caller that can reach --metrics-addr could hold
+// descriptors without bound. Two minutes sits well above scrape and probe
+// intervals. It is a variable so tests can shrink it.
+var metricsIdleTimeout = 2 * time.Minute
+
 // newLogger returns the operational logger on stderr: leveled key=value
 // lines at the level BUZZSAW_LOG_LEVEL names (info by default), so a queue
 // run's failures carry a severity and its verbosity is a tunable.
@@ -371,7 +379,7 @@ func serveMetrics(ctx context.Context, addr string, write func(io.Writer), healt
 			fmt.Fprintln(w, detail)
 		})
 	}
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout}
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: metricsHeaderTimeout, IdleTimeout: metricsIdleTimeout}
 	// The retry bounds are read here, before the goroutine below starts, so a
 	// test that restores them after its run cannot race the goroutine's reads.
 	retryMin, retryMax := metricsRetryMin, metricsRetryMax

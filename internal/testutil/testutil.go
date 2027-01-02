@@ -2,9 +2,13 @@
 package testutil
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -257,5 +261,40 @@ func WantContains(t *testing.T, got string, wants ...string) {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
+	}
+}
+
+// AssertIdleConnClosed dials addr, sends one keep-alive GET for path, reads
+// the response and then sends nothing more. It fails the test unless the
+// server closes the now idle connection within the given bound, which is
+// what a server's IdleTimeout promises.
+func AssertIdleConnClosed(t *testing.T, addr, path string, within time.Duration) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, within)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(within)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, addr); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.Close {
+		t.Fatalf("server asked to close after the first response; the idle path was not exercised")
+	}
+	// The connection is idle now. The server must close it before the
+	// deadline: a read then returns EOF, while a server that holds the
+	// connection leaves the read to time out.
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle connection not closed within %v: read returned %v", within, err)
 	}
 }
