@@ -680,16 +680,20 @@ func (c *countingLoopGitHub) writeCount() int {
 }
 
 // unwritableStatePath returns a state path whose load starts fresh (the file
-// is missing) but whose every save fails: the temp file the atomic save
-// writes is a directory, so the write fails for as long as the run lasts,
-// the way a full, read-only or detached state volume does.
+// is missing) but whose every save fails: the state directory is a symlink
+// whose target is gone, the shape a detached state volume has, so the save
+// can neither create the directory nor open a temp file in it for as long as
+// the run lasts, whatever the temp file is named. The dangling link also
+// keeps the failure independent of the process uid, unlike a read-only
+// directory, which root writes through.
 func unwritableStatePath(t *testing.T) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "state.json")
-	if err := os.Mkdir(p+".tmp", 0o755); err != nil {
+	dir := t.TempDir()
+	vol := filepath.Join(dir, "vol")
+	if err := os.Symlink(filepath.Join(dir, "gone"), vol); err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return filepath.Join(vol, "state.json")
 }
 
 // TestRunLoopSupervisedSuspendsApplyWhenStateSaveFails proves the fix for the
