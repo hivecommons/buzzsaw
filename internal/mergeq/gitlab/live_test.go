@@ -90,15 +90,10 @@ func (g *liveGL) createBranch(branch string) {
 	g.t.Helper()
 	g.call("POST", "/repository/branches", map[string]string{"branch": branch, "ref": liveBase}, nil)
 	start := time.Now()
-	deadline := start.Add(branchWait)
-	for {
-		if g.call("GET", "/repository/branches/"+url.PathEscape(branch), nil, nil) == http.StatusOK {
-			break
-		}
-		if time.Now().After(deadline) {
-			g.t.Fatalf("branch %s not visible %s after it was created", branch, branchWait)
-		}
-		time.Sleep(branchPoll)
+	if err := gitlab.WaitForBranch(context.Background(), branch, branchWait, branchPoll, func() (bool, error) {
+		return g.call("GET", "/repository/branches/"+url.PathEscape(branch), nil, nil) == http.StatusOK, nil
+	}); err != nil {
+		g.t.Fatal(err)
 	}
 	if waited := time.Since(start); waited >= branchPoll {
 		g.t.Logf("branch %s became visible after %s", branch, waited.Round(time.Millisecond))
