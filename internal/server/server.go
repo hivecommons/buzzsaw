@@ -53,6 +53,15 @@ const (
 // mid-request. Tests may lower it.
 var drainTimeout = requestTimeout + time.Minute
 
+// idleTimeout bounds how long a keep-alive connection may sit idle between
+// requests. Without it Go's server never closes an idle connection: the
+// ReadHeaderTimeout only starts once the next request's first bytes arrive,
+// so an unauthenticated caller could send one cheap request and hold the
+// file descriptor and goroutine forever. Two minutes sits well above the
+// scrape and dashboard polling intervals, so legitimate clients keep their
+// connections. It is a variable so tests can shrink it.
+var idleTimeout = 2 * time.Minute
+
 // repoPattern limits repo to two GitHub path segments before it reaches an adapter.
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
 
@@ -311,7 +320,7 @@ func New(b Backend, opts ...Option) http.Handler {
 
 // Serve runs the server until ctx is cancelled.
 func Serve(ctx context.Context, addr string, h http.Handler) error {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: readTimeout, WriteTimeout: writeTimeout}
+	srv := newHTTPServer(addr, h)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	select {
@@ -321,6 +330,12 @@ func Serve(ctx context.Context, addr string, h http.Handler) error {
 	case <-ctx.Done():
 		return drain(srv)
 	}
+}
+
+// newHTTPServer builds the API server with every connection timeout set:
+// header read, response write and keep-alive idle.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: readTimeout, WriteTimeout: writeTimeout, IdleTimeout: idleTimeout}
 }
 
 // drain shuts the server down, giving in-flight requests drainTimeout to
