@@ -1,4 +1,4 @@
-GitLab queue batches and landings now wait for a new scratch branch to become
-visible before opening its merge request, using the existing mergeability retry
-budget. This avoids intermittent source branch validation failures from GitLab
+GitLab queue batches and landings now wait for newly created batch and scratch
+branches to become visible before reading or targeting them, using the existing
+retry settings. This avoids intermittent branch validation failures from GitLab
 hosts that register new branches asynchronously.

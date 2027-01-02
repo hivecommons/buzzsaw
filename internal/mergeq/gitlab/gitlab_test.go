@@ -240,29 +240,52 @@ func TestScratchBranchesAreCleanedUp(t *testing.T) {
 	}
 }
 
-func TestMergeScratchWaitsForBranchVisibility(t *testing.T) {
+func TestCreatedBranchesWaitForVisibility(t *testing.T) {
 	tests := []struct {
 		name        string
 		hiddenReads int
+		batch       bool
 	}{
-		{name: "visible immediately"},
-		{name: "visible after one read", hiddenReads: 1},
-		{name: "visible after several reads", hiddenReads: 3},
+		{name: "scratch visible immediately"},
+		{name: "scratch visible after one read", hiddenReads: 1},
+		{name: "scratch visible after several reads", hiddenReads: 3},
+		{name: "batch visible immediately", batch: true},
+		{name: "batch visible after several reads", hiddenReads: 3, batch: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f, m, gl, now := newEnv(t)
 			h := forgetest.FakeHarness(f, gl, now)
 			sha := h.AddQueuedPR(1, map[string]string{"a": "1"})
-			scratch := "buzzsaw/scratch/" + sha[:min(len(sha), 12)]
-			m.hiddenBranchReads = map[string]int{scratch: tc.hiddenReads}
-			if err := gl.FastForward(context.Background(), "main", sha); err != nil {
+			ctx := context.Background()
+			target := "main"
+			branch := "buzzsaw/scratch/" + sha[:min(len(sha), 12)]
+			if tc.batch {
+				target = "buzzsaw/queue/t"
+				branch = target
+			}
+			m.hiddenBranchReads = map[string]int{branch: tc.hiddenReads}
+			var err error
+			if tc.batch {
+				prs, listErr := gl.ListQueued(ctx, "main")
+				if listErr != nil {
+					t.Fatal(listErr)
+				}
+				parent, tipErr := gl.BaseTip(ctx, "main")
+				if tipErr != nil {
+					t.Fatal(tipErr)
+				}
+				_, err = gl.CreateTempRef(ctx, target, parent, prs)
+			} else {
+				err = gl.FastForward(ctx, "main", sha)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			if !f.Merged(1, "main") {
+			if !f.Merged(1, target) {
 				t.Fatal("merge request did not land after the branch became visible")
 			}
-			if got := m.hiddenBranchReads[scratch]; got != 0 {
+			if got := m.hiddenBranchReads[branch]; got != 0 {
 				t.Fatalf("branch remained hidden for %d reads", got)
 			}
 		})
