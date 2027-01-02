@@ -153,6 +153,7 @@ func TestSoleSignalAlerts(t *testing.T) {
 		{"loop.md", "absent(buzzsaw_loop_last_round_success_seconds)"},
 		{"queue.md", "increase(buzzsaw_queue_review_gate_errors_total[5m]) > 0"},
 		{"queue.md", "buzzsaw_queue_integrate_skipped_lanes > 0"},
+		{"queue.md", "increase(buzzsaw_queue_tick_panics_total[30m]) > 0"},
 		{"queue.md", "increase(buzzsaw_queue_integrate_tick_panics_total[30m]) > 0"},
 		{"queue.md", "count_over_time((buzzsaw_queue_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
 		{"queue.md", "count_over_time((buzzsaw_queue_integrate_last_tick_success_seconds > 90)[1h:30s]) >= 10"},
